@@ -1,0 +1,228 @@
+"""Admin tenant management - list, detail, impersonate, activate/deactivate."""
+import logging
+from typing import Optional
+from uuid import UUID
+from datetime import datetime
+from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy.orm import Session
+from sqlalchemy import func, or_
+
+from app.database import get_db
+from app.models.admin_user import AdminUser
+from app.models.tenant import Tenant
+from app.models.user import User
+from app.models.call import Call
+from app.models.campaign import Campaign
+from app.models.document import Document
+from app.models.lead import Lead
+from app.models.plan import Plan
+from app.models.tenant_usage import TenantUsage
+from app.models.integration_activity import IntegrationActivity
+from app.utils.admin_auth import get_current_admin, require_permission
+from app.utils.audit import log_admin_action
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+class TenantUpdate(BaseModel):
+    name: Optional[str] = None
+    subscription_plan: Optional[str] = None
+    is_active: Optional[bool] = None
+    agent_name: Optional[str] = None
+    agent_system_prompt: Optional[str] = None
+
+
+@router.get("")
+def list_tenants(
+    q: Optional[str] = Query(None),
+    plan: Optional[str] = Query(None),
+    is_active: Optional[bool] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    admin: AdminUser = Depends(require_permission("tenants")),
+    db: Session = Depends(get_db),
+):
+    query = db.query(Tenant)
+    if q and q.strip():
+        qc = f"%{q.strip()}%"
+        query = query.filter(or_(
+            Tenant.name.ilike(qc),
+            Tenant.domain.ilike(qc),
+        ))
+    if plan:
+        query = query.filter(Tenant.subscription_plan == plan)
+    if is_active is not None:
+        query = query.filter(Tenant.is_active == is_active)
+    total = query.count()
+    tenants = query.order_by(Tenant.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
+
+    result = []
+    for t in tenants:
+        user_count = db.query(func.count(User.id)).filter(User.tenant_id == t.id).scalar() or 0
+        month_year = datetime.utcnow().strftime("%Y-%m")
+        usage = db.query(TenantUsage).filter(
+            TenantUsage.tenant_id == t.id, TenantUsage.month_year == month_year
+        ).first()
+        result.append({
+            "id": str(t.id),
+            "name": t.name,
+            "domain": t.domain,
+            "subscription_plan": t.subscription_plan,
+            "is_active": t.is_active,
+            "user_count": user_count,
+            "calls_this_month": usage.calls_count if usage else 0,
+            "created_at": t.created_at.isoformat() if t.created_at else None,
+        })
+    return {"tenants": result, "total": total, "page": page, "page_size": page_size}
+
+
+@router.get("/{tenant_id}")
+def get_tenant_detail(
+    tenant_id: UUID,
+    admin: AdminUser = Depends(require_permission("tenants")),
+    db: Session = Depends(get_db),
+):
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    users = db.query(User).filter(User.tenant_id == tenant_id).all()
+    month_year = datetime.utcnow().strftime("%Y-%m")
+    usage = db.query(TenantUsage).filter(
+        TenantUsage.tenant_id == tenant_id, TenantUsage.month_year == month_year
+    ).first()
+    plan = db.query(Plan).filter(Plan.slug == tenant.subscription_plan).first()
+    total_calls = db.query(func.count(Call.id)).filter(Call.tenant_id == tenant_id).scalar() or 0
+    total_docs = db.query(func.count(Document.id)).filter(Document.tenant_id == tenant_id).scalar() or 0
+    total_leads = db.query(func.count(Lead.id)).filter(Lead.tenant_id == tenant_id).scalar() or 0
+    total_campaigns = db.query(func.count(Campaign.id)).filter(Campaign.tenant_id == tenant_id).scalar() or 0
+
+    integrations = []
+    for name, field in [
+        ("Google Sheets", "google_credentials_encrypted"),
+        ("Zoho", "zoho_credentials_encrypted"),
+        ("Salesforce", "salesforce_credentials_encrypted"),
+        ("HubSpot", "hubspot_credentials_encrypted"),
+        ("Brevo", "brevo_api_key_encrypted"),
+        ("Apollo", "apollo_api_key_encrypted"),
+    ]:
+        integrations.append({
+            "name": name,
+            "connected": bool(getattr(tenant, field, None)),
+        })
+
+    return {
+        "id": str(tenant.id),
+        "name": tenant.name,
+        "domain": tenant.domain,
+        "subscription_plan": tenant.subscription_plan,
+        "is_active": tenant.is_active,
+        "stripe_customer_id": tenant.stripe_customer_id,
+        "stripe_subscription_id": tenant.stripe_subscription_id,
+        "outbound_phone_number": tenant.outbound_phone_number,
+        "phone_number_status": tenant.phone_number_status,
+        "agent_name": tenant.agent_name,
+        "agent_system_prompt": tenant.agent_system_prompt,
+        "agent_voice_preset": tenant.agent_voice_preset,
+        "company_description": tenant.company_description,
+        "email_provider": tenant.email_provider,
+        "sending_email": tenant.sending_email,
+        "embed_enabled": tenant.embed_enabled,
+        "embed_template": tenant.embed_template,
+        "embed_agent_name": tenant.embed_agent_name,
+        "inbound_enabled": getattr(tenant, "inbound_enabled", False),
+        "inbound_mode": getattr(tenant, "inbound_mode", "straight_ai"),
+        "inbound_greeting": getattr(tenant, "inbound_greeting", None),
+        "whatsapp_enabled": getattr(tenant, "whatsapp_enabled", False),
+        "created_at": tenant.created_at.isoformat() if tenant.created_at else None,
+        "updated_at": tenant.updated_at.isoformat() if tenant.updated_at else None,
+        "users": [{
+            "id": str(u.id), "email": u.email, "full_name": u.full_name,
+            "role": u.role, "is_active": u.is_active,
+        } for u in users],
+        "integrations": integrations,
+        "usage": {
+            "calls_this_month": usage.calls_count if usage else 0,
+            "documents_this_month": usage.documents_count if usage else 0,
+            "tokens_this_month": usage.tokens_used if usage else 0,
+        },
+        "plan": {
+            "name": plan.name if plan else tenant.subscription_plan,
+            "max_calls_per_month": plan.max_calls_per_month if plan else 0,
+            "max_documents": plan.max_documents if plan else 0,
+            "features": plan.features if plan else [],
+        },
+        "totals": {
+            "calls_all_time": total_calls,
+            "documents_all_time": total_docs,
+            "leads": total_leads,
+            "campaigns": total_campaigns,
+        },
+    }
+
+
+@router.put("/{tenant_id}")
+def update_tenant(
+    tenant_id: UUID,
+    data: TenantUpdate,
+    request: Request,
+    admin: AdminUser = Depends(require_permission("tenants")),
+    db: Session = Depends(get_db),
+):
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    changes = data.model_dump(exclude_unset=True)
+    for k, v in changes.items():
+        setattr(tenant, k, v)
+    db.commit()
+    log_admin_action(db, admin.id, admin.email, "tenant.update", "tenant", str(tenant_id), changes, request.client.host if request.client else None)
+    return {"status": "ok"}
+
+
+@router.delete("/{tenant_id}")
+def deactivate_tenant(
+    tenant_id: UUID,
+    request: Request,
+    admin: AdminUser = Depends(require_permission("tenants")),
+    db: Session = Depends(get_db),
+):
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    tenant.is_active = False
+    db.commit()
+    log_admin_action(db, admin.id, admin.email, "tenant.deactivate", "tenant", str(tenant_id), None, request.client.host if request.client else None)
+    return {"status": "ok"}
+
+
+@router.post("/{tenant_id}/impersonate")
+def impersonate_tenant(
+    tenant_id: UUID,
+    request: Request,
+    admin: AdminUser = Depends(require_permission("tenants")),
+    db: Session = Depends(get_db),
+):
+    """Generate a short-lived JWT for the first admin user of a tenant."""
+    if admin.role != "super_admin":
+        raise HTTPException(status_code=403, detail="Only super admins can impersonate")
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    user = db.query(User).filter(User.tenant_id == tenant_id, User.role == "admin").first()
+    if not user:
+        user = db.query(User).filter(User.tenant_id == tenant_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="No users found for this tenant")
+
+    from app.utils.auth_utils import create_access_token
+    token = create_access_token({"sub": str(user.id)})
+    log_admin_action(db, admin.id, admin.email, "tenant.impersonate", "tenant", str(tenant_id), {"user_id": str(user.id)}, request.client.host if request.client else None)
+    return {
+        "token": token,
+        "tenant_name": tenant.name,
+        "user_email": user.email,
+        "redirect_url": "/",
+    }

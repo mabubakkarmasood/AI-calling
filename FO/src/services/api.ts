@@ -1,0 +1,539 @@
+import axios from 'axios';
+import toast from 'react-hot-toast';
+
+const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
+
+const api = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: 30000, // 30s - avoid indefinite hangs
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+// Request interceptor to add auth token
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem('access_token');
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+// Response interceptor for error handling
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    // Handle 401 Unauthorized - but NOT for login/register (let those pages handle it)
+    const isAuthRequest = error.config?.url?.includes('/auth/login') || error.config?.url?.includes('/auth/register');
+    if (error.response?.status === 401 && !isAuthRequest) {
+      localStorage.removeItem('access_token');
+      localStorage.removeItem('user');
+      window.location.href = '/login';
+      return Promise.reject(error);
+    }
+    
+    // Handle 402 Payment Required - plan limit exceeded
+    if (error.response?.status === 402) {
+      const detail = error.response?.data?.detail;
+      const msg = typeof detail === 'object' ? detail?.error : String(detail || 'Plan limit reached');
+      toast.error(`${msg} Visit Billing to upgrade.`, { duration: 6000 });
+    }
+
+    // Handle timeout
+    if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
+      toast.error('Request timed out. Please try again.');
+    }
+
+    // Handle 429 Rate Limit - retry with exponential backoff
+    if (error.response?.status === 429) {
+      const config = error.config;
+      const retryCount = config.__retryCount || 0;
+      const maxRetries = 3;
+      
+      if (retryCount < maxRetries) {
+        config.__retryCount = retryCount + 1;
+        const retryAfter = error.response?.headers['retry-after'] 
+          ? parseInt(error.response.headers['retry-after']) * 1000 
+          : Math.pow(2, retryCount) * 1000; // Exponential backoff: 1s, 2s, 4s
+        
+        await new Promise(resolve => setTimeout(resolve, retryAfter));
+        return api(config);
+      }
+      
+      // Max retries reached - show user-friendly error
+      console.warn('Rate limit exceeded. Please wait a moment and try again.');
+    }
+    
+    return Promise.reject(error);
+  }
+);
+
+// Notifications
+export const notificationsApi = {
+  list: (limit?: number) => api.get('/notifications', { params: { limit } }),
+};
+
+// Auth
+export const authApi = {
+  register: (data: { email: string; password: string; full_name: string }) =>
+    api.post('/auth/register', data),
+  sendVerificationCode: (email: string) =>
+    api.post('/auth/send-verification-code', { email }),
+  verifyCode: (email: string, code: string) =>
+    api.post('/auth/verify-code', { email, code }),
+  completeRegistration: (data: {
+    email: string;
+    password: string;
+    full_name: string;
+    company_name: string;
+    company_description?: string;
+    agent_name?: string;
+    subscription_plan: string;
+  }) => api.post('/auth/complete-registration', data),
+  login: (data: { email: string; password: string }) =>
+    api.post('/auth/login', data, { timeout: 30000 }),
+  getMe: () => api.get('/auth/me'),
+  deleteAccount: () => api.delete('/auth/me'),
+};
+
+// Tenants
+export const tenantApi = {
+  getCurrent: () => api.get('/tenants/current'),
+  update: (data: Record<string, unknown>) => api.put('/tenants/current', data),
+};
+
+// Agent Voice Presets
+export const agentVoicesApi = {
+  getPresets: () => api.get<{ presets: import('../types').AgentVoicePreset[] }>('/agent-voices/presets'),
+};
+
+// Leads
+export const leadApi = {
+  list: (params?: { page?: number; page_size?: number; status?: string; industry?: string; search?: string; integration_source?: string }) =>
+    api.get('/leads', { params }),
+  getIndustries: () => api.get<string[]>('/leads/industries'),
+  create: (data: Record<string, unknown>) => api.post('/leads', data),
+  bulkImport: (leads: Record<string, unknown>[]) => api.post('/leads/bulk', { leads }),
+  uploadFile: (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return api.post('/leads/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+  syncFromCRM: (integration: string) => api.post('/leads/sync-from-crm', null, { params: { integration } }),
+  get: (id: string) => api.get(`/leads/${id}`),
+  update: (id: string, data: Record<string, unknown>) => api.put(`/leads/${id}`, data),
+  delete: (id: string) => api.delete(`/leads/${id}`),
+  bulkDelete: (leadIds: string[]) => api.post('/leads/bulk-delete', { lead_ids: leadIds }),
+  assignCampaign: (leadIds: string[], campaignId: string) =>
+    api.post('/leads/assign-campaign', { lead_ids: leadIds, campaign_id: campaignId }),
+  getStats: () => api.get('/leads/stats/summary'),
+};
+
+// Lists
+export const listApi = {
+  list: (params?: { page?: number; page_size?: number; search?: string }) =>
+    api.get('/lists', { params }),
+  get: (id: string) => api.get(`/lists/${id}`),
+  create: (data: { name: string; description?: string }) => api.post('/lists', data),
+  update: (id: string, data: { name?: string; description?: string }) =>
+    api.put(`/lists/${id}`, data),
+  delete: (id: string) => api.delete(`/lists/${id}`),
+  addLeads: (id: string, leadIds: string[]) =>
+    api.post(`/lists/${id}/leads`, { lead_ids: leadIds }),
+  removeLeads: (id: string, leadIds: string[]) =>
+    api.post(`/lists/${id}/leads/remove`, { lead_ids: leadIds }),
+  assignToCampaign: (id: string, campaignId: string) =>
+    api.post(`/lists/${id}/assign-to-campaign`, null, { params: { campaign_id: campaignId } }),
+};
+
+// Campaigns
+export const campaignApi = {
+  list: (params?: { status?: string }) => api.get('/campaigns', { params }),
+  create: (data: Record<string, unknown>) => api.post('/campaigns', data),
+  get: (id: string) => api.get(`/campaigns/${id}`),
+  update: (id: string, data: Record<string, unknown>) => api.put(`/campaigns/${id}`, data),
+  start: (id: string) => api.post(`/campaigns/${id}/start`),
+  pause: (id: string) => api.post(`/campaigns/${id}/pause`),
+  delete: (id: string) => api.delete(`/campaigns/${id}`),
+};
+
+// Calls
+export const callApi = {
+  list: (params?: { page?: number; page_size?: number; status?: string; direction?: string; campaign_id?: string; lead_id?: string }) =>
+    api.get('/calls', { params }),
+  getActive: () => api.get<{ id: string; status: string; lead_name: string; lead_phone: string; started_at: string | null; created_at: string }[]>('/calls/active'),
+  end: (callId: string) => api.post(`/calls/${callId}/end`),
+  initiate: (data: { lead_id: string; campaign_id?: string; call_type?: string }) => api.post('/calls/initiate', data),
+  get: (id: string) => api.get(`/calls/${id}`),
+  getStats: () => api.get('/calls/stats/summary'),
+  getAINotes: (params?: { page?: number; page_size?: number; sentiment?: string; search?: string }) =>
+    api.get('/calls/ai-notes', { params }),
+};
+
+// Documents
+export const documentApi = {
+  list: (knowledgeBaseType?: 'calling' | 'chat_support') =>
+    api.get('/documents', { params: knowledgeBaseType ? { knowledge_base_type: knowledgeBaseType } : {} }),
+  upload: (file: File, knowledgeBaseType: 'calling' | 'chat_support' = 'calling') => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('knowledge_base_type', knowledgeBaseType);
+    return api.post('/documents/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+  delete: (id: string) => api.delete(`/documents/${id}`),
+  query: (query: string, topK?: number, knowledgeBaseType: 'calling' | 'chat_support' = 'calling') =>
+    api.post('/documents/query', { query, top_k: topK, knowledge_base_type: knowledgeBaseType }),
+};
+
+// Integrations - Google
+export const integrationApi = {
+  getGoogleAuthUrl: () => api.get('/integrations/google/auth-url'),
+  getGoogleStatus: () => api.get('/integrations/google/status'),
+  disconnectGoogle: () => api.post('/integrations/google/disconnect'),
+  syncGoogleSheet: () => api.post('/integrations/google/sync-sheet'),
+};
+
+// CRM Integrations
+export const crmApi = {
+  // Unified status
+  getAllStatus: () => api.get('/integrations/crm/status'),
+
+  // Zoho
+  zohoAuthUrl: () => api.get('/integrations/crm/zoho/auth-url'),
+  zohoStatus: () => api.get('/integrations/crm/zoho/status'),
+  zohoDisconnect: () => api.post('/integrations/crm/zoho/disconnect'),
+  zohoGetLeads: (page?: number) => api.get('/integrations/crm/zoho/leads', { params: { page } }),
+  zohoPushLead: (data: Record<string, string>) => api.post('/integrations/crm/zoho/push-lead', data),
+
+  // Salesforce
+  salesforceAuthUrl: () => api.get('/integrations/crm/salesforce/auth-url'),
+  salesforceStatus: () => api.get('/integrations/crm/salesforce/status'),
+  salesforceDisconnect: () => api.post('/integrations/crm/salesforce/disconnect'),
+  salesforceGetLeads: (limit?: number, offset?: number) =>
+    api.get('/integrations/crm/salesforce/leads', { params: { limit, offset } }),
+  salesforcePushLead: (data: Record<string, string>) =>
+    api.post('/integrations/crm/salesforce/push-lead', data),
+
+  // HubSpot
+  hubspotAuthUrl: () => api.get('/integrations/crm/hubspot/auth-url'),
+  hubspotStatus: () => api.get('/integrations/crm/hubspot/status'),
+  hubspotDisconnect: () => api.post('/integrations/crm/hubspot/disconnect'),
+  hubspotGetContacts: (limit?: number, after?: string) =>
+    api.get('/integrations/crm/hubspot/contacts', { params: { limit, after } }),
+  hubspotPushContact: (data: Record<string, string>) =>
+    api.post('/integrations/crm/hubspot/push-contact', data),
+
+  // Brevo
+  brevoConnect: (apiKey: string) => api.post('/integrations/crm/brevo/connect', { api_key: apiKey }),
+  brevoStatus: () => api.get('/integrations/crm/brevo/status'),
+  brevoDisconnect: () => api.post('/integrations/crm/brevo/disconnect'),
+  brevoTest: () => api.post('/integrations/crm/brevo/test'),
+  brevoGetContacts: (limit?: number, offset?: number) =>
+    api.get('/integrations/crm/brevo/contacts', { params: { limit, offset } }),
+  brevoPushContact: (data: Record<string, string>) =>
+    api.post('/integrations/crm/brevo/push-contact', data),
+
+  // Apollo.io
+  apolloConnect: (apiKey: string) => api.post('/integrations/crm/apollo/connect', { api_key: apiKey }),
+  apolloStatus: () => api.get('/integrations/crm/apollo/status'),
+  apolloDisconnect: () => api.post('/integrations/crm/apollo/disconnect'),
+  apolloTest: () => api.post('/integrations/crm/apollo/test'),
+  apolloGetContacts: (page?: number, perPage?: number) =>
+    api.get('/integrations/crm/apollo/contacts', { params: { page, per_page: perPage } }),
+  apolloPushContact: (data: Record<string, string>) =>
+    api.post('/integrations/crm/apollo/push-contact', data),
+  apolloEnrich: (email: string) =>
+    api.post('/integrations/crm/apollo/enrich', null, { params: { email } }),
+
+  // Analytics
+  analyticsSummary: (days?: number) =>
+    api.get('/integrations/crm/analytics/summary', { params: { days } }),
+  analyticsDaily: (days?: number) =>
+    api.get('/integrations/crm/analytics/daily', { params: { days } }),
+  analyticsByAction: (days?: number) =>
+    api.get('/integrations/crm/analytics/by-action', { params: { days } }),
+};
+
+// Emails
+export const emailApi = {
+  send: (data: { lead_ids: string[]; subject: string; body: string }) =>
+    api.post('/emails/send', data),
+  bulkSend: (data: {
+    list_ids?: string[];
+    lead_ids?: string[];
+    industry_filter?: string;
+    subject: string;
+    body: string;
+    use_ai_personalization?: boolean;
+  }) => api.post('/emails/bulk-send', data),
+  getEmailLists: (params?: { industry?: string }) =>
+    api.get('/emails/email-lists', { params }),
+  generate: (data: { lead_ids: string[]; purpose?: string; tone?: string; context?: string }) =>
+    api.post('/emails/generate', data),
+  getFollowupLeads: (params?: { page?: number; page_size?: number; status_filter?: string; search?: string }) =>
+    api.get('/emails/followup-leads', { params }),
+};
+
+// Phone Numbers (Twilio direct + auto-provisioned)
+export const phoneNumberApi = {
+  getCurrent: () => api.get('/phone-numbers/current'),
+  search: (areaCode: string, country: string = 'US') =>
+    api.post('/phone-numbers/search', { area_code: areaCode, country }),
+  buy: (phoneNumber: string) => api.post('/phone-numbers/buy', { phone_number: phoneNumber }),
+  listOwned: () => api.get('/phone-numbers/owned'),
+  set: (phoneNumberSid: string) => api.post('/phone-numbers/set', { phone_number_sid: phoneNumberSid }),
+  change: (region: string = 'US', areaCode?: string) =>
+    api.post('/phone-numbers/change', { region, area_code: areaCode }),
+};
+
+// Billing
+export const billingApi = {
+  getPlans: () => api.get('/billing/plans'),
+  getAddons: () => api.get('/billing/addons'),
+  getUsage: () => api.get('/billing/usage'),
+  getSummary: () => api.get('/billing/summary'),
+  setAutoRenewal: (enabled: boolean) => api.post('/billing/auto-renewal', null, { params: { enabled } }),
+  createCheckout: (plan: string, billingPeriod?: string) =>
+    api.post('/billing/create-checkout', null, { params: { plan, billing_period: billingPeriod } }),
+  createAddonCheckout: (addonSlug: string, qty?: number) =>
+    api.post('/billing/create-addon-checkout', null, { params: { addon_slug: addonSlug, qty } }),
+  createPortal: () => api.post('/billing/portal'),
+  getStripeKey: () => api.get('/billing/stripe-key'),
+  createSetupIntent: () => api.post('/billing/setup-intent'),
+  subscribe: (data: { plan: string; billing_period_months: number; payment_method_id: string; promo_code?: string }) =>
+    api.post('/billing/subscribe', data),
+  validatePromo: (plan: string, promoCode: string) =>
+    api.post('/billing/validate-promo', { plan, promo_code: promoCode }),
+};
+
+// Admin API - uses admin_token, separate from tenant user auth
+const adminApiClient = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: 30000,
+  headers: { 'Content-Type': 'application/json' },
+});
+adminApiClient.interceptors.request.use((config) => {
+  const token = localStorage.getItem('admin_token');
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
+adminApiClient.interceptors.response.use(
+  (r) => r,
+  (err) => {
+    const isAdminLogin = err.config?.url?.includes('/admin/auth/login');
+    if (err.response?.status === 401 && !isAdminLogin) {
+      localStorage.removeItem('admin_token');
+      localStorage.removeItem('admin');
+      localStorage.removeItem('admin-storage');
+      window.location.href = '/admin';
+      return new Promise(() => {});
+    }
+    return Promise.reject(err);
+  }
+);
+
+export const adminApi = {
+  // Auth
+  login: (data: { email: string; password: string }) =>
+    adminApiClient.post('/admin/auth/login', data),
+  getMe: () => adminApiClient.get('/admin/auth/me'),
+
+  // Dashboard
+  getDashboardStats: () => adminApiClient.get('/admin/dashboard/stats'),
+  getCallsOverTime: () => adminApiClient.get('/admin/dashboard/calls-over-time'),
+  getRevenueOverTime: () => adminApiClient.get('/admin/dashboard/revenue-over-time'),
+  getIntegrationActivity: () => adminApiClient.get('/admin/dashboard/integration-activity'),
+  getFailureAlerts: () => adminApiClient.get('/admin/dashboard/failure-alerts'),
+
+  // Tenants
+  listTenants: (params?: { q?: string; plan?: string; is_active?: boolean; page?: number; page_size?: number }) =>
+    adminApiClient.get('/admin/tenants', { params }),
+  getTenantDetail: (id: string) => adminApiClient.get(`/admin/tenants/${id}`),
+  updateTenant: (id: string, data: Record<string, unknown>) =>
+    adminApiClient.put(`/admin/tenants/${id}`, data),
+  deactivateTenant: (id: string) => adminApiClient.delete(`/admin/tenants/${id}`),
+  impersonateTenant: (id: string) => adminApiClient.post(`/admin/tenants/${id}/impersonate`),
+
+  // Users
+  listUsers: (params?: { q?: string; tenant_id?: string; role?: string; is_active?: boolean; page?: number; page_size?: number }) =>
+    adminApiClient.get('/admin/users', { params }),
+  lookupUser: (q: string) => adminApiClient.get('/admin/users/lookup', { params: { q } }),
+  toggleUserActive: (id: string) => adminApiClient.put(`/admin/users/${id}/disable`),
+  resetUserPassword: (id: string) => adminApiClient.post(`/admin/users/${id}/reset-password`),
+  getChatbots: () => adminApiClient.get('/admin/users/chatbots'),
+
+  // Billing
+  getBillingSubscriptions: () => adminApiClient.get('/admin/billing/subscriptions'),
+  getBillingRevenue: () => adminApiClient.get('/admin/billing/revenue'),
+  getSubscriptionDetail: (tenantId: string) => adminApiClient.get(`/admin/billing/subscriptions/${tenantId}`),
+  forcePlanChange: (data: { tenant_id: string; new_plan: string }) =>
+    adminApiClient.post('/admin/billing/force-plan-change', data),
+
+  // Plans
+  getPlans: () => adminApiClient.get('/admin/plans'),
+  getFeatureModuleProperties: (params?: { category?: string }) =>
+    adminApiClient.get('/admin/feature-modules/properties', { params }),
+  seedFeatureModules: () => adminApiClient.post('/admin/feature-modules/seed'),
+  updateFeatureModuleProperty: (id: string, data: Record<string, unknown>) =>
+    adminApiClient.put(`/admin/feature-modules/properties/${id}`, data),
+  getServiceProviders: () => adminApiClient.get('/admin/service-providers'),
+  seedServiceProviders: () => adminApiClient.post('/admin/service-providers/seed-defaults'),
+  /** Adds Zoho, Salesforce, HubSpot, etc. if missing (does not remove or overwrite existing rows). */
+  seedMissingServiceProviders: () => adminApiClient.post('/admin/service-providers/seed-missing'),
+  createServiceProvider: (data: Record<string, unknown>) =>
+    adminApiClient.post('/admin/service-providers', data),
+  updateServiceProvider: (id: string, data: Record<string, unknown>) =>
+    adminApiClient.put(`/admin/service-providers/${id}`, data),
+  deleteServiceProvider: (id: string) => adminApiClient.delete(`/admin/service-providers/${id}`),
+  createPlan: (data: Record<string, unknown>) =>
+    adminApiClient.post('/admin/plans', data),
+  updatePlan: (id: string, data: Record<string, unknown>) =>
+    adminApiClient.put(`/admin/plans/${id}`, data),
+  deletePlan: (id: string) => adminApiClient.delete(`/admin/plans/${id}`),
+
+  // Add-ons
+  getAddons: () => adminApiClient.get('/admin/addons'),
+  createAddon: (data: Record<string, unknown>) => adminApiClient.post('/admin/addons', data),
+  updateAddon: (id: string, data: Record<string, unknown>) => adminApiClient.put(`/admin/addons/${id}`, data),
+  deleteAddon: (id: string) => adminApiClient.delete(`/admin/addons/${id}`),
+
+  // Promos (discount codes)
+  getPromos: () => adminApiClient.get('/admin/promos'),
+  createPromo: (data: { code: string; discount_type: string; discount_value: number; usage_limit?: number; valid_from?: string; valid_until?: string }) =>
+    adminApiClient.post('/admin/promos', data),
+  updatePromo: (id: string, data: Record<string, unknown>) =>
+    adminApiClient.put(`/admin/promos/${id}`, data),
+  deletePromo: (id: string) => adminApiClient.delete(`/admin/promos/${id}`),
+
+  // Package promotions (marketing windows per plan)
+  getPackagePromotions: () => adminApiClient.get('/admin/package-promotions'),
+  createPackagePromotion: (data: {
+    name: string;
+    description?: string;
+    plan_id: string;
+    starts_at: string;
+    ends_at: string;
+    is_active?: boolean;
+    discount_mode?: 'percent' | 'amount' | string | null;
+    discount_percent_monthly?: number | null;
+    discount_percent_annually?: number | null;
+    discount_amount_monthly?: number | null;
+    discount_amount_annually?: number | null;
+    max_redemptions?: number | null;
+    promo_price_monthly?: number | null;
+    promo_price_annually?: number | null;
+  }) => adminApiClient.post('/admin/package-promotions', data),
+  updatePackagePromotion: (id: string, data: Record<string, unknown>) =>
+    adminApiClient.put(`/admin/package-promotions/${id}`, data),
+  deletePackagePromotion: (id: string) => adminApiClient.delete(`/admin/package-promotions/${id}`),
+
+  // Calls Monitoring
+  getCallsByTenant: () => adminApiClient.get('/admin/calls/by-tenant'),
+  listCalls: (params?: { q?: string; tenant_id?: string; status?: string; direction?: string; campaign_id?: string; date_from?: string; date_to?: string; page?: number; page_size?: number }) =>
+    adminApiClient.get('/admin/calls', { params }),
+  getCallDetail: (id: string) => adminApiClient.get(`/admin/calls/${id}`),
+
+  // Campaigns Monitoring
+  getCampaignsByTenant: () => adminApiClient.get('/admin/campaigns/by-tenant'),
+  listCampaigns: (params?: { q?: string; tenant_id?: string; status?: string; campaign_type?: string; page?: number; page_size?: number }) =>
+    adminApiClient.get('/admin/campaigns', { params }),
+  getCampaignDetail: (id: string) => adminApiClient.get(`/admin/campaigns/${id}`),
+
+  // Integrations
+  getIntegrationSummary: (days?: number) =>
+    adminApiClient.get('/admin/integrations/analytics/summary', { params: { days } }),
+  getIntegrationDaily: (days?: number) =>
+    adminApiClient.get('/admin/integrations/analytics/daily', { params: { days } }),
+  getIntegrationFailures: (params?: { days?: number; page?: number; page_size?: number }) =>
+    adminApiClient.get('/admin/integrations/analytics/failures', { params }),
+  getIntegrationStatus: () => adminApiClient.get('/admin/integrations/status'),
+  getIntegrationHealth: () => adminApiClient.get('/admin/integrations/health'),
+  getTenantIntegrations: (tenantId: string, days?: number) =>
+    adminApiClient.get(`/admin/integrations/tenant/${tenantId}`, { params: { days } }),
+
+  // Knowledge Base
+  getKBByTenant: () => adminApiClient.get('/admin/knowledge-base/by-tenant'),
+  getKBDocumentDetail: (docId: string) => adminApiClient.get(`/admin/knowledge-base/document/${docId}`),
+  listKBDocuments: (params?: { q?: string; tenant_id?: string; status?: string; page?: number; page_size?: number }) =>
+    adminApiClient.get('/admin/knowledge-base/documents', { params }),
+  getKBStats: () => adminApiClient.get('/admin/knowledge-base/stats'),
+
+  // API Costs
+  getAPICostSummary: (period?: string) => adminApiClient.get('/admin/api-costs/summary', { params: { period } }),
+  getAPICostByTenant: (period?: string) => adminApiClient.get('/admin/api-costs/by-tenant', { params: { period } }),
+  getAPICostDaily: (days?: number) => adminApiClient.get('/admin/api-costs/daily', { params: { days } }),
+
+  // Errors
+  getErrors: (params?: { days?: number; category?: string; page?: number; page_size?: number }) =>
+    adminApiClient.get('/admin/logs/errors', { params }),
+
+  // AI Control
+  getAIUsage: () => adminApiClient.get('/admin/ai/usage'),
+  getAIPrompts: () => adminApiClient.get('/admin/ai/prompts'),
+  updateAIPrompt: (tenantId: string, data: Record<string, unknown>) =>
+    adminApiClient.put(`/admin/ai/prompts/${tenantId}`, data),
+  getAICallSummaries: () => adminApiClient.get('/admin/ai/call-summaries'),
+
+  // System
+  getSystemConfig: () => adminApiClient.get('/admin/system/config'),
+  updateSystemConfig: (key: string, data: { value: any }) =>
+    adminApiClient.put(`/admin/system/config/${key}`, data),
+  toggleKillSwitch: () => adminApiClient.post('/admin/system/kill-switch'),
+
+  // Admin Management
+  getAdmins: () => adminApiClient.get('/admin/admins'),
+  createAdmin: (data: { email: string; password: string; full_name: string; role?: string; permissions?: string[] }) =>
+    adminApiClient.post('/admin/admins', data),
+  updateAdmin: (id: string, data: Record<string, unknown>) =>
+    adminApiClient.put(`/admin/admins/${id}`, data),
+  deleteAdmin: (id: string) => adminApiClient.delete(`/admin/admins/${id}`),
+
+  // Logs
+  getAuditLogs: (params?: { admin_id?: string; action?: string; target_type?: string; date_from?: string; date_to?: string; page?: number; page_size?: number }) =>
+    adminApiClient.get('/admin/logs/audit', { params }),
+  getErrorSummary: (days?: number) =>
+    adminApiClient.get('/admin/logs/errors', { params: { days } }),
+  getPlatformActivity: (params?: { days?: number; page?: number; page_size?: number; kind?: string }) =>
+    adminApiClient.get('/admin/logs/platform-activity', { params }),
+
+  // Email Monitor
+  getEmailStats: () => adminApiClient.get('/admin/email/stats'),
+};
+
+// Products API (tenant-authenticated)
+export const productsApi = {
+  list: () => api.get('/products'),
+  create: (data: { name: string; description?: string; image_url?: string; price?: number; currency?: string; category?: string; is_active?: boolean; sort_order?: number }) =>
+    api.post('/products', data),
+  update: (id: string, data: Record<string, unknown>) => api.put(`/products/${id}`, data),
+  delete: (id: string) => api.delete(`/products/${id}`),
+};
+
+// WhatsApp API (tenant-authenticated)
+export const whatsappApi = {
+  getStatus: () => api.get('/whatsapp/status'),
+  updateConfig: (data: { whatsapp_phone_number_id?: string; whatsapp_access_token?: string; whatsapp_business_account_id?: string; whatsapp_enabled?: boolean }) =>
+    api.put('/whatsapp/config', data),
+  sendMessage: (data: { to: string; message: string }) => api.post('/whatsapp/send', data),
+  testConnection: () => api.post('/whatsapp/test'),
+};
+
+// Inbound Calling API (tenant-authenticated)
+export const inboundApi = {
+  getConfig: () => api.get('/inbound/config'),
+  updateConfig: (data: {
+    inbound_enabled?: boolean;
+    inbound_mode?: string;
+    inbound_greeting?: string;
+    inbound_prompt?: string;
+    inbound_ivr_options?: { digit: string; label: string; prompt_type: string }[];
+    inbound_after_hours_message?: string;
+  }) => api.put('/inbound/config', data),
+};
+
+export default api;

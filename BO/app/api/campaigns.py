@@ -1,0 +1,289 @@
+import asyncio
+import logging
+from typing import Optional
+from uuid import UUID
+from fastapi import APIRouter, Depends, HTTPException, Query, status, BackgroundTasks
+from sqlalchemy.orm import Session
+from datetime import datetime
+
+from app.database import get_db, SessionLocal
+from app.models.campaign import Campaign
+from app.models.lead import Lead
+from app.models.call import Call
+from app.models.user import User
+from app.schemas.campaign import CampaignCreate, CampaignUpdate, CampaignResponse, CampaignListResponse
+from app.utils.auth_utils import get_current_user
+from app.utils.tenant_context import get_current_tenant_id
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+@router.get("", response_model=CampaignListResponse)
+def list_campaigns(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    """List all campaigns for the current tenant."""
+    query = db.query(Campaign).filter(Campaign.tenant_id == tenant_id)
+    if status_filter:
+        query = query.filter(Campaign.status == status_filter)
+
+    campaigns = query.order_by(Campaign.created_at.desc()).all()
+    return CampaignListResponse(
+        campaigns=[CampaignResponse.model_validate(c) for c in campaigns],
+        total=len(campaigns),
+    )
+
+
+@router.post("", response_model=CampaignResponse, status_code=status.HTTP_201_CREATED)
+def create_campaign(
+    campaign_data: CampaignCreate,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    """Create a new campaign."""
+    campaign = Campaign(tenant_id=tenant_id, **campaign_data.model_dump())
+    db.add(campaign)
+    db.commit()
+    db.refresh(campaign)
+    return CampaignResponse.model_validate(campaign)
+
+
+@router.get("/{campaign_id}", response_model=CampaignResponse)
+def get_campaign(
+    campaign_id: UUID,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    """Get a single campaign by ID."""
+    campaign = db.query(Campaign).filter(
+        Campaign.id == campaign_id, Campaign.tenant_id == tenant_id
+    ).first()
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    return CampaignResponse.model_validate(campaign)
+
+
+@router.put("/{campaign_id}", response_model=CampaignResponse)
+def update_campaign(
+    campaign_id: UUID,
+    update_data: CampaignUpdate,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    """Update a campaign."""
+    campaign = db.query(Campaign).filter(
+        Campaign.id == campaign_id, Campaign.tenant_id == tenant_id
+    ).first()
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+
+    update_dict = update_data.model_dump(exclude_unset=True)
+    for key, value in update_dict.items():
+        setattr(campaign, key, value)
+
+    db.commit()
+    db.refresh(campaign)
+    return CampaignResponse.model_validate(campaign)
+
+
+@router.post("/{campaign_id}/start", response_model=CampaignResponse)
+async def start_campaign(
+    campaign_id: UUID,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    """Start a campaign - begins making calls."""
+    from app.services.usage_service import UsageService
+    usage_service = UsageService(db)
+    allowed, error_msg, current, limit = usage_service.check_call_limit(tenant_id)
+
+    if not allowed:
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "error": error_msg,
+                "current_usage": current,
+                "limit": limit,
+                "upgrade_url": "/billing"
+            }
+        )
+
+    campaign = db.query(Campaign).filter(
+        Campaign.id == campaign_id, Campaign.tenant_id == tenant_id
+    ).first()
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+
+    if campaign.status not in ("draft", "paused"):
+        raise HTTPException(status_code=400, detail=f"Cannot start campaign with status: {campaign.status}")
+
+    # Count assigned leads
+    assigned = db.query(Lead).filter(
+        Lead.campaign_id == campaign_id,
+        Lead.status.in_(["new", "queued", "no_answer"]),
+    ).count()
+    if assigned == 0:
+        raise HTTPException(status_code=400, detail="No leads assigned to this campaign. Assign leads first.")
+
+    campaign.status = "active"
+    campaign.is_active = True
+    campaign.total_leads = assigned
+    campaign.started_at = campaign.started_at or datetime.utcnow()
+    db.commit()
+    db.refresh(campaign)
+
+    # Run campaign directly via asyncio background task (no Celery needed)
+    asyncio.create_task(_run_campaign_background(str(campaign.id), str(tenant_id)))
+
+    return CampaignResponse.model_validate(campaign)
+
+
+async def _run_campaign_background(campaign_id: str, tenant_id: str):
+    """Background task that runs the campaign, calling leads one by one."""
+    from app.services.calling_service import CallingService
+
+    db = SessionLocal()
+    try:
+        campaign = db.query(Campaign).filter(Campaign.id == campaign_id).first()
+        if not campaign or not campaign.is_active:
+            return
+
+        svc = CallingService()
+        cpm = max(1, min(campaign.calls_per_minute or 2, 60))
+        interval_sec = 60.0 / cpm
+
+        while True:
+            db.refresh(campaign)
+            if not campaign.is_active:
+                logger.info(f"Campaign {campaign_id} paused/stopped")
+                break
+
+            from sqlalchemy import func as sa_func
+
+            # Subquery: count calls made to each lead in THIS campaign
+            campaign_attempts = (
+                db.query(Call.lead_id, sa_func.count(Call.id).label("camp_attempts"))
+                .filter(Call.campaign_id == campaign.id)
+                .group_by(Call.lead_id)
+                .subquery()
+            )
+
+            eligible = (
+                db.query(Lead)
+                .outerjoin(campaign_attempts, Lead.id == campaign_attempts.c.lead_id)
+                .filter(
+                    Lead.campaign_id == campaign.id,
+                    Lead.status.in_(["new", "queued", "no_answer"]),
+                    sa_func.coalesce(campaign_attempts.c.camp_attempts, 0) < campaign.max_retries,
+                )
+                .order_by(sa_func.coalesce(campaign_attempts.c.camp_attempts, 0).asc(), Lead.created_at.asc())
+                .first()
+            )
+
+            if not eligible:
+                logger.info(f"Campaign {campaign_id} completed — no more leads")
+                campaign.status = "completed"
+                campaign.is_active = False
+                campaign.completed_at = datetime.utcnow()
+                db.commit()
+                break
+
+            lead = eligible
+
+            # Daily cap check
+            today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+            today_calls = db.query(Call).filter(
+                Call.campaign_id == campaign.id,
+                Call.created_at >= today_start,
+            ).count()
+            if today_calls >= (campaign.max_calls_per_day or 999999):
+                logger.info(f"Campaign {campaign_id} hit daily cap ({today_calls})")
+                break
+
+            try:
+                call = Call(
+                    tenant_id=campaign.tenant_id,
+                    campaign_id=campaign.id,
+                    lead_id=lead.id,
+                    status="initiated",
+                )
+                db.add(call)
+                db.commit()
+                db.refresh(call)
+
+                twilio_result = await svc.create_outbound_call(
+                    tenant_id=str(tenant_id),
+                    lead_phone=lead.phone,
+                    lead_name=lead.name,
+                    call_id=str(call.id),
+                    db=db,
+                )
+
+                call.vapi_call_id = twilio_result.get("id")
+                call.status = "ringing"
+                lead.status = "calling"
+                lead.call_attempts = (lead.call_attempts or 0) + 1
+                lead.last_called_at = datetime.utcnow()
+                campaign.completed_calls = (campaign.completed_calls or 0) + 1
+                db.commit()
+
+                logger.info(f"Campaign {campaign_id}: called {lead.name} ({lead.phone})")
+
+                # Wait between calls based on calls_per_minute
+                await asyncio.sleep(interval_sec)
+
+            except Exception as e:
+                logger.error(f"Campaign {campaign_id}: failed to call {lead.name}: {e}")
+                if call:
+                    call.status = "failed"
+                    db.commit()
+                await asyncio.sleep(5)
+
+    except Exception as e:
+        logger.error(f"Campaign {campaign_id} background task error: {e}", exc_info=True)
+    finally:
+        db.close()
+
+
+@router.post("/{campaign_id}/pause", response_model=CampaignResponse)
+def pause_campaign(
+    campaign_id: UUID,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    """Pause a running campaign."""
+    campaign = db.query(Campaign).filter(
+        Campaign.id == campaign_id, Campaign.tenant_id == tenant_id
+    ).first()
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+
+    if campaign.status != "active":
+        raise HTTPException(status_code=400, detail="Campaign is not active")
+
+    campaign.status = "paused"
+    campaign.is_active = False
+    db.commit()
+    db.refresh(campaign)
+    return CampaignResponse.model_validate(campaign)
+
+
+@router.delete("/{campaign_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_campaign(
+    campaign_id: UUID,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    """Delete a campaign."""
+    campaign = db.query(Campaign).filter(
+        Campaign.id == campaign_id, Campaign.tenant_id == tenant_id
+    ).first()
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    if campaign.status == "active":
+        raise HTTPException(status_code=400, detail="Cannot delete an active campaign. Pause it first.")
+    db.delete(campaign)
+    db.commit()

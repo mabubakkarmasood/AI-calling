@@ -1,0 +1,25 @@
+from fastapi import APIRouter
+from app.api import auth, tenants, leads, campaigns, calls, documents, voice_webhook, integrations, crm_integrations, billing, ws, phone_numbers, lists, notifications, agent_voices, emails, embed, products, whatsapp, inbound
+
+api_router = APIRouter()
+
+api_router.include_router(auth.router, prefix="/auth", tags=["Authentication"])
+api_router.include_router(agent_voices.router, prefix="/agent-voices", tags=["Agent Voices"])
+api_router.include_router(notifications.router, prefix="/notifications", tags=["Notifications"])
+api_router.include_router(tenants.router, prefix="/tenants", tags=["Tenants"])
+api_router.include_router(leads.router, prefix="/leads", tags=["Leads"])
+api_router.include_router(lists.router, prefix="/lists", tags=["Lists"])
+api_router.include_router(campaigns.router, prefix="/campaigns", tags=["Campaigns"])
+api_router.include_router(calls.router, prefix="/calls", tags=["Calls"])
+api_router.include_router(documents.router, prefix="/documents", tags=["Documents"])
+api_router.include_router(voice_webhook.router, prefix="/voice", tags=["Voice Webhooks"])
+api_router.include_router(integrations.router, prefix="/integrations", tags=["Integrations"])
+api_router.include_router(crm_integrations.router, prefix="/integrations/crm", tags=["CRM Integrations"])
+api_router.include_router(billing.router, prefix="/billing", tags=["Billing"])
+api_router.include_router(phone_numbers.router, prefix="/phone-numbers", tags=["Phone Numbers"])
+api_router.include_router(emails.router, prefix="/emails", tags=["Emails"])
+api_router.include_router(embed.router, prefix="/embed", tags=["Embed"])
+api_router.include_router(products.router, prefix="/products", tags=["Products"])
+api_router.include_router(whatsapp.router, prefix="/whatsapp", tags=["WhatsApp"])
+api_router.include_router(inbound.router, prefix="/inbound", tags=["Inbound Calls"])
+api_router.include_router(ws.router, tags=["WebSocket"])

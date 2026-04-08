@@ -1,0 +1,202 @@
+"""
+Google OAuth2 and integration configuration endpoints.
+"""
+import logging
+from uuid import UUID
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import RedirectResponse
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.database import get_db
+from app.models.tenant import Tenant
+from app.models.user import User
+from app.utils.auth_utils import get_current_user
+from app.utils.tenant_context import get_current_tenant_id
+from app.utils.encryption import encrypt_data, decrypt_data
+
+settings = get_settings()
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+@router.get("/google/auth-url")
+def get_google_auth_url(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Get the Google OAuth2 authorization URL."""
+    from google_auth_oauthlib.flow import Flow
+
+    # Get tenant-specific OAuth credentials if available, otherwise use global platform credentials
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    client_id = tenant.google_client_id if tenant and tenant.google_client_id else settings.GOOGLE_CLIENT_ID
+    client_secret = (
+        decrypt_data(tenant.google_client_secret_encrypted)
+        if tenant and tenant.google_client_secret_encrypted
+        else settings.GOOGLE_CLIENT_SECRET
+    )
+
+    if not client_id or not client_secret:
+        raise HTTPException(
+            status_code=400,
+            detail="Google OAuth not configured. Please contact support to enable Google integration.",
+        )
+
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/calendar",
+        "https://www.googleapis.com/auth/gmail.send",
+    ]
+
+    flow = Flow.from_client_config(
+        {
+            "web": {
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "redirect_uris": [settings.GOOGLE_REDIRECT_URI],
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+            }
+        },
+        scopes=scopes,
+    )
+    flow.redirect_uri = settings.GOOGLE_REDIRECT_URI
+
+    authorization_url, state = flow.authorization_url(
+        access_type="offline",
+        include_granted_scopes="true",
+        prompt="consent",
+        state=str(current_user.tenant_id),
+    )
+
+    return {"auth_url": authorization_url}
+
+
+@router.get("/google/callback")
+def google_oauth_callback(
+    code: str = Query(...),
+    state: str = Query(""),
+    db: Session = Depends(get_db),
+):
+    """Handle Google OAuth2 callback."""
+    from google_auth_oauthlib.flow import Flow
+
+    # Get tenant-specific OAuth credentials if available, otherwise use global
+    tenant_id = state
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    client_id = tenant.google_client_id if tenant.google_client_id else settings.GOOGLE_CLIENT_ID
+    client_secret = (
+        decrypt_data(tenant.google_client_secret_encrypted)
+        if tenant.google_client_secret_encrypted
+        else settings.GOOGLE_CLIENT_SECRET
+    )
+
+    if not client_id or not client_secret:
+        raise HTTPException(
+            status_code=400,
+            detail="Google OAuth not configured. Please provide Client ID and Secret in Settings.",
+        )
+
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/calendar",
+        "https://www.googleapis.com/auth/gmail.send",
+    ]
+
+    flow = Flow.from_client_config(
+        {
+            "web": {
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "redirect_uris": [settings.GOOGLE_REDIRECT_URI],
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+            }
+        },
+        scopes=scopes,
+    )
+    flow.redirect_uri = settings.GOOGLE_REDIRECT_URI
+
+    flow.fetch_token(code=code)
+    credentials = flow.credentials
+
+    # Store encrypted credentials
+    creds_data = {
+        "token": credentials.token,
+        "refresh_token": credentials.refresh_token,
+        "token_uri": credentials.token_uri,
+        "client_id": credentials.client_id,
+        "client_secret": credentials.client_secret,
+        "scopes": list(credentials.scopes) if credentials.scopes else [],
+    }
+    tenant.google_credentials_encrypted = encrypt_data(creds_data)
+    db.commit()
+
+    # Redirect to frontend with success
+    return RedirectResponse(url=f"{settings.FRONTEND_URL}/integrations?google=connected")
+
+
+@router.get("/google/status")
+def get_google_integration_status(
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    """Check if Google integration is configured."""
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    is_connected = tenant and tenant.google_credentials_encrypted is not None
+    has_custom_oauth = tenant and tenant.google_client_id is not None
+
+    return {
+        "connected": is_connected,
+        "has_custom_oauth": has_custom_oauth,
+        "sheet_id": tenant.google_sheet_id if tenant else None,
+        "sheet_name": tenant.google_sheet_name if tenant else None,
+    }
+
+
+@router.post("/google/disconnect")
+def disconnect_google(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Disconnect Google integration."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can manage integrations")
+
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if tenant:
+        tenant.google_credentials_encrypted = None
+        db.commit()
+
+    return {"message": "Google integration disconnected"}
+
+
+@router.post("/google/sync-sheet", response_model=dict)
+async def sync_leads_from_google_sheet(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Sync/import leads from Google Sheets into the system."""
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if not tenant or not tenant.google_credentials_encrypted:
+        raise HTTPException(status_code=400, detail="Google Sheets is not connected")
+    
+    if not tenant.google_sheet_id:
+        raise HTTPException(status_code=400, detail="Google Sheet ID not configured. Please set it in Settings.")
+    
+    try:
+        from app.services.google_sheets import GoogleSheetsService
+        service = GoogleSheetsService()
+        imported_count = await service.sync_leads_from_sheet(str(tenant.id), db)
+        
+        return {
+            "message": f"Successfully imported {imported_count} leads from Google Sheets",
+            "imported": imported_count,
+        }
+    except Exception as e:
+        logger.error(f"Failed to sync from Google Sheets: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to sync from Google Sheets: {str(e)}")

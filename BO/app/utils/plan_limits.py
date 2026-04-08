@@ -1,0 +1,124 @@
+"""
+Resolve per-package call/document limits from builder_line_items + feature_limits.
+
+Legacy columns max_calls_per_month / max_documents must stay in sync so billing UI
+and admin cards match enforcement (usage_service).
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+# Default unit labels for feature_limits JSON (align with frontend FEATURE_LIMIT_UNITS).
+_DEFAULT_LIMIT_UNITS: Dict[str, str] = {
+    "outbound_calling": "calls",
+    "inbound_calling": "calls",
+    "lead_management": "leads",
+    "campaigns": "campaigns",
+    "whatsapp": "messages",
+    "bulk_email": "emails",
+    "knowledge_base_calling": "tokens",
+    "knowledge_base_chat": "tokens",
+    "csv_import": "imports",
+    "lists": "lists",
+}
+
+
+def merge_feature_limits_from_builder(
+    builder_line_items: Optional[List[Dict[str, Any]]],
+    feature_limits: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Builder line `data_limit` is the source of truth for per-feature caps.
+    Stale `feature_limits` values (e.g. 500) must not override edited line limits (467).
+    """
+    out: Dict[str, Any] = dict(feature_limits or {})
+    for item in builder_line_items or []:
+        fk = item.get("feature_key")
+        if not fk:
+            continue
+        dl = item.get("data_limit")
+        if dl is not None and int(dl) > 0:
+            prev = out.get(fk) if isinstance(out.get(fk), dict) else {}
+            unit = prev.get("unit") or _DEFAULT_LIMIT_UNITS.get(fk, "units")
+            out[fk] = {"value": int(dl), "unit": unit}
+        elif fk in out:
+            del out[fk]
+    return out
+
+
+def get_feature_limit_from_plan(plan_data: dict, feature_key: str) -> Optional[int]:
+    """
+    Per-feature data_limit from builder_line_items or feature_limits.
+    Returns None if unlimited / not set.
+    """
+    for item in plan_data.get("builder_line_items") or []:
+        if item.get("feature_key") == feature_key:
+            dl = item.get("data_limit")
+            if dl is not None and int(dl) > 0:
+                return int(dl)
+    fl = (plan_data.get("feature_limits") or {}).get(feature_key)
+    if fl:
+        val = fl.get("value") if isinstance(fl, dict) else fl
+        if val and int(val) > 0:
+            return int(val)
+    return None
+
+
+def effective_max_calls_per_month(plan_data: dict) -> int:
+    """Display/enforcement-aligned cap for outbound calls."""
+    base = int(plan_data.get("max_calls_per_month") or 0)
+    cap = get_feature_limit_from_plan(plan_data, "outbound_calling")
+    if cap is not None:
+        return cap if base == 0 else min(base, cap)
+    return base
+
+
+def effective_max_documents(plan_data: dict) -> int:
+    """Display/enforcement-aligned cap for KB documents (calling + chat KB lines)."""
+    base = int(plan_data.get("max_documents") or 0)
+    cap_k = get_feature_limit_from_plan(plan_data, "knowledge_base_calling")
+    cap_c = get_feature_limit_from_plan(plan_data, "knowledge_base_chat")
+    caps = [c for c in (cap_k, cap_c) if c is not None]
+    cap = max(caps) if caps else None
+    if cap is not None:
+        return cap if base == 0 else min(base, cap)
+    return base
+
+
+def persist_legacy_limits(
+    builder_line_items: Optional[List[Dict[str, Any]]],
+    feature_limits: Optional[Dict[str, Any]],
+    requested_calls: int,
+    requested_docs: int,
+) -> tuple[int, int]:
+    """
+    Values to store on Plan.max_calls_per_month / max_documents.
+    Builder overrides win when a limit is set for that feature; otherwise use requested (form) values.
+    """
+    combined: dict = {
+        "builder_line_items": builder_line_items or [],
+        "feature_limits": feature_limits or {},
+        "max_calls_per_month": 0,
+        "max_documents": 0,
+    }
+    c = get_feature_limit_from_plan(combined, "outbound_calling")
+    d_k = get_feature_limit_from_plan(combined, "knowledge_base_calling")
+    d_c = get_feature_limit_from_plan(combined, "knowledge_base_chat")
+    doc_caps = [x for x in (d_k, d_c) if x is not None]
+    d = max(doc_caps) if doc_caps else None
+
+    out_calls = c if c is not None else int(requested_calls or 0)
+    out_docs = d if d is not None else int(requested_docs or 0)
+    return out_calls, out_docs
+
+
+def enrich_plan_dict(plan: dict) -> dict:
+    """Attach effective limits for API consumers (billing, admin)."""
+    out = dict(plan)
+    out["feature_limits"] = merge_feature_limits_from_builder(
+        out.get("builder_line_items"),
+        out.get("feature_limits"),
+    )
+    out["max_calls_per_month"] = effective_max_calls_per_month({**plan, "feature_limits": out["feature_limits"]})
+    out["max_documents"] = effective_max_documents({**plan, "feature_limits": out["feature_limits"]})
+    return out

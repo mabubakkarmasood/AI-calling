@@ -1,0 +1,64 @@
+from pydantic import BaseModel, EmailStr
+from typing import Optional
+from uuid import UUID
+
+
+class RegisterRequest(BaseModel):
+    email: EmailStr
+    password: str
+    full_name: str
+    # company_name removed - will be collected after plan selection
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class SendVerificationCodeRequest(BaseModel):
+    email: EmailStr
+
+
+class VerifyCodeRequest(BaseModel):
+    email: EmailStr
+    code: str
+
+
+class CompleteRegistrationRequest(BaseModel):
+    """Complete registration after email verification and plan selection."""
+    email: EmailStr
+    password: str
+    full_name: str
+    company_name: str
+    company_description: Optional[str] = None
+    agent_name: Optional[str] = None  # Name AI says when calling: "Hi, this is [agent_name] from [company]"
+    subscription_plan: str = "free"  # free, starter, pro, enterprise
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: "UserResponse"
+    requires_plan_selection: bool = False  # True if user needs to select plan
+
+
+class UserResponse(BaseModel):
+    id: UUID
+    email: str
+    full_name: str
+    role: str
+    tenant_id: UUID
+    is_active: bool
+    email_verified: bool
+    full_platform_access: bool = False
+
+    class Config:
+        from_attributes = True
+
+
+class UserUpdate(BaseModel):
+    full_name: Optional[str] = None
+    role: Optional[str] = None
+
+
+TokenResponse.model_rebuild()

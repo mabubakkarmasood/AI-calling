@@ -1,0 +1,171 @@
+import re
+from pathlib import Path
+import os
+
+from pydantic import model_validator
+from pydantic_settings import BaseSettings
+from functools import lru_cache
+
+
+class Settings(BaseSettings):
+    # Application
+    APP_NAME: str = "Enterprise AI Calling Agent"
+    APP_VERSION: str = "1.0.0"
+    DEBUG: bool = False
+    SECRET_KEY: str = "change-me-in-production-use-a-strong-random-key"
+    ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 hours
+
+    # Database
+    DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/ai_calling"
+
+    # Redis
+    REDIS_URL: str = "redis://localhost:6379/0"
+    REDIS_CACHE_TTL: int = 300  # Cache TTL in seconds (5 minutes)
+    
+    # Rate Limiting
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_PER_MINUTE: int = 300  # Requests per minute per user (increased for dashboard parallel calls)
+    RATE_LIMIT_PER_HOUR: int = 10000  # Requests per hour per user
+    
+    # API Rate Limits (external services)
+    TWILIO_RATE_LIMIT_PER_SECOND: int = 1  # Twilio allows ~1 call/second per account
+    OPENAI_RATE_LIMIT_PER_MINUTE: int = 50  # Adjust based on your OpenAI tier
+    OPENAI_RATE_LIMIT_PER_DAY: int = 10000  # Adjust based on your OpenAI tier
+
+    # Pinecone
+    PINECONE_API_KEY: str = ""
+    PINECONE_INDEX_NAME: str = "ai-calling-kb"
+
+    # OpenAI
+    OPENAI_API_KEY: str = ""
+
+    # Twilio
+    TWILIO_ACCOUNT_SID: str = ""
+    TWILIO_AUTH_TOKEN: str = ""
+
+    # Google OAuth2
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = "http://localhost:8000/api/integrations/google/callback"
+
+    # Zoho CRM OAuth2
+    ZOHO_CLIENT_ID: str = ""
+    ZOHO_CLIENT_SECRET: str = ""
+    ZOHO_REDIRECT_URI: str = "http://localhost:8000/api/integrations/crm/zoho/callback"
+
+    # Salesforce OAuth2
+    SALESFORCE_CLIENT_ID: str = ""
+    SALESFORCE_CLIENT_SECRET: str = ""
+    SALESFORCE_REDIRECT_URI: str = "http://localhost:8000/api/integrations/crm/salesforce/callback"
+
+    # HubSpot OAuth2
+    HUBSPOT_CLIENT_ID: str = ""
+    HUBSPOT_CLIENT_SECRET: str = ""
+    HUBSPOT_REDIRECT_URI: str = "http://localhost:8000/api/integrations/crm/hubspot/callback"
+
+    # Brevo (no OAuth, uses API key)
+    # API key is stored per-tenant, no global key needed
+
+    # Stripe
+    STRIPE_SECRET_KEY: str = ""
+    STRIPE_PUBLISHABLE_KEY: str = ""
+    STRIPE_WEBHOOK_SECRET: str = ""
+
+    # Frontend
+    FRONTEND_URL: str = "http://localhost:5173"
+    CORS_EXTRA_ORIGINS: str = ""  # Comma-separated extra origins (deprecated: use CORS_ALLOWED_ORIGINS)
+    # CORS: comma-separated list. If set, used as the full list. If empty, uses FRONTEND_URL + common dev origins + CORS_EXTRA_ORIGINS
+    CORS_ALLOWED_ORIGINS: str = ""
+    # Optional regex (e.g. https://.+[.]trycloudflare[.]com — use [.] not \\. in .env for Docker) for quick-tunnel frontends.
+    CORS_ALLOW_ORIGIN_REGEX: str = ""
+
+    # Encryption key for storing Google tokens
+    ENCRYPTION_KEY: str = "change-me-use-fernet-key"
+
+    # Webhook
+    WEBHOOK_BASE_URL: str = "http://localhost:8000"
+
+    @model_validator(mode="after")
+    def validate_webhook_base_url(self):
+        """Reject malformed WEBHOOK_BASE_URL (e.g. https://ip:5173:8003)."""
+        url = (self.WEBHOOK_BASE_URL or "").strip()
+        if not url:
+            return self
+        # Malformed: two port numbers concatenated (e.g. :5173:8003)
+        if re.search(r":\d+:\d+", url):
+            raise ValueError(
+                f"WEBHOOK_BASE_URL is malformed: '{url}'. "
+                "Use a single port, e.g. https://api.yourdomain.com or https://xxx.trycloudflare.com. "
+                "Do NOT concatenate frontend (5173) and backend (8000) ports."
+            )
+        return self
+
+    # Phone Number Auto-Provisioning
+    PHONE_NUMBER_POOL_SIZE: int = 100  # How many numbers to buy at once
+    PHONE_NUMBER_DEFAULT_REGION: str = "US"
+    PHONE_NUMBER_RELEASE_GRACE_DAYS: int = 30  # Grace period before releasing number on cancel
+    AUTO_PROVISION_ENABLED: bool = True  # Enable auto-provisioning on subscription
+
+    # Email (SMTP or SendGrid API)
+    SMTP_HOST: str = ""  # e.g., smtp.gmail.com, smtp.sendgrid.net
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""  # SMTP username
+    SMTP_PASSWORD: str = ""  # SMTP password
+    SMTP_FROM: str = ""  # From email address (defaults to SMTP_USER if not set)
+
+    # SendGrid API (uses HTTPS, avoids SMTP port blocking on cloud VMs)
+    SENDGRID_API_KEY: str = ""  # Create at sendgrid.com → Settings → API Keys
+    SENDGRID_FROM_EMAIL: str = ""  # Verified sender, e.g. noreply@yourdomain.com
+
+    # Gmail API (uses HTTPS, avoids SMTP port blocking)
+    GMAIL_CLIENT_ID: str = ""  # From Google Cloud Console
+    GMAIL_CLIENT_SECRET: str = ""
+    GMAIL_REFRESH_TOKEN: str = ""  # One-time OAuth flow; see EMAIL_VERIFICATION_SETUP.md
+    GMAIL_FROM_EMAIL: str = ""  # Gmail address that authorized the app
+
+    # Admin Panel - first super admin (optional, for initial setup)
+    ADMIN_EMAIL: str = ""
+    ADMIN_PASSWORD: str = ""
+
+    class Config:
+        # Find .env file in project root
+        # config.py is in backend/app/config.py, so go up 2 levels to project root
+        _project_root = Path(__file__).parent.parent.parent
+        _env_file = _project_root / ".env"
+        
+        # Try multiple locations - use the first one that exists
+        if _env_file.exists():
+            env_file = str(_env_file.resolve())
+        elif Path(".env").exists():
+            env_file = str(Path(".env").resolve())
+        elif Path("../.env").exists():
+            env_file = str(Path("../.env").resolve())
+        else:
+            env_file = str(_env_file.resolve())  # Default to project root even if doesn't exist
+        
+        env_file_encoding = "utf-8"
+        case_sensitive = True
+
+
+@lru_cache()
+def get_settings() -> Settings:
+    import logging
+    logger = logging.getLogger(__name__)
+    
+    settings = Settings()
+    
+    # Debug logging
+    env_file_path = Settings.Config.env_file
+    if env_file_path:
+        logger.info(f"Loading .env from: {env_file_path}")
+    else:
+        logger.warning("No .env file found in expected locations")
+    
+    # Check if Zoho credentials are loaded
+    if settings.ZOHO_CLIENT_ID:
+        logger.info(f"✓ Zoho Client ID loaded: {settings.ZOHO_CLIENT_ID[:15]}...")
+    else:
+        logger.warning("✗ Zoho Client ID is empty. Check .env file.")
+    
+    return settings
