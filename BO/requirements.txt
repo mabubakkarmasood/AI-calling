@@ -29,3 +29,14 @@ simple-salesforce==1.12.6
 hubspot-api-client==9.0.0
 sib-api-v3-sdk==7.6.0
 sendgrid==6.11.0
+
+# Monitoring
+sentry-sdk[fastapi]==2.19.2
+prometheus-fastapi-instrumentator==7.0.2
+
+# Testing
+pytest==8.3.4
+pytest-asyncio==0.24.0
+httpx==0.28.1
+factory-boy==3.3.1
+pytest-cov==6.0.0

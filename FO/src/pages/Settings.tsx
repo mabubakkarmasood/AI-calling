@@ -41,6 +41,7 @@ export default function Settings() {
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const showFeatureDebug = user?.role === 'admin' || import.meta.env.DEV;
+  const isDeveloperOrAdmin = user?.role === 'admin' || import.meta.env.DEV;
 
   // Agent voice presets
   const [presets, setPresets] = useState<AgentVoicePreset[]>([]);
@@ -215,7 +216,8 @@ export default function Settings() {
         </button>
       </div>
 
-      {/* ───── Phone Number (REQUIRED, shown first) ───── */}
+      {/* ───── Phone Number (developer/admin only) ───── */}
+      {isDeveloperOrAdmin && (
       <div className="card border-2 border-primary-100 dark:border-primary-800">
         <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-1 flex items-center gap-2">
           <Phone className="w-5 h-5 text-primary-600" />
@@ -381,6 +383,7 @@ export default function Settings() {
           </div>
         )}
       </div>
+      )}
 
       {/* ───── Company Info ───── */}
       <div className="card">

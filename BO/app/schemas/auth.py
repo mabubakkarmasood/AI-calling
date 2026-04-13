@@ -37,9 +37,10 @@ class CompleteRegistrationRequest(BaseModel):
 
 class TokenResponse(BaseModel):
     access_token: str
+    refresh_token: Optional[str] = None
     token_type: str = "bearer"
     user: "UserResponse"
-    requires_plan_selection: bool = False  # True if user needs to select plan
+    requires_plan_selection: bool = False
 
 
 class UserResponse(BaseModel):
@@ -51,6 +52,7 @@ class UserResponse(BaseModel):
     is_active: bool
     email_verified: bool
     full_platform_access: bool = False
+    subscription_plan: str = "free"
 
     class Config:
         from_attributes = True

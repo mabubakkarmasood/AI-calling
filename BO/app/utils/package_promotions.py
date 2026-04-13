@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from app.models.package_promotion import PackagePromotion
+from app.utils.billing_period_price import compute_period_prices_snapshot
 
 
 def utc_now_naive() -> datetime:
@@ -82,6 +83,21 @@ def compute_effective_prices(
                 a = float(p.promo_price_annually)
 
     return m, a
+
+
+def compute_promo_period_sale_prices(
+    p: PackagePromotion,
+    base_monthly: float,
+    billing_period_pricing: Optional[Dict[str, Any]],
+) -> Dict[str, float]:
+    """Per Stripe period (1,3,9,12): list monthly from package rules, then promo discount applied."""
+    bpp = billing_period_pricing if isinstance(billing_period_pricing, dict) else None
+    period_list = compute_period_prices_snapshot(float(base_monthly), bpp)
+    out: Dict[str, float] = {}
+    for k, list_m in period_list.items():
+        sale_m, _ = compute_effective_prices(p, float(list_m), None)
+        out[k] = round(float(sale_m), 2)
+    return out
 
 
 def promotion_to_dict(p: PackagePromotion, now: Optional[datetime] = None) -> Dict[str, Any]:

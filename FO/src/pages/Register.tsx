@@ -1,24 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Bot, Mail, CheckCircle, Loader2, Phone, FileText, ChevronLeft, ChevronRight, Sun, Moon, Zap, Shield, Tag } from 'lucide-react';
+import { Bot, Mail, Loader2, ChevronLeft, ChevronRight, Sun, Moon, Zap, Shield } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { authApi, billingApi } from '../services/api';
+import { authApi, billingApi, tenantApi } from '../services/api';
 import { useAuthStore } from '../store/authStore';
 import { useThemeStore } from '../store/themeStore';
+import PackagePickCard, { type PackagePickPlan } from '../components/billing/PackagePickCard';
 
 type Step = 'register' | 'verify' | 'pricing' | 'company-info';
-interface PlanDisplay {
-  id: string;
-  name: string;
-  price: number;
-  listPrice?: number;
-  calls: number;
-  docs: number;
-  features: string[];
-  popular?: boolean;
-  promotions?: { id: string; name: string; description?: string | null; starts_at: string | null; ends_at: string | null }[];
-}
+type PlanDisplay = PackagePickPlan;
 
 const stepOrder: Step[] = ['register', 'verify', 'company-info', 'pricing'];
 
@@ -35,14 +26,14 @@ export default function Register() {
   const [sendingCode, setSendingCode] = useState(false);
   const [plans, setPlans] = useState<PlanDisplay[]>([]);
   const [plansLoading, setPlansLoading] = useState(false);
-  const [pendingAuth, setPendingAuth] = useState<{ token: string; user: any } | null>(null);
+  const [pendingAuth, setPendingAuth] = useState<{ token: string; user: any; refreshToken?: string } | null>(null);
   const navigate = useNavigate();
   const setAuth = useAuthStore((s) => s.setAuth);
   const { theme, toggleTheme } = useThemeStore();
 
   const activateAuthAndNavigate = (path: string) => {
     if (pendingAuth) {
-      setAuth(pendingAuth.token, pendingAuth.user);
+      setAuth(pendingAuth.token, pendingAuth.user, pendingAuth.refreshToken);
     }
     navigate(path);
   };
@@ -64,29 +55,15 @@ export default function Register() {
             calls: p.max_calls_per_month ?? 0,
             docs: p.max_documents ?? 0,
             features: Array.isArray(p.features) ? p.features : [],
+            feature_limits: p.feature_limits && typeof p.feature_limits === 'object' ? p.feature_limits : undefined,
             popular: slug.toLowerCase() === 'pro',
             promotions: Array.isArray(p.promotions) ? p.promotions : [],
           };
         });
-        if (!list.some((p) => p.id === 'free')) {
-          list.unshift({
-            id: 'free',
-            name: 'Free',
-            price: 0,
-            calls: 0,
-            docs: 0,
-            features: ['No calls', 'No documents', 'Basic features'],
-            promotions: [],
-          });
-        }
-        const sorted = list.sort((a, b) => a.price - b.price);
-        setPlans(sorted);
+        const paid = list.filter((p) => p.id !== 'free').sort((a, b) => a.price - b.price);
+        setPlans(paid);
       } catch {
-        // Keep registration usable even if billing/plans fails.
-        const fallback: PlanDisplay[] = [
-          { id: 'free', name: 'Free', price: 0, calls: 0, docs: 0, features: ['No calls', 'No documents', 'Basic features'], promotions: [] },
-        ];
-        setPlans(fallback);
+        setPlans([]);
       } finally {
         setPlansLoading(false);
       }
@@ -140,12 +117,51 @@ export default function Register() {
 
 
 
+  const goToPreviousStep = () => {
+    const idx = stepOrder.indexOf(step);
+    if (idx <= 0) return;
+    const prev = stepOrder[idx - 1];
+    if (step === 'verify' && prev === 'register') {
+      setVerificationCode('');
+    }
+    setStep(prev);
+  };
+
   const handleCompleteRegistration = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!companyName.trim()) {
       toast.error('Company name is required');
       return;
     }
+
+    // Already created the account on the first Continue; user came back from packages — do not call complete-registration again
+    if (pendingAuth) {
+      setLoading(true);
+      const prevAccess = localStorage.getItem('access_token');
+      const prevRefresh = localStorage.getItem('refresh_token');
+      localStorage.setItem('access_token', pendingAuth.token);
+      if (pendingAuth.refreshToken) {
+        localStorage.setItem('refresh_token', pendingAuth.refreshToken);
+      }
+      try {
+        await tenantApi.update({
+          name: companyName.trim(),
+          company_description: companyDescription ?? '',
+          agent_name: agentName.trim() || undefined,
+        });
+      } catch (err: any) {
+        toast.error(err.response?.data?.detail || 'Could not save company details');
+      } finally {
+        if (prevAccess) localStorage.setItem('access_token', prevAccess);
+        else localStorage.removeItem('access_token');
+        if (prevRefresh) localStorage.setItem('refresh_token', prevRefresh);
+        else localStorage.removeItem('refresh_token');
+        setLoading(false);
+      }
+      setStep('pricing');
+      return;
+    }
+
     setLoading(true);
     try {
       const { data } = await authApi.completeRegistration({
@@ -157,7 +173,7 @@ export default function Register() {
         agent_name: agentName.trim() || undefined,
         subscription_plan: 'free',
       });
-      setPendingAuth({ token: data.access_token, user: data.user });
+      setPendingAuth({ token: data.access_token, user: data.user, refreshToken: data.refresh_token });
       toast.success('Account created! Now choose a package.');
       setStep('pricing');
     } catch (err: any) {
@@ -210,7 +226,7 @@ export default function Register() {
         {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
       </motion.button>
 
-      <div className={`w-full relative z-10 ${step === 'pricing' ? 'max-w-5xl' : 'max-w-md'}`}>
+      <div className={`w-full relative z-10 ${step === 'pricing' ? 'max-w-[1920px] px-4 sm:px-6 lg:px-8' : 'max-w-md'}`}>
         {/* Logo */}
         <motion.div
           initial={{ opacity: 0, scale: 0.9 }}
@@ -277,6 +293,16 @@ export default function Register() {
           {step === 'verify' && (
             <motion.div key="verify" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} transition={{ duration: 0.3 }}
               className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl rounded-2xl shadow-xl shadow-gray-200/50 dark:shadow-black/20 border border-gray-200/60 dark:border-gray-700/60 p-8">
+              <div className="mb-6 flex justify-start">
+                <button
+                  type="button"
+                  onClick={goToPreviousStep}
+                  className="btn-secondary inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm"
+                >
+                  <ChevronLeft className="h-4 w-4 shrink-0" />
+                  Previous
+                </button>
+              </div>
               <motion.div initial={{ scale: 0.8 }} animate={{ scale: 1 }} className="flex items-center justify-center w-16 h-16 bg-gradient-to-br from-green-100 to-emerald-50 dark:from-green-900/30 dark:to-emerald-800/20 rounded-2xl mx-auto mb-4">
                 <Mail className="w-8 h-8 text-green-600" />
               </motion.div>
@@ -303,10 +329,30 @@ export default function Register() {
           {step === 'pricing' && (
             <motion.div key="pricing" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} transition={{ duration: 0.3 }}
               className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl rounded-2xl shadow-xl shadow-gray-200/50 dark:shadow-black/20 border border-gray-200/60 dark:border-gray-700/60 p-8">
+              <div className="mb-6 flex justify-start">
+                <button
+                  type="button"
+                  onClick={goToPreviousStep}
+                  className="btn-secondary inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm"
+                >
+                  <ChevronLeft className="h-4 w-4 shrink-0" />
+                  Previous
+                </button>
+              </div>
               <h2 className="text-xl font-semibold text-gray-900 mb-1 text-center">Choose your package</h2>
               <p className="text-sm text-gray-500 mb-6 text-center">Select the package that fits your needs</p>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div
+                className={`mx-auto grid w-full max-w-[1920px] items-stretch gap-5 px-0 md:gap-6 lg:gap-8 ${
+                  plans.length >= 4
+                    ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4'
+                    : plans.length === 3
+                      ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                      : plans.length === 2
+                        ? 'grid-cols-1 sm:grid-cols-2'
+                        : 'grid-cols-1 mx-auto w-full max-w-md'
+                }`}
+              >
                 {plansLoading && (
                   <div className="col-span-full text-center py-8 text-gray-500">
                     Loading packages...
@@ -315,120 +361,23 @@ export default function Register() {
                 {!plansLoading && plans.map((plan, i) => (
                   <motion.div
                     key={plan.id}
-                    initial={{ opacity: 0, y: 16 }}
+                    initial={{ opacity: 0, y: 12 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: i * 0.08 }}
-                    whileHover={{ y: -4 }}
-                    className={`p-5 border-2 rounded-2xl text-left transition-all flex flex-col relative ${
-                      plan.popular
-                        ? 'border-primary-500 bg-primary-50/80 dark:bg-primary-900/20 shadow-lg shadow-primary-500/10'
-                        : 'border-gray-200/80 dark:border-gray-700/60 hover:border-primary-300 hover:bg-gray-50/80'
-                    }`}
+                    transition={{ delay: i * 0.06 }}
+                    className="min-w-0 h-full"
                   >
-                    {plan.popular && (
-                      <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-0.5 bg-gradient-to-r from-primary-500 to-purple-500 text-white text-[10px] font-bold uppercase tracking-wider rounded-full">
-                        Popular
-                      </div>
-                    )}
-                    <div className="flex items-center justify-between mb-3">
-                      <h3 className="font-bold text-gray-900 dark:text-white">{plan.name}</h3>
-                    </div>
-                    {plan.promotions && plan.promotions.length > 0 && (
-                      <div className="mb-3 space-y-1">
-                        {plan.promotions.map((pr) => (
-                          <div key={pr.id} className="rounded-lg border border-rose-200/80 dark:border-rose-800/50 bg-rose-50/90 dark:bg-rose-950/25 px-2 py-1.5">
-                            <div className="flex items-center gap-1 text-[11px] font-semibold text-rose-800 dark:text-rose-200">
-                              <Tag className="w-3 h-3 shrink-0" /> {pr.name}
-                            </div>
-                            {pr.starts_at && pr.ends_at && (
-                              <p className="text-[10px] text-rose-600/90 dark:text-rose-400/90 mt-0.5">
-                                {new Date(pr.starts_at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })} –{' '}
-                                {new Date(pr.ends_at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    <div className="mb-4 flex flex-col gap-2">
-                      {plan.listPrice != null && (
-                        <div className="flex flex-col gap-0">
-                          <span className="text-[10px] font-medium uppercase tracking-wide text-gray-400 dark:text-gray-500">List price</span>
-                          <span className="text-lg font-semibold text-gray-400 dark:text-gray-500 opacity-75">
-                            <span className="line-through decoration-2">${plan.listPrice.toFixed(2)}</span>
-                            <span className="text-sm font-normal text-gray-400 dark:text-gray-500 ml-0.5">/month</span>
-                          </span>
-                        </div>
-                      )}
-                      <div className="flex flex-col gap-0">
-                        {plan.listPrice != null && (
-                          <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
-                            Promo price
-                          </span>
-                        )}
-                        <span
-                          className={`text-2xl font-bold tabular-nums ${
-                            plan.listPrice != null ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-900 dark:text-white'
-                          }`}
-                        >
-                          {plan.price === 0 ? 'Free' : `$${plan.price.toFixed(2)}`}
-                          {plan.price > 0 && <span className="text-sm font-normal text-gray-500 dark:text-gray-400">/month</span>}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="space-y-2 mb-4">
-                      <div className="flex items-center gap-2 text-sm">
-                        <Phone className="w-4 h-4 text-gray-500 flex-shrink-0" />
-                        <span>{plan.calls === 0 ? 'No calls' : plan.calls >= 1000 ? `${(plan.calls / 1000).toFixed(1)}K calls/mo` : `${plan.calls} calls/mo`}</span>
-                      </div>
-                      <div className="flex items-center gap-2 text-sm">
-                        <FileText className="w-4 h-4 text-gray-500 flex-shrink-0" />
-                        <span>{plan.docs === 0 ? 'No documents' : `${plan.docs} documents`}</span>
-                      </div>
-                    </div>
-                    <ul className="space-y-1.5 flex-1">
-                      {plan.features.map((f, j) => (
-                        <li key={`${plan.id}-${j}`} className="text-xs text-gray-600 flex items-start gap-1.5">
-                          <CheckCircle className="w-3.5 h-3.5 text-green-500 flex-shrink-0 mt-0.5" />
-                          {f}
-                        </li>
-                      ))}
-                    </ul>
-                    <div className="mt-4 pt-3 border-t border-gray-200/60 dark:border-gray-700/40">
-                      {plan.id === 'free' ? (
-                        <motion.button
-                          whileHover={{ scale: 1.02 }}
-                          whileTap={{ scale: 0.98 }}
-                          type="button"
-                          onClick={() => activateAuthAndNavigate('/')}
-                          className="w-full py-2.5 rounded-xl text-sm font-semibold bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
-                        >
-                          Start Free
-                        </motion.button>
-                      ) : (
-                        <motion.button
-                          whileHover={{ scale: 1.02 }}
-                          whileTap={{ scale: 0.98 }}
-                          type="button"
-                          onClick={() => activateAuthAndNavigate(`/checkout?plan=${plan.id}`)}
-                          className="w-full py-2.5 rounded-xl text-sm font-semibold bg-gradient-to-r from-primary-500 to-primary-600 text-white hover:from-primary-600 hover:to-primary-700 shadow-md shadow-primary-500/20 transition-all"
-                        >
-                          Buy Package
-                        </motion.button>
-                      )}
-                    </div>
+                    <PackagePickCard
+                      plan={plan}
+                      onSelect={() => activateAuthAndNavigate(`/checkout?plan=${plan.id}`)}
+                    />
                   </motion.div>
                 ))}
               </div>
 
               <div className="mt-6 pt-4 border-t border-gray-200/60 dark:border-gray-700/40 text-center">
-                <button
-                  type="button"
-                  onClick={() => activateAuthAndNavigate('/')}
-                  className="text-sm text-gray-500 hover:text-primary-600 dark:text-gray-400 dark:hover:text-primary-400 transition-colors"
-                >
-                  Skip — continue with Free plan
-                </button>
+                <p className="text-xs text-gray-400 dark:text-gray-500">
+                  A subscription is required to access the platform
+                </p>
               </div>
             </motion.div>
           )}
@@ -437,6 +386,16 @@ export default function Register() {
           {step === 'company-info' && (
             <motion.div key="company" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} transition={{ duration: 0.3 }}
               className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl rounded-2xl shadow-xl shadow-gray-200/50 dark:shadow-black/20 border border-gray-200/60 dark:border-gray-700/60 p-8">
+              <div className="mb-6 flex justify-start">
+                <button
+                  type="button"
+                  onClick={goToPreviousStep}
+                  className="btn-secondary inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm"
+                >
+                  <ChevronLeft className="h-4 w-4 shrink-0" />
+                  Previous
+                </button>
+              </div>
               <h2 className="text-xl font-semibold text-gray-900 mb-1">Company Information</h2>
               <p className="text-sm text-gray-500 mb-6">Tell us about your company</p>
 
@@ -453,16 +412,11 @@ export default function Register() {
                   <label className="block text-sm font-medium text-gray-700 mb-1.5">Company Description</label>
                   <textarea value={companyDescription} onChange={(e) => setCompanyDescription(e.target.value)} className="input-field" placeholder="What does your company do?" rows={4} />
                 </div>
-                <div className="flex gap-3">
-                  <button type="button" onClick={() => setStep('verify')} className="btn-secondary flex-1 flex items-center justify-center gap-2">
-                    <ChevronLeft className="w-4 h-4" /> Previous
-                  </button>
-                  <motion.button whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.99 }} type="submit" disabled={loading} className="btn-primary flex-1 flex items-center justify-center gap-2">
-                    {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-                    {loading ? 'Creating account...' : 'Continue'}
-                    <ChevronRight className="w-4 h-4" />
-                  </motion.button>
-                </div>
+                <motion.button whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.99 }} type="submit" disabled={loading} className="btn-primary w-full flex items-center justify-center gap-2">
+                  {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                  {loading ? 'Creating account...' : 'Continue'}
+                  <ChevronRight className="w-4 h-4" />
+                </motion.button>
               </form>
             </motion.div>
           )}

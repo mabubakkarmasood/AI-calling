@@ -1,110 +1,140 @@
 """
-Rate limiting middleware using Redis for distributed rate limiting.
-Prevents API abuse and ensures fair resource usage.
+Pure-ASGI rate-limiting middleware (WebSocket-safe).
+
+Unlike Starlette's BaseHTTPMiddleware, this does NOT wrap the request/response
+cycle, so WebSocket upgrades (Twilio Media Stream) pass through unmodified.
 """
-import time
 import logging
-from typing import Callable
-from fastapi import Request, HTTPException, status
-from fastapi.responses import JSONResponse
-from starlette.middleware.base import BaseHTTPMiddleware
-import redis
+import time
+from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
 from app.config import get_settings
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
 
-# Initialize Redis client for rate limiting
-try:
-    redis_client = redis.from_url(
-        settings.REDIS_URL,
-        decode_responses=True,
-        socket_connect_timeout=5,
-        socket_timeout=5,
-        retry_on_timeout=True,
-    )
-    redis_client.ping()  # Test connection
-except Exception as e:
-    logger.warning(f"Redis not available for rate limiting: {e}")
-    redis_client = None
+_SKIP_PATHS = frozenset({
+    "/health", "/ping", "/docs", "/openapi.json", "/redoc",
+    "/api/health/scale",
+})
+
+_SENSITIVE_PATHS: dict[str, int] = {
+    "/api/auth/login": 10,
+    "/api/auth/register": 5,
+    "/api/auth/send-verification-code": 5,
+    "/api/auth/complete-registration": 10,
+    "/api/billing/subscribe": 10,
+    "/api/billing/webhook": 60,
+    "/api/admin/auth/login": 10,
+}
+
+_redis_client = None
+_redis_init_done = False
 
 
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Rate limiting middleware using Redis sliding window algorithm."""
+def _get_redis():
+    global _redis_client, _redis_init_done
+    if _redis_init_done:
+        return _redis_client
+    _redis_init_done = True
+    try:
+        import redis
+        settings = get_settings()
+        _redis_client = redis.from_url(
+            settings.REDIS_URL,
+            decode_responses=True,
+            socket_connect_timeout=3,
+            socket_timeout=3,
+            retry_on_timeout=True,
+        )
+        _redis_client.ping()
+    except Exception as e:
+        logger.warning("Redis unavailable for rate limiting: %s", e)
+        _redis_client = None
+    return _redis_client
 
-    async def dispatch(self, request: Request, call_next: Callable):
-        # Skip rate limiting for health checks, static files, and CORS preflight
-        if request.url.path in ["/health", "/docs", "/openapi.json", "/redoc"]:
-            return await call_next(request)
 
-        if request.method == "OPTIONS":
-            return await call_next(request)
+class RateLimitMiddleware:
+    """ASGI middleware — only intercepts HTTP scope; WebSocket scope passes through."""
 
-        if not settings.RATE_LIMIT_ENABLED or not redis_client:
-            return await call_next(request)
+    def __init__(self, app: ASGIApp):
+        self.app = app
 
-        # Get user identifier (user_id or IP address)
-        # Try to get user from JWT token first
-        user_id = None
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            try:
-                from jose import jwt
-                token = auth_header.replace("Bearer ", "")
-                # Decode JWT to get user_id for rate limiting
-                # We verify signature but allow expired tokens (they'll fail auth later)
-                # Use module-level settings variable
-                payload = jwt.decode(
-                    token, 
-                    settings.SECRET_KEY, 
-                    algorithms=[settings.ALGORITHM],
-                    options={"verify_signature": True, "verify_exp": False}
-                )
-                if payload and "sub" in payload:
-                    user_id = f"user:{payload['sub']}"
-            except Exception:
-                # Token invalid/expired - use IP instead (this is normal)
-                pass
-        
-        # Fallback to IP address if no authenticated user
-        if not user_id:
-            user_id = f"ip:{request.client.host}" if request.client else "ip:unknown"
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
 
-        # Check rate limits
+        path = scope.get("path", "")
+
+        if path in _SKIP_PATHS or scope.get("method") == "OPTIONS":
+            await self.app(scope, receive, send)
+            return
+
+        settings = get_settings()
+        if not settings.RATE_LIMIT_ENABLED:
+            await self.app(scope, receive, send)
+            return
+
+        rc = _get_redis()
+        if rc is None:
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
+        user_key = self._extract_user_key(request)
+
         try:
-            # Per-minute limit
-            minute_key = f"rate_limit:minute:{user_id}"
-            minute_count = redis_client.incr(minute_key)
-            if minute_count == 1:
-                redis_client.expire(minute_key, 60)
-            if minute_count > settings.RATE_LIMIT_PER_MINUTE:
-                return JSONResponse(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    content={
-                        "detail": f"Rate limit exceeded: {settings.RATE_LIMIT_PER_MINUTE} requests per minute",
-                        "retry_after": 60,
-                    },
+            per_minute_cap = _SENSITIVE_PATHS.get(path, settings.RATE_LIMIT_PER_MINUTE)
+
+            minute_key = f"rl:m:{user_key}"
+            count = rc.incr(minute_key)
+            if count == 1:
+                rc.expire(minute_key, 60)
+            if count > per_minute_cap:
+                response = JSONResponse(
+                    status_code=429,
+                    content={"detail": f"Rate limit exceeded ({per_minute_cap}/min)", "retry_after": 60},
                     headers={"Retry-After": "60"},
                 )
+                await response(scope, receive, send)
+                return
 
-            # Per-hour limit
-            hour_key = f"rate_limit:hour:{user_id}"
-            hour_count = redis_client.incr(hour_key)
-            if hour_count == 1:
-                redis_client.expire(hour_key, 3600)
-            if hour_count > settings.RATE_LIMIT_PER_HOUR:
-                return JSONResponse(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    content={
-                        "detail": f"Rate limit exceeded: {settings.RATE_LIMIT_PER_HOUR} requests per hour",
-                        "retry_after": 3600,
-                    },
+            hour_key = f"rl:h:{user_key}"
+            hcount = rc.incr(hour_key)
+            if hcount == 1:
+                rc.expire(hour_key, 3600)
+            if hcount > settings.RATE_LIMIT_PER_HOUR:
+                response = JSONResponse(
+                    status_code=429,
+                    content={"detail": f"Rate limit exceeded ({settings.RATE_LIMIT_PER_HOUR}/hr)", "retry_after": 3600},
                     headers={"Retry-After": "3600"},
                 )
-
+                await response(scope, receive, send)
+                return
         except Exception as e:
-            logger.error(f"Rate limiting error: {e}")
-            # If Redis fails, allow request but log error
-            # In production, you might want to fail closed
+            logger.error("Rate-limit check failed (allowing request): %s", e)
 
-        return await call_next(request)
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    def _extract_user_key(request: Request) -> str:
+        auth = request.headers.get("authorization", "")
+        if auth.startswith("Bearer "):
+            try:
+                from jose import jwt
+                settings = get_settings()
+                payload = jwt.decode(
+                    auth[7:],
+                    settings.SECRET_KEY,
+                    algorithms=[settings.ALGORITHM],
+                    options={"verify_signature": True, "verify_exp": False},
+                )
+                sub = payload.get("sub")
+                if sub:
+                    return f"u:{sub}"
+            except Exception:
+                pass
+        client = request.client
+        return f"ip:{client.host}" if client else "ip:unknown"

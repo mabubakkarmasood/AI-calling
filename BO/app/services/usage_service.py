@@ -20,6 +20,8 @@ from sqlalchemy.orm import Session
 from app.api.billing import PLANS_FALLBACK, _get_plans_dict
 from app.models.tenant import Tenant
 from app.models.tenant_usage import TenantUsage
+from app.models.user import User
+from app.utils.full_platform import user_has_full_platform_access
 from app.utils.plan_limits import (
     effective_max_calls_per_month,
     effective_max_documents,
@@ -51,6 +53,11 @@ class UsageService:
 
     def __init__(self, db: Session):
         self.db = db
+
+    def _tenant_bypasses_subscription_limits(self, tenant_id: UUID) -> bool:
+        """Any tenant user with full platform access skips plan caps."""
+        users = self.db.query(User).filter(User.tenant_id == tenant_id).all()
+        return any(user_has_full_platform_access(u) for u in users)
 
     def get_current_month_usage(self, tenant_id: UUID) -> TenantUsage:
         """Get or create usage record for current month."""
@@ -91,11 +98,13 @@ class UsageService:
         if not tenant:
             return False, "Tenant not found", None, None
 
-        plan = _resolve_plan_data(tenant, self.db)
-        max_calls = effective_max_calls_per_month(plan)
-
         usage = self.get_current_month_usage(tenant_id)
         current_count = usage.calls_count
+        if self._tenant_bypasses_subscription_limits(tenant_id):
+            return True, None, current_count, None
+
+        plan = _resolve_plan_data(tenant, self.db)
+        max_calls = effective_max_calls_per_month(plan)
 
         if max_calls > 0 and current_count >= max_calls:
             return (
@@ -123,11 +132,13 @@ class UsageService:
         if not tenant:
             return False, "Tenant not found", None, None
 
-        plan = _resolve_plan_data(tenant, self.db)
-        max_documents = effective_max_documents(plan)
-
         usage = self.get_current_month_usage(tenant_id)
         current_count = usage.documents_count
+        if self._tenant_bypasses_subscription_limits(tenant_id):
+            return True, None, current_count, None
+
+        plan = _resolve_plan_data(tenant, self.db)
+        max_documents = effective_max_documents(plan)
 
         if max_documents > 0 and current_count >= max_documents:
             return (
@@ -153,6 +164,9 @@ class UsageService:
         tenant = self.db.query(Tenant).filter(Tenant.id == tenant_id).first()
         if not tenant:
             return False, "Tenant not found", current_usage, None
+
+        if self._tenant_bypasses_subscription_limits(tenant_id):
+            return True, None, current_usage, None
 
         plan = _resolve_plan_data(tenant, self.db)
         limit = get_feature_limit_from_plan(plan, feature_key)

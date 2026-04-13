@@ -19,6 +19,7 @@ from typing import Optional
 from app.config import get_settings
 from app.models.tenant import Tenant
 from app.utils.api_rate_limiter import twilio_limiter
+from app.utils.live_call_capacity import reject_new_dial_if_full
 from app.utils.encryption import decrypt_data
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,8 @@ class CallingService:
         Twilio calls the lead, and when they answer, audio streams to our WebSocket
         where we bridge it to OpenAI Realtime API.
         """
+        reject_new_dial_if_full(tenant_id)
+
         # Wait for rate limit before making API call
         await twilio_limiter.wait_if_needed(tenant_id=tenant_id)
         

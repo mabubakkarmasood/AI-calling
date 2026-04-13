@@ -25,6 +25,36 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+
+def _checkout_coupon_effective_price(db: Session, promo_code: str, list_price_monthly: float):
+    """
+    Admin → Promotions → Coupon codes (promo_codes table).
+    Returns (effective_monthly_price, coupon_row) or (None, None) if not applicable.
+    """
+    from app.models.promo_code import PromoCode
+
+    needle = (promo_code or "").strip().upper()
+    if not needle:
+        return None, None
+    coupon = db.query(PromoCode).filter(PromoCode.code == needle).first()
+    if not coupon or not coupon.is_active:
+        return None, None
+    now = utc_now_naive()
+    if coupon.valid_from and coupon.valid_from > now:
+        return None, None
+    if coupon.valid_until and coupon.valid_until < now:
+        return None, None
+    if coupon.usage_limit is not None and (coupon.used_count or 0) >= coupon.usage_limit:
+        return None, None
+    base = float(list_price_monthly)
+    dv = float(coupon.discount_value)
+    if coupon.discount_type == "percent":
+        eff = base * (1 - max(0.0, min(100.0, dv)) / 100.0)
+    else:
+        eff = max(0.0, base - dv)
+    return float(eff), coupon
+
+
 # Fallback when plans table is empty
 def _fallback_plan(pm: float, docs: int, calls: int, feats: list) -> dict:
     return {
@@ -51,6 +81,8 @@ PLANS_FALLBACK = {
 def _get_plans_dict(db: Session):
     """Get plans from DB or fallback."""
     from app.models.plan import Plan
+    from app.utils.billing_period_price import compute_period_prices_snapshot
+
     plans = db.query(Plan).filter(Plan.is_active == True).order_by(Plan.sort_order, Plan.price_monthly).all()
     if plans:
         by_plan = load_promotions_by_plan_ids(db, [p.id for p in plans])
@@ -58,14 +90,18 @@ def _get_plans_dict(db: Session):
         result = {}
         for p in plans:
             bpm = getattr(p, "billing_period_months", None) or 1
-            if bpm not in (1, 3, 6, 9, 12):
+            if bpm not in (1, 3, 9, 12):
                 bpm = 1
+            bpp = getattr(p, "billing_period_pricing", None) or {}
+            if not isinstance(bpp, dict):
+                bpp = {}
             base = enrich_plan_dict(
                 {
                     "name": p.name,
                     "price_monthly": p.price_monthly,
                     "price_annually": p.price_annually,
                     "billing_period_months": bpm,
+                    "billing_period_pricing": bpp,
                     "max_calls_per_month": p.max_calls_per_month,
                     "max_documents": p.max_documents,
                     "features": p.features or [],
@@ -105,6 +141,8 @@ def _get_plans_dict(db: Session):
             base["regular_price_annually"] = regular_a
             base["price_monthly"] = eff_m
             base["price_annually"] = eff_a
+            # Per-period monthly prices (after promo on list price; bpp applied to eff_m)
+            base["period_prices"] = compute_period_prices_snapshot(eff_m, bpp)
             result[p.slug] = base
         return result
     return PLANS_FALLBACK
@@ -140,6 +178,7 @@ def get_addons(db: Session = Depends(get_db)):
 @router.post("/create-checkout")
 async def create_checkout_session(
     plan: str,
+    billing_period_months: int | None = Query(None, description="1, 3, 9, or 12 — selects per-period monthly price when set"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -173,10 +212,14 @@ async def create_checkout_session(
 
     plan_row = db.query(PlanModel).filter(PlanModel.slug == plan).first()
     interval_count = 1
-    if plan_row and getattr(plan_row, "billing_period_months", None):
+    if billing_period_months and billing_period_months in (1, 3, 9, 12):
+        interval_count = billing_period_months
+    elif plan_row and getattr(plan_row, "billing_period_months", None):
         ic = int(plan_row.billing_period_months)
-        if ic in (1, 3, 6, 9, 12):
+        if ic in (1, 3, 9, 12):
             interval_count = ic
+    pp = plan_data.get("period_prices") or {}
+    checkout_monthly = float(pp.get(str(interval_count), plan_data["price_monthly"]))
 
     promo_id = ""
     for pr in plan_data.get("promotions") or []:
@@ -197,7 +240,7 @@ async def create_checkout_session(
                     "name": f"AI Caller - {plan_data['name']}",
                     "description": ", ".join(str(x) for x in (plan_data.get("features") or [])[:8]),
                 },
-                "unit_amount": int(round(float(plan_data["price_monthly"]) * 100)),
+                "unit_amount": int(round(checkout_monthly * 100)),
                 "recurring": {"interval": "month", "interval_count": interval_count},
             },
             "quantity": 1,
@@ -212,10 +255,9 @@ async def create_checkout_session(
 
 @router.get("/stripe-key")
 def get_stripe_publishable_key():
-    """Return the publishable key for Stripe Elements on the frontend."""
-    if not settings.STRIPE_PUBLISHABLE_KEY:
-        raise HTTPException(status_code=500, detail="Stripe publishable key not configured")
-    return {"publishable_key": settings.STRIPE_PUBLISHABLE_KEY}
+    """Return the publishable key for Stripe Elements on the frontend. Empty if not configured (checkout uses no-Stripe UI)."""
+    pk = (settings.STRIPE_PUBLISHABLE_KEY or "").strip()
+    return {"publishable_key": pk, "configured": bool(pk)}
 
 
 @router.post("/setup-intent")
@@ -307,15 +349,17 @@ async def create_subscription(
     plan_row = db.query(PlanModel).filter(PlanModel.slug == plan_slug).first()
 
     # Determine billing interval
-    if billing_period and billing_period in (1, 3, 6, 9, 12):
+    if billing_period and billing_period in (1, 3, 9, 12):
         interval_count = billing_period
     elif plan_row and getattr(plan_row, "billing_period_months", None):
         ic = int(plan_row.billing_period_months)
-        interval_count = ic if ic in (1, 3, 6, 9, 12) else 1
+        interval_count = ic if ic in (1, 3, 9, 12) else 1
     else:
         interval_count = 1
 
-    price_monthly = float(plan_data["price_monthly"])
+    pp = plan_data.get("period_prices") or {}
+    list_m = float(pp.get(str(interval_count), plan_data["price_monthly"]))
+    price_monthly = list_m
 
     # Resolve promo code → active PackagePromotion
     promo_id = ""
@@ -338,6 +382,13 @@ async def create_subscription(
                 promo_id = str(pr.id)
                 applied_promo = pr
                 break
+
+    applied_coupon = None
+    if not applied_promo and promo_code:
+        eff_m, c = _checkout_coupon_effective_price(db, promo_code, list_m)
+        if c is not None:
+            price_monthly = float(eff_m)
+            applied_coupon = c
 
     md = {"tenant_id": str(tenant.id), "plan": plan_slug}
     if promo_id:
@@ -381,6 +432,8 @@ async def create_subscription(
         tenant.stripe_subscription_id = subscription["id"]
         if applied_promo:
             applied_promo.redemptions_used = (applied_promo.redemptions_used or 0) + 1
+        if applied_coupon:
+            applied_coupon.used_count = (applied_coupon.used_count or 0) + 1
         db.commit()
         logger.info(f"Tenant {tenant.id} subscribed to {plan_slug} via in-app checkout")
 
@@ -414,7 +467,7 @@ async def validate_promo_code(
     db: Session = Depends(get_db),
 ):
     """
-    Validate a promo code for a given plan.
+    Validate checkout discount: package promotion name match, or Admin coupon code (promo_codes).
     Body: { plan, promo_code }
     Returns the discounted price if valid.
     """
@@ -423,7 +476,7 @@ async def validate_promo_code(
     promo_code = body.get("promo_code", "").strip()
 
     if not plan_slug or not promo_code:
-        raise HTTPException(status_code=400, detail="plan and promo_code are required")
+        raise HTTPException(status_code=400, detail="plan and coupon code are required")
 
     from app.models.plan import Plan as PlanModel
     from app.models.package_promotion import PackagePromotion
@@ -454,7 +507,19 @@ async def validate_promo_code(
                 "original_price": float(plan_row.price_monthly),
             }
 
-    return {"valid": False, "message": "Invalid or expired promo code"}
+    eff_m, coupon = _checkout_coupon_effective_price(db, promo_code, float(plan_row.price_monthly))
+    if coupon is not None:
+        base = float(plan_row.price_monthly)
+        discount_amount = base - float(eff_m)
+        return {
+            "valid": True,
+            "promo_name": coupon.code,
+            "discount_amount": round(discount_amount, 2),
+            "effective_price": round(float(eff_m), 2),
+            "original_price": base,
+        }
+
+    return {"valid": False, "message": "Invalid or expired coupon code"}
 
 
 @router.post("/auto-renewal")

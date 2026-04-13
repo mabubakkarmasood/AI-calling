@@ -20,51 +20,98 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// Response interceptor for error handling
+let _isRefreshing = false;
+let _refreshQueue: Array<{ resolve: (token: string) => void; reject: (err: unknown) => void }> = [];
+
+function _processRefreshQueue(error: unknown, token: string | null) {
+  _refreshQueue.forEach(({ resolve, reject }) => {
+    if (token) resolve(token);
+    else reject(error);
+  });
+  _refreshQueue = [];
+}
+
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
-    // Handle 401 Unauthorized - but NOT for login/register (let those pages handle it)
-    const isAuthRequest = error.config?.url?.includes('/auth/login') || error.config?.url?.includes('/auth/register');
-    if (error.response?.status === 401 && !isAuthRequest) {
+    const originalRequest = error.config;
+    const isAuthRoute = originalRequest?.url?.includes('/auth/login')
+      || originalRequest?.url?.includes('/auth/register')
+      || originalRequest?.url?.includes('/auth/refresh');
+
+    if (error.response?.status === 401 && !isAuthRoute && !originalRequest._retry) {
+      const refreshToken = localStorage.getItem('refresh_token');
+      if (refreshToken) {
+        if (_isRefreshing) {
+          return new Promise((resolve, reject) => {
+            _refreshQueue.push({
+              resolve: (token: string) => {
+                originalRequest.headers.Authorization = `Bearer ${token}`;
+                resolve(api(originalRequest));
+              },
+              reject,
+            });
+          });
+        }
+
+        originalRequest._retry = true;
+        _isRefreshing = true;
+
+        try {
+          const { data } = await axios.post(`${API_BASE_URL}/auth/refresh`, { refresh_token: refreshToken });
+          const newToken = data.access_token;
+          localStorage.setItem('access_token', newToken);
+          if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token);
+          _processRefreshQueue(null, newToken);
+          originalRequest.headers.Authorization = `Bearer ${newToken}`;
+          return api(originalRequest);
+        } catch (refreshError) {
+          _processRefreshQueue(refreshError, null);
+          localStorage.removeItem('access_token');
+          localStorage.removeItem('refresh_token');
+          localStorage.removeItem('user');
+          window.location.href = '/login';
+          return Promise.reject(refreshError);
+        } finally {
+          _isRefreshing = false;
+        }
+      }
+
       localStorage.removeItem('access_token');
+      localStorage.removeItem('refresh_token');
       localStorage.removeItem('user');
       window.location.href = '/login';
       return Promise.reject(error);
     }
-    
-    // Handle 402 Payment Required - plan limit exceeded
+
     if (error.response?.status === 402) {
       const detail = error.response?.data?.detail;
       const msg = typeof detail === 'object' ? detail?.error : String(detail || 'Plan limit reached');
       toast.error(`${msg} Visit Billing to upgrade.`, { duration: 6000 });
     }
 
-    // Handle timeout
     if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
       toast.error('Request timed out. Please try again.');
     }
 
-    // Handle 429 Rate Limit - retry with exponential backoff
     if (error.response?.status === 429) {
       const config = error.config;
       const retryCount = config.__retryCount || 0;
       const maxRetries = 3;
-      
+
       if (retryCount < maxRetries) {
         config.__retryCount = retryCount + 1;
-        const retryAfter = error.response?.headers['retry-after'] 
-          ? parseInt(error.response.headers['retry-after']) * 1000 
-          : Math.pow(2, retryCount) * 1000; // Exponential backoff: 1s, 2s, 4s
-        
+        const retryAfter = error.response?.headers['retry-after']
+          ? parseInt(error.response.headers['retry-after']) * 1000
+          : Math.pow(2, retryCount) * 1000;
+
         await new Promise(resolve => setTimeout(resolve, retryAfter));
         return api(config);
       }
-      
-      // Max retries reached - show user-friendly error
+
       console.warn('Rate limit exceeded. Please wait a moment and try again.');
     }
-    
+
     return Promise.reject(error);
   }
 );
@@ -93,6 +140,8 @@ export const authApi = {
   }) => api.post('/auth/complete-registration', data),
   login: (data: { email: string; password: string }) =>
     api.post('/auth/login', data, { timeout: 30000 }),
+  refresh: (refreshToken: string) =>
+    api.post('/auth/refresh', { refresh_token: refreshToken }),
   getMe: () => api.get('/auth/me'),
   deleteAccount: () => api.delete('/auth/me'),
 };
@@ -402,7 +451,7 @@ export const adminApi = {
   updateAddon: (id: string, data: Record<string, unknown>) => adminApiClient.put(`/admin/addons/${id}`, data),
   deleteAddon: (id: string) => adminApiClient.delete(`/admin/addons/${id}`),
 
-  // Promos (discount codes)
+  // Coupon codes (checkout; Admin → Promotions → Coupon codes)
   getPromos: () => adminApiClient.get('/admin/promos'),
   createPromo: (data: { code: string; discount_type: string; discount_value: number; usage_limit?: number; valid_from?: string; valid_until?: string }) =>
     adminApiClient.post('/admin/promos', data),

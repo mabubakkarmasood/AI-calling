@@ -32,6 +32,7 @@ from app.utils.prompts import (
     INBOUND_CALL_PROMPT,
 )
 from app.agent_voices import get_preset, get_default_preset
+from app.utils.live_call_capacity import try_acquire_live_slot, release_live_slot
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
@@ -407,6 +408,7 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
     openai_ws = None
     transcript_parts = []
     db = SessionLocal()
+    capacity_acquired = False
 
     try:
         # Twilio sends params in the 'start' message customParameters, not URL query params.
@@ -438,6 +440,20 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
         if not tenant:
             logger.error(f"Tenant {tenant_id} not found")
             return
+
+        ok_cap, cap_reason = try_acquire_live_slot(tenant_id)
+        if not ok_cap:
+            logger.warning(
+                "Live call capacity reached for tenant %s (%s); closing media stream",
+                tenant_id,
+                cap_reason,
+            )
+            try:
+                await websocket.close(code=1008, reason="capacity_full")
+            except Exception:
+                pass
+            return
+        capacity_acquired = True
 
         lead_name = lead.name if lead else "the person"
         call_type = stream_call_type or (call.call_type if call and call.call_type else "cold_call")
@@ -587,6 +603,9 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
         # Finalize call data
         await _finalize_call(call_id, tenant_id)
         active_sessions.pop(call_id, None)
+        if capacity_acquired:
+            release_live_slot(tenant_id)
+            capacity_acquired = False
         db.close()
 
 

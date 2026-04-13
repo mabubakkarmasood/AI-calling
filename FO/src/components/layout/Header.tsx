@@ -85,6 +85,7 @@ export default function Header() {
           whileTap={{ scale: 0.95 }}
           onClick={toggleTheme}
           className="p-2.5 text-gray-500 hover:text-gray-700 hover:bg-gray-100/80 dark:hover:bg-white/5 dark:text-gray-400 dark:hover:text-gray-200 rounded-xl transition-colors"
+          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
           title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
         >
           <AnimatePresence mode="wait">
@@ -107,6 +108,7 @@ export default function Header() {
             whileTap={{ scale: 0.95 }}
             onClick={() => setShowNotifications(!showNotifications)}
             className="relative p-2.5 text-gray-500 hover:text-gray-700 hover:bg-gray-100/80 dark:hover:bg-white/5 dark:text-gray-400 rounded-xl transition-colors"
+            aria-label="Notifications"
             title="Notifications"
           >
             <Bell className="w-5 h-5" />
@@ -138,6 +140,7 @@ export default function Header() {
                     <button
                       onClick={() => setShowNotifications(false)}
                       className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                      aria-label="Close notifications"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -199,6 +202,7 @@ export default function Header() {
             whileTap={{ scale: 0.95 }}
             onClick={handleLogout}
             className="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-xl transition-all duration-200"
+            aria-label="Sign out"
             title="Logout"
           >
             <LogOut className="w-4 h-4" />

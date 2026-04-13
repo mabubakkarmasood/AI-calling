@@ -131,6 +131,7 @@ interface Package {
   price_monthly: number;
   price_annually?: number;
   billing_period_months?: number;
+  billing_period_pricing?: Record<string, unknown>;
   max_calls_per_month: number;
   max_documents: number;
   features: string[];
@@ -180,11 +181,62 @@ interface AddonItem {
 
 type Tab = 'catalog' | 'packages' | 'addons' | 'clients';
 
+type BillingPeriodKey = '1' | '3' | '9' | '12';
+type BppEntry = {
+  mode: 'base' | 'price' | 'discount';
+  price_per_month?: number;
+  discount_type?: 'fixed' | 'percent';
+  value?: number;
+};
+
+const BPP_PERIOD_LABEL: Record<BillingPeriodKey, string> = {
+  '1': '1 month',
+  '3': '3 months',
+  '9': '9 months',
+  '12': '12 months',
+};
+
+function defaultBpp(): Record<BillingPeriodKey, BppEntry> {
+  return { '1': { mode: 'base' }, '3': { mode: 'base' }, '9': { mode: 'base' }, '12': { mode: 'base' } };
+}
+
+function mergeBppFromApi(api: Record<string, unknown> | undefined | null): Record<BillingPeriodKey, BppEntry> {
+  const d = defaultBpp();
+  if (!api || typeof api !== 'object') return d;
+  for (const m of ['1', '3', '9', '12'] as const) {
+    const x = api[m] as Record<string, unknown> | undefined;
+    if (x && typeof x === 'object') {
+      const mode = x.mode === 'price' ? 'price' : x.mode === 'discount' ? 'discount' : 'base';
+      d[m] = {
+        mode,
+        price_per_month: typeof x.price_per_month === 'number' ? x.price_per_month : Number(x.price_per_month) || undefined,
+        discount_type: x.discount_type === 'percent' || x.discount_type === 'fixed' ? x.discount_type : undefined,
+        value: typeof x.value === 'number' ? x.value : Number(x.value) || undefined,
+      };
+    }
+  }
+  return d;
+}
+
+function serializeBpp(raw: Record<BillingPeriodKey, BppEntry>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const m of ['1', '3', '9', '12'] as const) {
+    const e = raw[m];
+    if (!e || e.mode === 'base') continue;
+    if (e.mode === 'price' && e.price_per_month != null && !Number.isNaN(Number(e.price_per_month))) {
+      out[m] = { mode: 'price', price_per_month: Number(e.price_per_month) };
+    } else if (e.mode === 'discount' && e.discount_type && e.value != null) {
+      out[m] = { mode: 'discount', discount_type: e.discount_type, value: Number(e.value) };
+    }
+  }
+  return out;
+}
+
 const emptyForm = {
-  slug: '',
   name: '',
   price_monthly: 0,
-  billing_period_months: 1 as 1 | 3 | 6 | 9 | 12,
+  billing_period_months: 1 as 1 | 3 | 9 | 12,
+  billing_period_pricing: defaultBpp(),
   max_calls_per_month: 0,
   max_documents: 0,
   features: [] as string[],
@@ -586,6 +638,26 @@ function PackageForm({
   /** Sale price charged to customers (stored as price_monthly in API). */
   const salePrice = Number(form.price_monthly) || 0;
 
+  const patchBpp = (m: BillingPeriodKey, partial: Partial<BppEntry>) => {
+    setForm({
+      ...form,
+      billing_period_pricing: { ...form.billing_period_pricing, [m]: { ...form.billing_period_pricing[m], ...partial } },
+    });
+  };
+
+  const previewMonthlyForPeriod = (m: BillingPeriodKey): number => {
+    const e = form.billing_period_pricing[m];
+    const base = salePrice;
+    if (!e || e.mode === 'base') return base;
+    if (e.mode === 'price' && e.price_per_month != null) return Math.max(0, Number(e.price_per_month));
+    if (e.mode === 'discount' && e.discount_type && e.value != null) {
+      const v = Number(e.value);
+      if (e.discount_type === 'fixed') return Math.max(0, base - v);
+      return base * (1 - Math.min(100, Math.max(0, v)) / 100);
+    }
+    return base;
+  };
+
   return (
     <form onSubmit={onSubmit} className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden">
       {/* Header: total reflects sale price */}
@@ -613,20 +685,7 @@ function PackageForm({
         <div>
           <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-3">Basic Info</h3>
           <div className="grid grid-cols-2 gap-4">
-            {!isEdit && (
-              <div className="col-span-2 sm:col-span-1">
-                <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Slug <span className="text-red-500">*</span></label>
-                <input
-                  type="text"
-                  placeholder="e.g. starter, pro, enterprise"
-                  value={form.slug}
-                  onChange={(e) => setForm({ ...form, slug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })}
-                  className="input-field w-full"
-                  required
-                />
-              </div>
-            )}
-            <div className="col-span-2 sm:col-span-1">
+            <div className="col-span-2">
               <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Package Name <span className="text-red-500">*</span></label>
               <input
                 type="text"
@@ -671,32 +730,81 @@ function PackageForm({
                 className="input-field w-full"
               />
             </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Billing period</label>
-              <select
-                value={form.billing_period_months}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    billing_period_months: Number(e.target.value) as typeof form.billing_period_months,
-                  })
-                }
-                className="input-field w-full"
-              >
-                {[1, 3, 6, 9, 12].map((m) => (
-                  <option key={m} value={m}>
-                    {m} month{m !== 1 ? 's' : ''}
-                  </option>
-                ))}
-              </select>
-              <p className="text-[10px] text-gray-500 mt-0.5">Stripe renews on this cadence (interval count).</p>
-              {form.billing_period_months > 1 && salePrice > 0 && (
-                <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 mt-1.5 bg-emerald-50 dark:bg-emerald-900/20 rounded-lg px-2.5 py-1.5">
-                  Total charged every {form.billing_period_months} months:{' '}
-                  <span className="font-bold">${(salePrice * form.billing_period_months).toFixed(2)}</span>
-                  {' '}(${salePrice.toFixed(2)} × {form.billing_period_months})
-                </p>
-              )}
+          </div>
+
+          <div className="mt-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-800/40 p-4 space-y-3">
+            <h4 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Price by billing period</h4>
+            <p className="text-[10px] text-gray-500 dark:text-gray-400">
+              Optional: set a fixed monthly price or a fixed / percentage discount from the sale price for each renewal length (1, 3, 9, or 12 months).
+            </p>
+            <div className="space-y-2">
+              {(['1', '3', '9', '12'] as const).map((pk) => {
+                const months = Number(pk);
+                const row = form.billing_period_pricing[pk];
+                const pm = previewMonthlyForPeriod(pk);
+                const total = pm * months;
+                return (
+                  <div
+                    key={pk}
+                    className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 rounded-lg border border-gray-200/80 dark:border-gray-600/60 bg-white dark:bg-gray-900/30 px-3 py-2.5"
+                  >
+                    <div className="w-24 shrink-0 text-xs font-medium text-gray-700 dark:text-gray-200">{BPP_PERIOD_LABEL[pk]}</div>
+                    <select
+                      value={row.mode}
+                      onChange={(e) => {
+                        const mode = e.target.value as BppEntry['mode'];
+                        patchBpp(pk, mode === 'base' ? { mode: 'base' } : { mode, price_per_month: mode === 'price' ? salePrice : undefined, discount_type: 'fixed', value: 0 });
+                      }}
+                      className="text-xs rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 px-2 py-1.5 shrink-0"
+                    >
+                      <option value="base">Same as sale price</option>
+                      <option value="price">Fixed price / month</option>
+                      <option value="discount">Discount from sale</option>
+                    </select>
+                    {row.mode === 'price' && (
+                      <div className="flex items-center gap-1">
+                        <span className="text-xs text-gray-500">$</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={0.01}
+                          value={row.price_per_month ?? ''}
+                          onChange={(e) => patchBpp(pk, { price_per_month: e.target.value === '' ? undefined : +e.target.value })}
+                          className="w-24 text-xs rounded-lg border border-gray-200 dark:border-gray-600 px-2 py-1"
+                        />
+                        <span className="text-[10px] text-gray-400">/mo</span>
+                      </div>
+                    )}
+                    {row.mode === 'discount' && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={row.discount_type || 'fixed'}
+                          onChange={(e) => patchBpp(pk, { discount_type: e.target.value as 'fixed' | 'percent' })}
+                          className="text-xs rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 px-2 py-1"
+                        >
+                          <option value="fixed">Fixed off</option>
+                          <option value="percent">Percent off</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={0}
+                          step={0.01}
+                          value={row.value ?? ''}
+                          onChange={(e) => patchBpp(pk, { value: e.target.value === '' ? undefined : +e.target.value })}
+                          className="w-20 text-xs rounded-lg border border-gray-200 dark:border-gray-600 px-2 py-1"
+                        />
+                      </div>
+                    )}
+                    <div className="sm:ml-auto text-[11px] text-gray-600 dark:text-gray-300 tabular-nums">
+                      <span className="font-semibold text-amber-700 dark:text-amber-400">${pm.toFixed(2)}</span>
+                      <span className="text-gray-400">/mo</span>
+                      <span className="text-gray-400 mx-1">·</span>
+                      <span>${total.toFixed(2)}</span>
+                      <span className="text-gray-400"> total</span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -708,13 +816,22 @@ function PackageForm({
               <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Package Builder</h3>
               <p className="text-xs text-gray-500 mt-0.5">
                 Cost price comes from Modules for the selected mode. Set <strong className="text-gray-600 dark:text-gray-300">Limit</strong>{' '}
-                (per package, capped by each property&apos;s max in Modules) and <strong className="text-gray-600 dark:text-gray-300">Sell price</strong>{' '}
-                — sell amounts sum to list price.
+                (per package, capped by each property&apos;s max in Modules), then <strong className="text-gray-600 dark:text-gray-300">Cost</strong> (from Modules), then{' '}
+                <strong className="text-gray-600 dark:text-gray-300">Sell price</strong> — sell amounts sum to list price.
               </p>
             </div>
             <button
               type="button"
-              onClick={() => setForm({ ...form, builder_line_items: [], features: [], feature_limits: {}, price_monthly: 0 })}
+              onClick={() =>
+                setForm({
+                  ...form,
+                  builder_line_items: [],
+                  features: [],
+                  feature_limits: {},
+                  price_monthly: 0,
+                  billing_period_pricing: defaultBpp(),
+                })
+              }
               className="text-xs px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
             >
               Clear all
@@ -776,12 +893,12 @@ function PackageForm({
                       <div className="divide-y divide-gray-100 dark:divide-gray-700/50">
                         {/* Column headers */}
                         <div className="grid px-4 py-1.5 bg-gray-50/40 dark:bg-gray-800/30 text-[10px] font-semibold uppercase tracking-wider text-gray-400"
-                          style={{ gridTemplateColumns: '1.5rem minmax(0,1fr) minmax(148px,1fr) 72px 88px 88px' }}>
+                          style={{ gridTemplateColumns: '1.5rem minmax(0,1fr) minmax(148px,1fr) 88px 72px 88px' }}>
                           <span />
                           <span>Property</span>
                           <span className="text-left pl-1">Mode</span>
-                          <span className="text-center">Cost</span>
                           <span className="text-center">Limit</span>
+                          <span className="text-center">Cost</span>
                           <span className="text-center">Sell</span>
                         </div>
 
@@ -803,7 +920,7 @@ function PackageForm({
                             <div
                               key={row.feature_key}
                               className={`grid items-center gap-2 px-4 py-3 transition-colors ${checked ? 'bg-gray-50/60 dark:bg-gray-800/25' : 'hover:bg-gray-50/50 dark:hover:bg-gray-800/30'}`}
-                              style={{ gridTemplateColumns: '1.5rem minmax(0,1fr) minmax(148px,1fr) 72px 88px 88px' }}
+                              style={{ gridTemplateColumns: '1.5rem minmax(0,1fr) minmax(148px,1fr) 88px 72px 88px' }}
                             >
                               {/* Checkbox */}
                               <input
@@ -854,19 +971,6 @@ function PackageForm({
                                 )}
                               </div>
 
-                              {/* Cost price from Modules (read-only) */}
-                              <div className="text-center">
-                                {checked && line ? (
-                                  <span className="text-xs font-medium text-gray-700 dark:text-gray-200">
-                                    ${Number(line.line_price).toFixed(2)}
-                                  </span>
-                                ) : (
-                                  <span className="text-xs text-gray-400">
-                                    {row.base_price_usd > 0 ? `$${row.base_price_usd.toFixed(2)}` : '—'}
-                                  </span>
-                                )}
-                              </div>
-
                               {/* Limit — editable per package, capped by module max */}
                               <div className="text-center">
                                 {checked && line ? (
@@ -894,6 +998,19 @@ function PackageForm({
                                 ) : (
                                   <span className="text-xs text-gray-400">
                                     {row.data_limit_default ? `${row.data_limit_default} ${row.data_limit_unit || ''}` : '—'}
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Cost price from Modules (read-only) */}
+                              <div className="text-center">
+                                {checked && line ? (
+                                  <span className="text-xs font-medium text-gray-700 dark:text-gray-200">
+                                    ${Number(line.line_price).toFixed(2)}
+                                  </span>
+                                ) : (
+                                  <span className="text-xs text-gray-400">
+                                    {row.base_price_usd > 0 ? `$${row.base_price_usd.toFixed(2)}` : '—'}
                                   </span>
                                 )}
                               </div>
@@ -1021,11 +1138,11 @@ function PackagesTab() {
     e.preventDefault();
     try {
       await adminApi.createPlan({
-        slug: form.slug,
         name: form.name,
         price_monthly: form.price_monthly,
         price_annually: null,
-        billing_period_months: form.billing_period_months,
+        billing_period_months: 1,
+        billing_period_pricing: serializeBpp(form.billing_period_pricing),
         max_calls_per_month: form.max_calls_per_month,
         max_documents: form.max_documents,
         features: form.features,
@@ -1047,7 +1164,8 @@ function PackagesTab() {
         name: form.name,
         price_monthly: form.price_monthly,
         price_annually: null,
-        billing_period_months: form.billing_period_months,
+        billing_period_months: 1,
+        billing_period_pricing: serializeBpp(form.billing_period_pricing),
         max_calls_per_month: form.max_calls_per_month,
         max_documents: form.max_documents,
         features: form.features,
@@ -1077,13 +1195,11 @@ function PackagesTab() {
   const startEdit = (p: Package) => {
     setEditing(p);
     setShowForm(false);
-    const bpm = p.billing_period_months;
-    const billingOk = bpm === 1 || bpm === 3 || bpm === 6 || bpm === 9 || bpm === 12;
     setForm({
-      slug: p.slug,
       name: p.name,
       price_monthly: p.price_monthly,
-      billing_period_months: billingOk ? (bpm as typeof emptyForm.billing_period_months) : 1,
+      billing_period_months: 1,
+      billing_period_pricing: mergeBppFromApi(p.billing_period_pricing),
       max_calls_per_month: p.max_calls_per_month,
       max_documents: p.max_documents,
       features: p.features || [],
@@ -1205,11 +1321,6 @@ function PackagesTab() {
                       <span className="font-semibold text-gray-700 dark:text-gray-300">
                         ${p.price_monthly}/mo
                       </span>
-                      {p.billing_period_months && p.billing_period_months > 1 ? (
-                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                          = ${(p.price_monthly * p.billing_period_months).toFixed(2)} / {p.billing_period_months} mo
-                        </span>
-                      ) : null}
                       {(() => {
                         const listSum = (p.builder_line_items || []).reduce(
                           (s, li) => s + lineListAmount(li as BuilderLineItem),

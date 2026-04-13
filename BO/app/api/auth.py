@@ -1,5 +1,5 @@
 import logging
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -10,7 +10,11 @@ from app.schemas.auth import (
     RegisterRequest, LoginRequest, TokenResponse, UserResponse,
     SendVerificationCodeRequest, VerifyCodeRequest, CompleteRegistrationRequest
 )
-from app.utils.auth_utils import hash_password, verify_password, create_access_token, get_current_user
+from app.utils.auth_utils import (
+    hash_password, verify_password, create_access_token, create_refresh_token,
+    decode_refresh_token, get_current_user,
+)
+from app.utils.full_platform import user_has_full_platform_access
 from app.services.email_service import EmailService
 
 logger = logging.getLogger(__name__)
@@ -154,13 +158,22 @@ def complete_registration(request: CompleteRegistrationRequest, db: Session = De
             tenant.phone_number_status = "pending"
             db.commit()
     
-    # Generate token
-    access_token = create_access_token(data={"sub": str(user.id), "tenant_id": str(user.tenant_id)})
-    
+    token_data = {"sub": str(user.id), "tenant_id": str(user.tenant_id)}
+    access_token = create_access_token(data=token_data)
+    refresh_token = create_refresh_token(data=token_data)
+
+    user_resp = UserResponse.model_validate(user)
+    user_resp.subscription_plan = tenant.subscription_plan or "free"
+    user_resp = user_resp.model_copy(
+        update={"full_platform_access": user_has_full_platform_access(user)}
+    )
+
     return TokenResponse(
         access_token=access_token,
-        user=UserResponse.model_validate(user),
-        requires_plan_selection=False
+        refresh_token=refresh_token,
+        user=user_resp,
+        requires_plan_selection=(user_resp.subscription_plan == "free")
+        and not user_resp.full_platform_access,
     )
 
 
@@ -168,7 +181,6 @@ def complete_registration(request: CompleteRegistrationRequest, db: Session = De
 def login(request: LoginRequest, db: Session = Depends(get_db)):
     """Authenticate user and return JWT token."""
     email_norm = (request.email or "").strip().lower()
-    # Case-insensitive match (legacy rows); prefer normalized storage
     user = db.query(User).filter(func.lower(User.email) == email_norm).first()
     pwd = (request.password or "").strip()
     try:
@@ -185,30 +197,79 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is deactivated",
         )
-    
-    # Check if email is verified
+
     if not user.email_verified:
-        # Send verification code
         email_service = EmailService(db)
         email_service.send_verification_code(email_norm)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Email not verified. Verification code sent to your email.",
         )
-    
-    access_token = create_access_token(data={"sub": str(user.id), "tenant_id": str(user.tenant_id)})
-    
+
+    tenant = user.tenant
+    token_data = {"sub": str(user.id), "tenant_id": str(user.tenant_id)}
+    access_token = create_access_token(data=token_data)
+    refresh_token = create_refresh_token(data=token_data)
+
+    user_resp = UserResponse.model_validate(user)
+    user_resp.subscription_plan = tenant.subscription_plan or "free" if tenant else "free"
+    user_resp = user_resp.model_copy(
+        update={"full_platform_access": user_has_full_platform_access(user)}
+    )
+
     return TokenResponse(
         access_token=access_token,
-        user=UserResponse.model_validate(user),
-        requires_plan_selection=False
+        refresh_token=refresh_token,
+        user=user_resp,
+        requires_plan_selection=(user_resp.subscription_plan == "free")
+        and not user_resp.full_platform_access,
     )
+
+
+@router.post("/refresh")
+def refresh_token(request: Request, db: Session = Depends(get_db)):
+    """Exchange a valid refresh token for a new access + refresh token pair."""
+    import json
+    try:
+        body = json.loads(request._body) if hasattr(request, '_body') else {}
+    except Exception:
+        body = {}
+
+    # Accept refresh_token from body or Authorization header
+    rt = body.get("refresh_token", "")
+    if not rt:
+        auth = request.headers.get("authorization", "")
+        if auth.startswith("Bearer "):
+            rt = auth[7:]
+    if not rt:
+        raise HTTPException(status_code=400, detail="refresh_token is required")
+
+    payload = decode_refresh_token(rt)
+    user_id = payload.get("sub")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Invalid refresh token")
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="User not found or inactive")
+
+    token_data = {"sub": str(user.id), "tenant_id": str(user.tenant_id)}
+    return {
+        "access_token": create_access_token(data=token_data),
+        "refresh_token": create_refresh_token(data=token_data),
+        "token_type": "bearer",
+    }
 
 
 @router.get("/me", response_model=UserResponse)
 def get_me(current_user: User = Depends(get_current_user)):
     """Get current authenticated user."""
-    return UserResponse.model_validate(current_user)
+    resp = UserResponse.model_validate(current_user)
+    tenant = current_user.tenant
+    resp.subscription_plan = tenant.subscription_plan or "free" if tenant else "free"
+    return resp.model_copy(
+        update={"full_platform_access": user_has_full_platform_access(current_user)}
+    )
 
 
 @router.delete("/me")

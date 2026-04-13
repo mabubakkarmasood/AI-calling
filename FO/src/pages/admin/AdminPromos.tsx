@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from 'react';
-import { Plus, Trash2, Search, Filter, Tag, Percent, Pencil, X, Check } from 'lucide-react';
+import { Plus, Trash2, Search, Filter, Tag, Ticket, Pencil, X, Check } from 'lucide-react';
 import { adminApi } from '../../services/api';
 import toast from 'react-hot-toast';
 import { FEATURES_CATALOG } from './AdminPackages';
@@ -40,6 +40,10 @@ interface PackagePromo {
   computed_sale_annually?: number | null;
   plan_list_price_monthly?: number | null;
   plan_list_price_annually?: number | null;
+  /** List $/mo per billing length (1,3,9,12) from package */
+  plan_period_prices?: Record<string, number> | null;
+  /** Promo $/mo per billing length after discount */
+  promo_period_prices?: Record<string, number> | null;
 }
 
 interface PlanOption {
@@ -48,7 +52,26 @@ interface PlanOption {
   name: string;
   price_monthly: number;
   billing_period_months?: number;
+  /** Resolved per-period list monthly prices (keys "1","3","9","12") */
+  period_prices?: Record<string, number>;
   features: string[];
+}
+
+const PROMO_PERIOD_KEYS = ['1', '3', '9', '12'] as const;
+const PROMO_PERIOD_LABEL: Record<string, string> = {
+  '1': '1 month',
+  '3': '3 months',
+  '9': '9 months',
+  '12': '12 months',
+};
+
+function previewPromoSalePerMonth(listMonthly: number, valueMode: 'percent' | 'amount', raw: number): number {
+  const v = Number.isFinite(raw) ? raw : 0;
+  if (valueMode === 'percent') {
+    const pct = Math.min(100, Math.max(0, v));
+    return listMonthly * (1 - pct / 100);
+  }
+  return Math.max(0, listMonthly - Math.max(0, v));
 }
 
 function formatRange(starts: string | null, ends: string | null) {
@@ -70,7 +93,8 @@ function featureLabelsForPlan(featureKeys: string[]) {
     .map((k) => FEATURES_CATALOG.find((f) => f.key === k)?.label || k);
 }
 
-function DiscountCodesTab() {
+/** Checkout coupon codes (entered on order summary). Separate from package promos on plan cards. */
+function CouponCodesTab() {
   const [promos, setPromos] = useState<Promo[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -102,7 +126,7 @@ function DiscountCodesTab() {
     e.preventDefault();
     try {
       await adminApi.createPromo({ code: form.code, discount_type: form.discount_type, discount_value: form.discount_value, usage_limit: form.usage_limit ? +form.usage_limit : undefined, valid_from: form.valid_from || undefined, valid_until: form.valid_until || undefined });
-      toast.success('Promo created');
+      toast.success('Coupon code created');
       setShowForm(false);
       setForm({ code: '', discount_type: 'percent', discount_value: 10, usage_limit: '', valid_from: '', valid_until: '' });
       load();
@@ -114,7 +138,7 @@ function DiscountCodesTab() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Delete this promo?')) return;
+    if (!confirm('Delete this coupon code?')) return;
     try { await adminApi.deletePromo(id); toast.success('Deleted'); load(); } catch (err: any) { toast.error(err.response?.data?.detail || 'Failed'); }
   };
 
@@ -123,8 +147,10 @@ function DiscountCodesTab() {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-gray-500 dark:text-gray-400">Percentage or fixed-amount codes for checkout (Stripe integration).</p>
-        <button onClick={() => setShowForm(true)} className="btn-primary flex items-center gap-2"><Plus className="w-4 h-4" /> New code</button>
+        <p className="text-sm text-gray-500 dark:text-gray-400">
+          Coupon codes customers enter on the checkout order summary. (Package promos — name + promo price on cards — are managed in the other tab.)
+        </p>
+        <button onClick={() => setShowForm(true)} className="btn-primary flex items-center gap-2"><Plus className="w-4 h-4" /> New coupon code</button>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -154,7 +180,7 @@ function DiscountCodesTab() {
 
       {showForm && (
         <form onSubmit={handleCreate} className="p-6 bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 space-y-4">
-          <h2 className="font-semibold mb-2">Create discount code</h2>
+          <h2 className="font-semibold mb-2">Create coupon code</h2>
           <div className="grid grid-cols-2 gap-4">
             <input type="text" placeholder="Code (e.g. SAVE20)" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })} className="input-field" required />
             <select value={form.discount_type} onChange={(e) => setForm({ ...form, discount_type: e.target.value })} className="input-field">
@@ -202,7 +228,7 @@ function DiscountCodesTab() {
             </div>
           );
         })}
-        {filtered.length === 0 && <div className="text-center py-8 text-gray-400">No discount codes match your filters</div>}
+        {filtered.length === 0 && <div className="text-center py-8 text-gray-400">No coupon codes match your filters</div>}
       </div>
     </div>
   );
@@ -248,6 +274,7 @@ function PackagePromotionsTab() {
               name: string;
               price_monthly?: number;
               billing_period_months?: number;
+              period_prices?: Record<string, number>;
               features?: string[];
             }) => ({
               id: p.id,
@@ -255,6 +282,7 @@ function PackagePromotionsTab() {
               name: p.name,
               price_monthly: p.price_monthly ?? 0,
               billing_period_months: p.billing_period_months ?? 1,
+              period_prices: p.period_prices && typeof p.period_prices === 'object' ? p.period_prices : undefined,
               features: Array.isArray(p.features) ? p.features : [],
             }),
           ),
@@ -458,12 +486,20 @@ function PackagePromotionsTab() {
             </div>
             {selectedPlan && (
               <div className="sm:col-span-2 rounded-xl border border-amber-200/60 dark:border-amber-800/50 bg-amber-50/50 dark:bg-amber-950/20 p-4 space-y-3">
-                <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-                  <span className="text-gray-600 dark:text-gray-400">List price (per period):</span>
-                  <span className="font-semibold text-gray-900 dark:text-white">${selectedPlan.price_monthly.toFixed(2)}</span>
-                  <span className="text-gray-500">
-                    · billed every {selectedPlan.billing_period_months ?? 1} month{(selectedPlan.billing_period_months ?? 1) !== 1 ? 's' : ''}
-                  </span>
+                <p className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider">Package list price by billing period</p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  {PROMO_PERIOD_KEYS.map((k) => {
+                    const listMo = selectedPlan.period_prices?.[k] ?? selectedPlan.price_monthly;
+                    return (
+                      <div
+                        key={k}
+                        className="rounded-lg bg-white/70 dark:bg-gray-900/40 border border-amber-200/40 dark:border-amber-800/30 px-2 py-2"
+                      >
+                        <div className="text-[10px] text-gray-500 dark:text-gray-400">{PROMO_PERIOD_LABEL[k]}</div>
+                        <div className="font-semibold text-gray-900 dark:text-white tabular-nums">${Number(listMo).toFixed(2)}<span className="font-normal text-gray-500">/mo</span></div>
+                      </div>
+                    );
+                  })}
                 </div>
                 <div>
                   <p className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-2">Included features</p>
@@ -507,32 +543,28 @@ function PackagePromotionsTab() {
                     />
                     <p className="text-[10px] text-gray-500 mt-0.5">
                       {form.value_mode === 'percent'
-                        ? `Applied to the package list price $${selectedPlan.price_monthly.toFixed(2)} per billing period.`
-                        : `Subtracted from the package list price $${selectedPlan.price_monthly.toFixed(2)} (not below $0).`}
+                        ? 'Applied to each period’s list $/mo above (same % for 1 / 3 / 9 / 12 month renewals).'
+                        : 'Fixed amount off each period’s list $/mo (not below $0).'}
                     </p>
                   </div>
-                  <div className="sm:col-span-2 rounded-lg bg-white/60 dark:bg-gray-900/40 px-3 py-2 text-xs text-gray-700 dark:text-gray-300">
-                    <span className="font-medium text-amber-800 dark:text-amber-200">Preview: </span>
-                    {(() => {
-                      const list = selectedPlan.price_monthly;
-                      const v = parseFloat(form.discount_value);
-                      if (form.value_mode === 'percent') {
-                        const pct = Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 0;
-                        const sale = list * (1 - pct / 100);
+                  <div className="sm:col-span-2 rounded-lg bg-white/60 dark:bg-gray-900/40 px-3 py-2 text-xs text-gray-700 dark:text-gray-300 space-y-2">
+                    <div className="font-medium text-amber-800 dark:text-amber-200">Preview (promo sale $/mo)</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {PROMO_PERIOD_KEYS.map((k) => {
+                        const list = selectedPlan.period_prices?.[k] ?? selectedPlan.price_monthly;
+                        const v = parseFloat(form.discount_value);
+                        const sale = previewPromoSalePerMonth(list, form.value_mode, v);
                         return (
-                          <>
-                            Sale price ≈ <strong>${sale.toFixed(2)}</strong> per billing period
-                          </>
+                          <div key={k} className="tabular-nums">
+                            <span className="text-[10px] text-gray-500">{PROMO_PERIOD_LABEL[k]}</span>
+                            <div>
+                              <strong>${sale.toFixed(2)}</strong>
+                              <span className="text-gray-500">/mo</span>
+                            </div>
+                          </div>
                         );
-                      }
-                      const amt = Number.isFinite(v) ? Math.max(0, v) : 0;
-                      const sale = Math.max(0, list - amt);
-                      return (
-                        <>
-                          Sale price ≈ <strong>${sale.toFixed(2)}</strong> per billing period
-                        </>
-                      );
-                    })()}
+                      })}
+                    </div>
                   </div>
                   <div className="sm:col-span-2">
                     <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Max redemptions</label>
@@ -609,6 +641,36 @@ function PackagePromotionsTab() {
                       <span className="text-gray-500 font-normal">No discount (list price)</span>
                     )}
                   </p>
+                  {r.plan_period_prices && r.promo_period_prices && (
+                    <div className="mt-3 rounded-lg border border-gray-200 dark:border-gray-600 overflow-hidden max-w-md">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="bg-gray-50 dark:bg-gray-900/50 text-left text-gray-500">
+                            <th className="px-2 py-1.5 font-medium">Period</th>
+                            <th className="px-2 py-1.5 font-medium text-right">List $/mo</th>
+                            <th className="px-2 py-1.5 font-medium text-right">Promo $/mo</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {PROMO_PERIOD_KEYS.map((k) => {
+                            const list = r.plan_period_prices?.[k];
+                            const promo = r.promo_period_prices?.[k];
+                            return (
+                              <tr key={k} className="border-t border-gray-100 dark:border-gray-700/80">
+                                <td className="px-2 py-1.5 text-gray-700 dark:text-gray-300">{PROMO_PERIOD_LABEL[k]}</td>
+                                <td className="px-2 py-1.5 text-right tabular-nums text-gray-600 dark:text-gray-400">
+                                  {list != null ? `$${Number(list).toFixed(2)}` : '—'}
+                                </td>
+                                <td className="px-2 py-1.5 text-right tabular-nums font-medium text-rose-700 dark:text-rose-300">
+                                  {promo != null ? `$${Number(promo).toFixed(2)}` : '—'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                   <p className="text-xs text-gray-500 mt-1">
                     Redemptions: {r.redemptions_used ?? 0}
                     {r.max_redemptions != null ? ` / ${r.max_redemptions}` : ' (unlimited)'}
@@ -640,12 +702,18 @@ function PackagePromotionsTab() {
 }
 
 export default function AdminPromos() {
-  const [mainTab, setMainTab] = useState<'package' | 'discount'>('package');
+  const [mainTab, setMainTab] = useState<'package' | 'coupon'>('package');
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between flex-wrap gap-3">
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Promotions</h1>
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Promotions</h1>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+            <span className="font-medium text-gray-700 dark:text-gray-300">Package promos</span> — promo name tag and promo price on plan cards.{' '}
+            <span className="font-medium text-gray-700 dark:text-gray-300">Coupon codes</span> — checkout only.
+          </p>
+        </div>
       </div>
 
       <div className="flex gap-1 bg-gray-100 dark:bg-gray-800 rounded-xl p-1 w-fit">
@@ -658,14 +726,14 @@ export default function AdminPromos() {
         </button>
         <button
           type="button"
-          onClick={() => setMainTab('discount')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${mainTab === 'discount' ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500'}`}
+          onClick={() => setMainTab('coupon')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${mainTab === 'coupon' ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500'}`}
         >
-          <Percent className="w-4 h-4" /> Discount codes
+          <Ticket className="w-4 h-4" /> Coupon codes
         </button>
       </div>
 
-      {mainTab === 'package' ? <PackagePromotionsTab /> : <DiscountCodesTab />}
+      {mainTab === 'package' ? <PackagePromotionsTab /> : <CouponCodesTab />}
     </div>
   );
 }

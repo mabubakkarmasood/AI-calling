@@ -153,9 +153,10 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
             <thead>
               <tr className="border-b border-gray-200 dark:border-gray-700">
                 <th className="text-left py-3 px-4 font-medium text-gray-500">Order ID</th>
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Package ID</th>
                 <th className="text-left py-3 px-4 font-medium text-gray-500">Package name</th>
+                <th className="text-left py-3 px-4 font-medium text-gray-500">Package ID</th>
                 <th className="text-right py-3 px-4 font-medium text-gray-500">Price</th>
+                <th className="text-left py-3 px-4 font-medium text-gray-500">Date</th>
                 <th className="text-center py-3 px-4 font-medium text-gray-500 w-24">View</th>
               </tr>
             </thead>
@@ -171,11 +172,14 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                     <td className="py-3 px-4 font-mono text-xs text-gray-700 dark:text-gray-300 max-w-[200px] truncate" title={oid}>
                       {oid}
                     </td>
+                    <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">{pkgName}</td>
                     <td className="py-3 px-4 font-mono text-xs text-gray-600 dark:text-gray-400 max-w-[200px] truncate" title={s.plan_id || ''}>
                       {s.plan_id || '—'}
                     </td>
-                    <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">{pkgName}</td>
                     <td className="py-3 px-4 text-right font-mono">${Number(s.price).toFixed(2)}</td>
+                    <td className="py-3 px-4 text-xs text-gray-500 whitespace-nowrap">
+                      {s.created_at ? new Date(s.created_at).toLocaleString() : '—'}
+                    </td>
                     <td className="py-3 px-4 text-center">
                       <button
                         type="button"
@@ -189,7 +193,7 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                 );
               })}
               {filtered.length === 0 && (
-                <tr><td colSpan={5} className="text-center py-8 text-gray-400">No orders found</td></tr>
+                <tr><td colSpan={6} className="text-center py-8 text-gray-400">No orders found</td></tr>
               )}
             </tbody>
           </table>

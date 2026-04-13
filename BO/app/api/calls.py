@@ -213,6 +213,7 @@ async def initiate_call(
 
     # Trigger the actual call via Twilio
     from app.services.calling_service import CallingService
+    from app.utils.live_call_capacity import LiveCallCapacityExceeded
     try:
         svc = CallingService()
         twilio_call = await svc.create_outbound_call(
@@ -226,6 +227,11 @@ async def initiate_call(
         call.status = "ringing"
         db.commit()
         db.refresh(call)
+    except LiveCallCapacityExceeded as e:
+        call.status = "failed"
+        db.commit()
+        db.refresh(call)
+        raise HTTPException(status_code=503, detail=e.message)
     except Exception as e:
         call.status = "failed"
         db.commit()

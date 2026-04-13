@@ -59,28 +59,55 @@ export default function AdminDashboard() {
     );
   }
 
-  const statCards = [
-    { label: 'Total Clients', value: stats?.total_tenants ?? 0, icon: Building2, color: 'from-violet-500 to-purple-600' },
-    { label: 'Active Clients', value: stats?.active_tenants ?? 0, icon: Building2, color: 'from-blue-500 to-cyan-500' },
-    { label: 'Active Calls', value: stats?.active_calls_now ?? 0, icon: Phone, color: 'from-amber-500 to-orange-500' },
-    { label: 'Calls Today', value: stats?.calls_today ?? 0, icon: Phone, color: 'from-sky-500 to-blue-500' },
-    { label: 'Calls This Month', value: stats?.calls_this_month ?? 0, icon: TrendingUp, color: 'from-indigo-500 to-violet-500' },
-    { label: 'Inbound Calls', value: stats?.inbound_this_month ?? 0, icon: PhoneIncoming, color: 'from-blue-400 to-indigo-500' },
-    { label: 'MRR', value: `$${(stats?.mrr ?? 0).toLocaleString()}`, icon: DollarSign, color: 'from-green-500 to-emerald-600' },
-    { label: 'Active Campaigns', value: stats?.active_campaigns ?? 0, icon: Activity, color: 'from-pink-500 to-rose-500' },
-    { label: 'Documents', value: stats?.total_documents ?? 0, icon: FileText, color: 'from-cyan-500 to-teal-500' },
-    { label: 'AI Tokens (Month)', value: (stats?.total_tokens_this_month ?? 0).toLocaleString(), icon: Zap, color: 'from-yellow-500 to-amber-500' },
-    { label: 'System Errors (24h)', value: stats?.system_errors_24h ?? 0, icon: AlertTriangle, color: stats?.system_errors_24h ? 'from-red-500 to-rose-600' : 'from-gray-400 to-gray-500' },
-    { label: 'Total Users', value: stats?.total_users ?? 0, icon: Users, color: 'from-slate-500 to-gray-600' },
+  const statGroups: { title: string; cards: { label: string; value: string | number; icon: typeof Phone; color: string }[] }[] = [
+    {
+      title: 'Calls',
+      cards: [
+        { label: 'Active Calls', value: stats?.active_calls_now ?? 0, icon: Phone, color: 'from-amber-500 to-orange-500' },
+        { label: 'Calls Today', value: stats?.calls_today ?? 0, icon: Phone, color: 'from-sky-500 to-blue-500' },
+        { label: 'Calls This Month', value: stats?.calls_this_month ?? 0, icon: TrendingUp, color: 'from-indigo-500 to-violet-500' },
+        { label: 'Inbound Calls', value: stats?.inbound_this_month ?? 0, icon: PhoneIncoming, color: 'from-blue-400 to-indigo-500' },
+      ],
+    },
+    {
+      title: 'Clients & users',
+      cards: [
+        { label: 'Total Clients', value: stats?.total_tenants ?? 0, icon: Building2, color: 'from-violet-500 to-purple-600' },
+        { label: 'Active Clients', value: stats?.active_tenants ?? 0, icon: Building2, color: 'from-blue-500 to-cyan-500' },
+        { label: 'Total Users', value: stats?.total_users ?? 0, icon: Users, color: 'from-slate-500 to-gray-600' },
+      ],
+    },
+    {
+      title: 'Revenue & activity',
+      cards: [
+        { label: 'MRR', value: `$${(stats?.mrr ?? 0).toLocaleString()}`, icon: DollarSign, color: 'from-green-500 to-emerald-600' },
+        { label: 'Active Campaigns', value: stats?.active_campaigns ?? 0, icon: Activity, color: 'from-pink-500 to-rose-500' },
+      ],
+    },
+    {
+      title: 'Usage & health',
+      cards: [
+        { label: 'Documents', value: stats?.total_documents ?? 0, icon: FileText, color: 'from-cyan-500 to-teal-500' },
+        { label: 'AI Tokens (Month)', value: (stats?.total_tokens_this_month ?? 0).toLocaleString(), icon: Zap, color: 'from-yellow-500 to-amber-500' },
+        { label: 'System Errors (24h)', value: stats?.system_errors_24h ?? 0, icon: AlertTriangle, color: stats?.system_errors_24h ? 'from-red-500 to-rose-600' : 'from-gray-400 to-gray-500' },
+      ],
+    },
   ];
 
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Command Center</h1>
 
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
-        {statCards.map((card) => (
-          <StatCard key={card.label} {...card} />
+      <div className="space-y-8">
+        {statGroups.map((group) => (
+          <div key={group.title}>
+            <h2 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">{group.title}</h2>
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
+              {group.cards.map((card) => (
+                <StatCard key={`${group.title}-${card.label}`} {...card} />
+              ))}
+            </div>
+          </div>
         ))}
       </div>
 

@@ -13,7 +13,13 @@ from app.models.plan import Plan
 from app.models.package_promotion import PackagePromotion
 from app.utils.admin_auth import require_permission
 from app.utils.audit import log_admin_action
-from app.utils.package_promotions import promotion_to_dict, utc_now_naive, compute_effective_prices
+from app.utils.package_promotions import (
+    promotion_to_dict,
+    utc_now_naive,
+    compute_effective_prices,
+    compute_promo_period_sale_prices,
+)
+from app.utils.billing_period_price import compute_period_prices_snapshot
 
 router = APIRouter()
 
@@ -67,6 +73,9 @@ def list_package_promotions(
         pd = promotion_to_dict(r, now)
         pl = plan_map.get(str(r.plan_id))
         if pl:
+            bpp = getattr(pl, "billing_period_pricing", None) or {}
+            if not isinstance(bpp, dict):
+                bpp = {}
             pd["computed_sale_monthly"], pd["computed_sale_annually"] = compute_effective_prices(
                 r,
                 float(pl.price_monthly),
@@ -74,11 +83,15 @@ def list_package_promotions(
             )
             pd["plan_list_price_monthly"] = float(pl.price_monthly)
             pd["plan_list_price_annually"] = float(pl.price_annually) if pl.price_annually is not None else None
+            pd["plan_period_prices"] = compute_period_prices_snapshot(float(pl.price_monthly), bpp)
+            pd["promo_period_prices"] = compute_promo_period_sale_prices(r, float(pl.price_monthly), bpp)
         else:
             pd["computed_sale_monthly"] = None
             pd["computed_sale_annually"] = None
             pd["plan_list_price_monthly"] = None
             pd["plan_list_price_annually"] = None
+            pd["plan_period_prices"] = None
+            pd["promo_period_prices"] = None
         out.append(
             {
                 **pd,

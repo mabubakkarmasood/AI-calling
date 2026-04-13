@@ -1,4 +1,5 @@
 """Admin plans CRUD."""
+import re
 from typing import Optional, List, Dict, Any
 from uuid import UUID
 from pydantic import BaseModel
@@ -12,17 +13,40 @@ from app.models.package_promotion import PackagePromotion
 from app.utils.admin_auth import require_permission
 from app.utils.audit import log_admin_action
 from app.utils.plan_limits import enrich_plan_dict, merge_feature_limits_from_builder, persist_legacy_limits
+from app.utils.billing_period_price import compute_period_prices_snapshot
 from app.utils.package_promotions import load_promotions_by_plan_ids, promotion_to_dict, utc_now_naive
 
 router = APIRouter()
 
+_ALLOWED_BILLING_MONTHS = (1, 3, 9, 12)
+
+
+def _slugify_plan_name(name: str) -> str:
+    s = (name or "").strip().lower()
+    s = re.sub(r"[^a-z0-9]+", "-", s)
+    s = s.strip("-")[:50]
+    return s or "plan"
+
+
+def _ensure_unique_slug(db: Session, base: str) -> str:
+    slug = base[:50]
+    n = 0
+    candidate = slug
+    while db.query(Plan).filter(Plan.slug == candidate).first():
+        n += 1
+        suffix = f"-{n}"
+        candidate = (slug[: max(0, 50 - len(suffix))] + suffix)[:50]
+    return candidate
+
 
 class PlanCreate(BaseModel):
-    slug: str
+    """Slug is optional; if omitted it is generated from the package name."""
+    slug: Optional[str] = None
     name: str
     price_monthly: float = 0
     price_annually: Optional[float] = None
     billing_period_months: int = 1
+    billing_period_pricing: Optional[Dict[str, Any]] = None
     max_calls_per_month: int = 0
     max_documents: int = 0
     features: List[str] = []
@@ -35,6 +59,7 @@ class PlanUpdate(BaseModel):
     price_monthly: Optional[float] = None
     price_annually: Optional[float] = None
     billing_period_months: Optional[int] = None
+    billing_period_pricing: Optional[Dict[str, Any]] = None
     max_calls_per_month: Optional[int] = None
     max_documents: Optional[int] = None
     features: Optional[List[str]] = None
@@ -45,6 +70,10 @@ class PlanUpdate(BaseModel):
 
 
 def _plan_dict(p: Plan) -> dict:
+    bpp = getattr(p, "billing_period_pricing", None) or {}
+    if not isinstance(bpp, dict):
+        bpp = {}
+    period_prices = compute_period_prices_snapshot(float(p.price_monthly or 0), bpp)
     return enrich_plan_dict(
         {
             "id": str(p.id),
@@ -53,6 +82,8 @@ def _plan_dict(p: Plan) -> dict:
             "price_monthly": p.price_monthly,
             "price_annually": p.price_annually,
             "billing_period_months": getattr(p, "billing_period_months", None) or 1,
+            "billing_period_pricing": bpp,
+            "period_prices": period_prices,
             "max_calls_per_month": p.max_calls_per_month,
             "max_documents": p.max_documents,
             "features": p.features or [],
@@ -87,8 +118,13 @@ def create_plan(
     admin: AdminUser = Depends(require_permission("plans")),
     db: Session = Depends(get_db),
 ):
-    if db.query(Plan).filter(Plan.slug == data.slug).first():
-        raise HTTPException(status_code=400, detail=f"Plan slug '{data.slug}' already exists")
+    slug_in = (data.slug or "").strip()
+    if slug_in:
+        if db.query(Plan).filter(Plan.slug == slug_in[:50]).first():
+            raise HTTPException(status_code=400, detail=f"Plan slug '{slug_in[:50]}' already exists")
+        slug = slug_in[:50]
+    else:
+        slug = _ensure_unique_slug(db, _slugify_plan_name(data.name))
     merged_fl = merge_feature_limits_from_builder(data.builder_line_items, data.feature_limits)
     mc, md = persist_legacy_limits(
         data.builder_line_items,
@@ -96,13 +132,15 @@ def create_plan(
         data.max_calls_per_month,
         data.max_documents,
     )
-    bpm = data.billing_period_months if data.billing_period_months in (1, 3, 6, 9, 12) else 1
+    bpm = data.billing_period_months if data.billing_period_months in _ALLOWED_BILLING_MONTHS else 1
+    bpp = data.billing_period_pricing if isinstance(data.billing_period_pricing, dict) else {}
     plan = Plan(
-        slug=data.slug,
+        slug=slug,
         name=data.name,
         price_monthly=data.price_monthly,
         price_annually=data.price_annually,
         billing_period_months=bpm,
+        billing_period_pricing=bpp or None,
         max_calls_per_month=mc,
         max_documents=md,
         features=data.features,
@@ -113,7 +151,7 @@ def create_plan(
     db.commit()
     db.refresh(plan)
     log_admin_action(db, admin.id, admin.email, "plan.create", "plan", str(plan.id),
-                     {"slug": data.slug}, request.client.host if request.client else None)
+                     {"slug": slug}, request.client.host if request.client else None)
     return {"id": str(plan.id), "slug": plan.slug}
 
 
@@ -131,8 +169,11 @@ def update_plan(
     changes = data.model_dump(exclude_unset=True)
     if "billing_period_months" in changes:
         bpm = changes["billing_period_months"]
-        if bpm not in (1, 3, 6, 9, 12):
-            raise HTTPException(status_code=400, detail="billing_period_months must be 1, 3, 6, 9, or 12")
+        if bpm not in _ALLOWED_BILLING_MONTHS:
+            raise HTTPException(status_code=400, detail="billing_period_months must be 1, 3, 9, or 12")
+    if "billing_period_pricing" in changes and changes["billing_period_pricing"] is not None:
+        if not isinstance(changes["billing_period_pricing"], dict):
+            raise HTTPException(status_code=400, detail="billing_period_pricing must be an object")
     for k, v in changes.items():
         setattr(plan, k, v)
     merged_fl = merge_feature_limits_from_builder(plan.builder_line_items, plan.feature_limits)

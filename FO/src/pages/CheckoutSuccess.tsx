@@ -1,10 +1,24 @@
+import { useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { CheckCircle, ArrowRight, Package, LayoutDashboard } from 'lucide-react';
+import { useAuthStore } from '../store/authStore';
+import { authApi } from '../services/api';
 
 export default function CheckoutSuccess() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const updateUser = useAuthStore((s) => s.updateUser);
   const planName = searchParams.get('name') || 'your package';
+  const planSlug = searchParams.get('plan') || '';
+
+  useEffect(() => {
+    if (planSlug) {
+      updateUser({ subscription_plan: planSlug });
+    }
+    authApi.getMe().then(({ data }) => {
+      if (data) updateUser(data);
+    }).catch(() => {});
+  }, [planSlug, updateUser]);
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-emerald-50 via-white to-indigo-50/30 dark:from-gray-950 dark:via-gray-900 dark:to-emerald-950/10 flex items-center justify-center px-4">

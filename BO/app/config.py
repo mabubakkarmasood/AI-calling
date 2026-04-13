@@ -1,10 +1,13 @@
 import re
+import logging
 from pathlib import Path
 import os
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings
 from functools import lru_cache
+
+_boot_logger = logging.getLogger("app.config")
 
 
 class Settings(BaseSettings):
@@ -14,7 +17,8 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     SECRET_KEY: str = "change-me-in-production-use-a-strong-random-key"
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 hours
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
     # Database
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/ai_calling"
@@ -32,6 +36,11 @@ class Settings(BaseSettings):
     TWILIO_RATE_LIMIT_PER_SECOND: int = 1  # Twilio allows ~1 call/second per account
     OPENAI_RATE_LIMIT_PER_MINUTE: int = 50  # Adjust based on your OpenAI tier
     OPENAI_RATE_LIMIT_PER_DAY: int = 10000  # Adjust based on your OpenAI tier
+
+    # Live call capacity (Part 1 — backpressure). Counts concurrent AI-bridged media streams.
+    # 0 = unlimited for that dimension. Requires Redis for accurate counts across multiple workers.
+    MAX_CONCURRENT_LIVE_CALLS_GLOBAL: int = 0
+    MAX_CONCURRENT_LIVE_CALLS_PER_TENANT: int = 0
 
     # Pinecone
     PINECONE_API_KEY: str = ""
@@ -87,18 +96,46 @@ class Settings(BaseSettings):
     WEBHOOK_BASE_URL: str = "http://localhost:8000"
 
     @model_validator(mode="after")
-    def validate_webhook_base_url(self):
-        """Reject malformed WEBHOOK_BASE_URL (e.g. https://ip:5173:8003)."""
+    def _validate_settings(self):
+        """Validate critical settings at startup."""
         url = (self.WEBHOOK_BASE_URL or "").strip()
-        if not url:
-            return self
-        # Malformed: two port numbers concatenated (e.g. :5173:8003)
-        if re.search(r":\d+:\d+", url):
+        if url and re.search(r":\d+:\d+", url):
             raise ValueError(
                 f"WEBHOOK_BASE_URL is malformed: '{url}'. "
                 "Use a single port, e.g. https://api.yourdomain.com or https://xxx.trycloudflare.com. "
                 "Do NOT concatenate frontend (5173) and backend (8000) ports."
             )
+
+        _insecure_defaults = {
+            "change-me-in-production-use-a-strong-random-key",
+            "change-me-use-fernet-key",
+            "dev-secret-key-change-in-production",
+            "dev-encryption-key-change-in-production",
+        }
+        if not self.DEBUG:
+            if self.SECRET_KEY in _insecure_defaults:
+                _boot_logger.critical("SECRET_KEY is using an insecure default — rotate it immediately.")
+            if self.ENCRYPTION_KEY in _insecure_defaults:
+                _boot_logger.critical("ENCRYPTION_KEY is using an insecure default — rotate it immediately.")
+
+        required_at_boot = {
+            "DATABASE_URL": self.DATABASE_URL,
+            "SECRET_KEY": self.SECRET_KEY,
+        }
+        missing = [k for k, v in required_at_boot.items() if not v]
+        if missing:
+            raise ValueError(f"Critical environment variables missing: {', '.join(missing)}")
+
+        optional_warnings = {
+            "OPENAI_API_KEY": self.OPENAI_API_KEY,
+            "TWILIO_ACCOUNT_SID": self.TWILIO_ACCOUNT_SID,
+            "TWILIO_AUTH_TOKEN": self.TWILIO_AUTH_TOKEN,
+            "REDIS_URL": self.REDIS_URL,
+        }
+        for k, v in optional_warnings.items():
+            if not v:
+                _boot_logger.warning("Optional but recommended variable %s is empty; related features will be disabled.", k)
+
         return self
 
     # Phone Number Auto-Provisioning
@@ -123,6 +160,13 @@ class Settings(BaseSettings):
     GMAIL_CLIENT_SECRET: str = ""
     GMAIL_REFRESH_TOKEN: str = ""  # One-time OAuth flow; see EMAIL_VERIFICATION_SETUP.md
     GMAIL_FROM_EMAIL: str = ""  # Gmail address that authorized the app
+
+    # Monitoring
+    SENTRY_DSN: str = ""
+    PROMETHEUS_ENABLED: bool = True
+
+    # Main app: comma-separated emails that get all features + no plan/onboarding gate (matches users.full_platform_access behavior)
+    FULL_PLATFORM_ACCESS_EMAILS: str = ""
 
     # Admin Panel - first super admin (optional, for initial setup)
     ADMIN_EMAIL: str = ""

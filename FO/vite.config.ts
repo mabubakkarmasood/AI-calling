@@ -11,6 +11,8 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // Cloudflare / ngrok tunnels use a changing hostname; allow any Host header in dev only
+    allowedHosts: true,
     proxy: {
       '/api': {
         target: 'http://localhost:8000',

@@ -1,8 +1,9 @@
 from fastapi import APIRouter
-from app.api import auth, tenants, leads, campaigns, calls, documents, voice_webhook, integrations, crm_integrations, billing, ws, phone_numbers, lists, notifications, agent_voices, emails, embed, products, whatsapp, inbound
+from app.api import auth, tenants, leads, campaigns, calls, documents, voice_webhook, integrations, crm_integrations, billing, ws, phone_numbers, lists, notifications, agent_voices, emails, embed, products, whatsapp, inbound, health_scale
 
 api_router = APIRouter()
 
+api_router.include_router(health_scale.router, prefix="/health", tags=["Health"])
 api_router.include_router(auth.router, prefix="/auth", tags=["Authentication"])
 api_router.include_router(agent_voices.router, prefix="/agent-voices", tags=["Agent Voices"])
 api_router.include_router(notifications.router, prefix="/notifications", tags=["Notifications"])

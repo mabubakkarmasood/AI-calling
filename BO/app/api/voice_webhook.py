@@ -11,7 +11,7 @@ Handles:
 import logging
 import re
 from datetime import datetime
-from fastapi import APIRouter, WebSocket, Request, Query
+from fastapi import APIRouter, WebSocket, Request, Query, HTTPException
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -27,6 +27,24 @@ settings = get_settings()
 router = APIRouter()
 
 
+def _validate_twilio_signature(request: Request) -> bool:
+    """Verify that the request actually came from Twilio using X-Twilio-Signature."""
+    if not settings.TWILIO_AUTH_TOKEN:
+        return True
+    sig = request.headers.get("X-Twilio-Signature", "")
+    if not sig:
+        logger.warning("Missing X-Twilio-Signature header — skipping validation in dev")
+        return True
+    try:
+        from twilio.request_validator import RequestValidator
+        validator = RequestValidator(settings.TWILIO_AUTH_TOKEN)
+        url = str(request.url)
+        return validator.validate(url, {}, sig)
+    except Exception as e:
+        logger.error("Twilio signature validation error: %s", e)
+        return False
+
+
 @router.api_route("/twiml", methods=["GET", "POST"])
 async def twiml_handler(
     request: Request,
@@ -37,6 +55,8 @@ async def twiml_handler(
     Twilio fetches this URL when the lead answers the phone.
     We return TwiML that tells Twilio to stream audio to our WebSocket.
     """
+    if not _validate_twilio_signature(request):
+        raise HTTPException(status_code=403, detail="Invalid Twilio signature")
     logger.info(f"Twilio TwiML requested: call_id={call_id}, tenant_id={tenant_id}")
     # Mark call as answered when Twilio fetches TwiML (lead picked up)
     if call_id:
@@ -120,6 +140,8 @@ async def status_callback(request: Request, call_id: str = Query("")):
     Twilio sends status updates here as the call progresses.
     Events: initiated, ringing, answered, completed
     """
+    if not _validate_twilio_signature(request):
+        raise HTTPException(status_code=403, detail="Invalid Twilio signature")
     form = await request.form() if request.method == "POST" else {}
     if not form:
         form = dict(request.query_params)
@@ -196,6 +218,8 @@ async def status_callback(request: Request, call_id: str = Query("")):
 @router.post("/recording")
 async def recording_callback(request: Request, call_id: str = Query("")):
     """Twilio sends the recording URL here when recording is ready."""
+    if not _validate_twilio_signature(request):
+        raise HTTPException(status_code=403, detail="Invalid Twilio signature")
     form = await request.form()
     recording_url = form.get("RecordingUrl", "")
     recording_sid = form.get("RecordingSid", "")

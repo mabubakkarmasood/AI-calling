@@ -40,7 +40,7 @@ const navStructure: (NavItem | NavGroup)[] = [
     defaultOpen: true,
     items: [
       { name: 'Packages', href: '/admin/plans', icon: Package, permission: 'plans' },
-      { name: 'Promos', href: '/admin/promos', icon: Tag, permission: 'promos' },
+      { name: 'Promotions', href: '/admin/promos', icon: Tag, permission: 'promos' },
     ],
   },
   { name: 'Modules', href: '/admin/modules', icon: Layers, permission: 'tenants' },

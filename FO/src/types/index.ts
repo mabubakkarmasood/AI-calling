@@ -8,6 +8,7 @@ export interface User {
   email_verified?: boolean;
   /** Bypasses package feature gating (nav + routes); use for internal developers */
   full_platform_access?: boolean;
+  subscription_plan?: string;
 }
 
 export interface Tenant {

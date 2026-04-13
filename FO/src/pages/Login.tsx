@@ -5,6 +5,7 @@ import { Bot, Eye, EyeOff, Mail, Sun, Moon, Phone, Zap, BarChart3 } from 'lucide
 import toast from 'react-hot-toast';
 import { authApi } from '../services/api';
 import { useAuthStore } from '../store/authStore';
+import { hasMainAppAccess } from '../utils/subscriptionAccess';
 import { useThemeStore } from '../store/themeStore';
 
 export default function Login() {
@@ -27,9 +28,13 @@ export default function Login() {
       if (!data?.access_token || !data?.user) {
         throw new Error('Invalid response from server');
       }
-      setAuth(data.access_token, data.user);
+      setAuth(data.access_token, data.user, data.refresh_token);
       toast.success('Welcome back!');
-      navigate('/', { replace: true });
+      if (!hasMainAppAccess(data.user)) {
+        navigate('/onboarding', { replace: true });
+      } else {
+        navigate('/', { replace: true });
+      }
     } catch (err: any) {
       const isTimeout = err.code === 'ECONNABORTED' || err.message?.includes('timeout');
       const detail = err.response?.data?.detail || err.message || '';
@@ -56,9 +61,13 @@ export default function Login() {
       if (!data?.access_token || !data?.user) {
         throw new Error('Invalid response from server');
       }
-      setAuth(data.access_token, data.user);
+      setAuth(data.access_token, data.user, data.refresh_token);
       toast.success('Welcome back!');
-      navigate('/', { replace: true });
+      if (!hasMainAppAccess(data.user)) {
+        navigate('/onboarding', { replace: true });
+      } else {
+        navigate('/', { replace: true });
+      }
     } catch (err: any) {
       toast.error(err.response?.data?.detail || err.message || 'Invalid code or login failed');
     } finally {

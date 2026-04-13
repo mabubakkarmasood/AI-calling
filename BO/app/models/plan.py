@@ -14,7 +14,7 @@ class Plan(Base):
     name = Column(String(100), nullable=False)
     price_monthly = Column(Float, default=0)
     price_annually = Column(Float, nullable=True)           # legacy; prefer billing_period_months
-    billing_period_months = Column(Integer, default=1)    # 1, 3, 6, 9, or 12 — Stripe recurring interval_count
+    billing_period_months = Column(Integer, default=1)    # 1, 3, 9, or 12 — Stripe recurring interval_count
     max_calls_per_month = Column(Integer, default=0)
     max_documents = Column(Integer, default=0)
     features = Column(JSONB, default=list)                  # list of feature keys
@@ -23,6 +23,8 @@ class Plan(Base):
     feature_limits = Column(JSONB, default=dict, nullable=True)
     # Package builder: selected feature properties with price/limit per line (used for totals)
     builder_line_items = Column(JSONB, default=list, nullable=True)
+    # Per billing period (1,3,9,12): optional price/discount — see admin plan API
+    billing_period_pricing = Column(JSONB, nullable=True)
     is_active = Column(Boolean, default=True)
     sort_order = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)

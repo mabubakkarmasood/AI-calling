@@ -5,6 +5,7 @@ import logging
 from datetime import datetime
 from app.workers.celery_app import celery_app
 from app.database import SessionLocal
+from app.utils.live_call_capacity import LiveCallCapacityExceeded
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,14 @@ def initiate_single_call_task(self, call_id: str, tenant_id: str, lead_id: str):
             db.commit()
         finally:
             loop.close()
+
+    except LiveCallCapacityExceeded as e:
+        logger.warning(
+            "Live call capacity reached for campaign call %s; will retry: %s",
+            call_id,
+            e,
+        )
+        raise self.retry(exc=e, countdown=30 * (2 ** self.request.retries))
 
     except ValueError as e:
         # Rate limit or validation error - retry with exponential backoff
