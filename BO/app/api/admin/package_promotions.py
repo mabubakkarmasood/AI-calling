@@ -1,6 +1,6 @@
 """Admin CRUD for package-level promotions (marketing windows per plan)."""
 from datetime import datetime
-from typing import Optional
+from typing import Any, Dict, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -20,6 +20,7 @@ from app.utils.package_promotions import (
     compute_promo_period_sale_prices,
 )
 from app.utils.billing_period_price import compute_period_prices_snapshot
+from app.utils.billing_periods import get_snapshot_months_tuple
 
 router = APIRouter()
 
@@ -41,6 +42,8 @@ class PackagePromotionCreate(BaseModel):
     promo_price_monthly: Optional[float] = None
     promo_price_annually: Optional[float] = None
     max_redemptions: Optional[int] = Field(None, ge=1)
+    # Keys "1","3","9","12" → {"mode":"percent"|"amount","value":float}. Overrides flat discount_* when set.
+    period_discounts: Optional[Dict[str, Any]] = None
 
 
 class PackagePromotionUpdate(BaseModel):
@@ -58,6 +61,7 @@ class PackagePromotionUpdate(BaseModel):
     promo_price_monthly: Optional[float] = None
     promo_price_annually: Optional[float] = None
     max_redemptions: Optional[int] = Field(None, ge=1)
+    period_discounts: Optional[Dict[str, Any]] = None
 
 
 @router.get("")
@@ -68,6 +72,7 @@ def list_package_promotions(
     rows = db.query(PackagePromotion).order_by(PackagePromotion.created_at.desc()).all()
     plan_map = {str(p.id): p for p in db.query(Plan).all()}
     now = utc_now_naive()
+    vm = get_snapshot_months_tuple(db)
     out = []
     for r in rows:
         pd = promotion_to_dict(r, now)
@@ -76,15 +81,19 @@ def list_package_promotions(
             bpp = getattr(pl, "billing_period_pricing", None) or {}
             if not isinstance(bpp, dict):
                 bpp = {}
-            pd["computed_sale_monthly"], pd["computed_sale_annually"] = compute_effective_prices(
+            eff_m, eff_a = compute_effective_prices(
                 r,
                 float(pl.price_monthly),
                 float(pl.price_annually) if pl.price_annually is not None else None,
             )
+            if getattr(r, "period_discounts", None):
+                pp_sale = compute_promo_period_sale_prices(r, float(pl.price_monthly), bpp, vm)
+                eff_m = float(pp_sale.get("1", eff_m))
+            pd["computed_sale_monthly"], pd["computed_sale_annually"] = eff_m, eff_a
             pd["plan_list_price_monthly"] = float(pl.price_monthly)
             pd["plan_list_price_annually"] = float(pl.price_annually) if pl.price_annually is not None else None
-            pd["plan_period_prices"] = compute_period_prices_snapshot(float(pl.price_monthly), bpp)
-            pd["promo_period_prices"] = compute_promo_period_sale_prices(r, float(pl.price_monthly), bpp)
+            pd["plan_period_prices"] = compute_period_prices_snapshot(float(pl.price_monthly), bpp, vm)
+            pd["promo_period_prices"] = compute_promo_period_sale_prices(r, float(pl.price_monthly), bpp, vm)
         else:
             pd["computed_sale_monthly"] = None
             pd["computed_sale_annually"] = None
@@ -129,6 +138,7 @@ def create_package_promotion(
         promo_price_annually=data.promo_price_annually,
         max_redemptions=data.max_redemptions,
         redemptions_used=0,
+        period_discounts=data.period_discounts,
     )
     db.add(row)
     db.commit()

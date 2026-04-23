@@ -9,7 +9,7 @@ const EXTRA_LIMIT_LABELS: Record<string, string> = {
 export type PlanFeatureRow = { key: string; label: string; limitText: string | null };
 
 /**
- * One row per enabled feature, plus any extra limit-only keys (e.g. calls/doc caps from plan snapshot).
+ * One row per enabled feature, plus any extra keys present only in feature_limits.
  */
 export function buildPlanFeatureRows(
   features: string[],
@@ -42,24 +42,34 @@ export function buildPlanFeatureRows(
   return rows;
 }
 
-/** Merge API top-level caps into feature_limits for display when not duplicated */
-export function mergePlanLimitsFromApi(plan: {
-  feature_limits?: Record<string, { value: number; unit: string }>;
-  max_calls_per_month?: number;
-  max_documents?: number;
-  calls?: number;
-  docs?: number;
-}): Record<string, { value: number; unit: string }> {
-  const merged: Record<string, { value: number; unit: string }> = { ...(plan.feature_limits || {}) };
-  const hasCallLimit = Object.keys(merged).some((k) => /call/i.test(k));
-  const hasDocLimit = Object.keys(merged).some((k) => /doc/i.test(k));
-  const callsVal = plan.max_calls_per_month ?? plan.calls;
-  const docsVal = plan.max_documents ?? plan.docs;
-  if (typeof callsVal === 'number' && !hasCallLimit) {
-    merged.calls = { value: callsVal, unit: 'calls/mo' };
+export type PlanFeatureCategoryGroup = {
+  category: string;
+  rows: PlanFeatureRow[];
+};
+
+/** Groups enabled plan features by catalog category (Calling, Campaigns, …). Unknown keys → Other. */
+export function groupPlanFeatureRowsByCategory(
+  features: string[],
+  featureLimits: Record<string, { value: number; unit: string }>,
+): PlanFeatureCategoryGroup[] {
+  const rows = buildPlanFeatureRows(features, featureLimits);
+  const categoryOrder: string[] = [];
+  for (const f of FEATURES_CATALOG) {
+    if (!categoryOrder.includes(f.category)) categoryOrder.push(f.category);
   }
-  if (typeof docsVal === 'number' && !hasDocLimit) {
-    merged.documents = { value: docsVal, unit: 'documents' };
+  categoryOrder.push('Other');
+
+  const map = new Map<string, PlanFeatureRow[]>();
+  for (const row of rows) {
+    const cat = FEATURES_CATALOG.find((c) => c.key === row.key)?.category ?? 'Other';
+    if (!map.has(cat)) map.set(cat, []);
+    map.get(cat)!.push(row);
   }
-  return merged;
+
+  const out: PlanFeatureCategoryGroup[] = [];
+  for (const cat of categoryOrder) {
+    const list = map.get(cat);
+    if (list && list.length > 0) out.push({ category: cat, rows: list });
+  }
+  return out;
 }

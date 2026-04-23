@@ -56,6 +56,13 @@ class Tenant(Base):
     embed_template = Column(String(50), nullable=True)  # template_1, template_2, etc.
     embed_agent_name = Column(String(100), nullable=True)  # Name shown in embed chat header
     company_description = Column(Text, nullable=True)
+    # Signup / billing contact (not Twilio outbound — see outbound_phone_number)
+    contact_phone = Column(String(50), nullable=True)
+    billing_address_line1 = Column(String(500), nullable=True)
+    billing_address_city = Column(String(120), nullable=True)
+    billing_address_state = Column(String(120), nullable=True)
+    billing_address_postal_code = Column(String(32), nullable=True)
+    billing_address_country = Column(String(2), nullable=True)  # ISO 3166-1 alpha-2
     # WhatsApp Business API
     whatsapp_phone_number_id = Column(String(255), nullable=True)
     whatsapp_access_token_encrypted = Column(Text, nullable=True)

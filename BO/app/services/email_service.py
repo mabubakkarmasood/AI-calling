@@ -11,6 +11,7 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from datetime import datetime, timedelta
 from typing import Optional
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -151,6 +152,7 @@ class EmailService:
         Generate and send verification code to email.
         Returns: (code, expires_at)
         """
+        email = (email or "").strip().lower()
         code = self.generate_verification_code()
         expires_at = datetime.utcnow() + timedelta(minutes=15)  # 15 minute expiry
 
@@ -185,11 +187,17 @@ class EmailService:
         Verify the code for an email.
         Returns: True if valid and not expired, False otherwise.
         """
-        verification = self.db.query(EmailVerification).filter(
-            EmailVerification.email == email,
-            EmailVerification.code == code,
-            EmailVerification.verified == False
-        ).order_by(EmailVerification.created_at.desc()).first()
+        em = (email or "").strip().lower()
+        verification = (
+            self.db.query(EmailVerification)
+            .filter(
+                func.lower(EmailVerification.email) == em,
+                EmailVerification.code == code,
+                EmailVerification.verified == False,
+            )
+            .order_by(EmailVerification.created_at.desc())
+            .first()
+        )
 
         if not verification:
             return False

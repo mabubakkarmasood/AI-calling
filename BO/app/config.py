@@ -3,11 +3,47 @@ import logging
 from pathlib import Path
 import os
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
 _boot_logger = logging.getLogger("app.config")
+
+
+def stripe_publishable_secret_match(publishable_key: str, secret_key: str) -> bool:
+    """
+    True if keys are empty, or if pk_/sk_/rk_ keys appear to belong to the same Stripe account/mode.
+    Mismatched pairs cause Stripe.js to return 401 on setup_intent/payment_intent confirm.
+    """
+    pk = (publishable_key or "").strip()
+    sk = (secret_key or "").strip()
+    if not pk or not sk:
+        return True
+
+    def _body_and_mode(k: str) -> tuple[str | None, str | None]:
+        for prefix, mode in (
+            ("pk_test_", "test"),
+            ("pk_live_", "live"),
+            ("sk_test_", "test"),
+            ("sk_live_", "live"),
+            ("rk_test_", "test"),
+            ("rk_live_", "live"),
+        ):
+            if k.startswith(prefix):
+                return k[len(prefix) :], mode
+        return None, None
+
+    bp, pk_mode = _body_and_mode(pk)
+    bs, sk_mode = _body_and_mode(sk)
+    if not bp or not bs or not pk_mode or not sk_mode:
+        return True
+    if pk_mode != sk_mode:
+        return False
+    # Standard Stripe API keys share the same account id prefix (typically 17 chars).
+    n = min(17, len(bp), len(bs))
+    if n < 12:
+        return True
+    return bp[:n] == bs[:n]
 
 
 class Settings(BaseSettings):
@@ -81,6 +117,18 @@ class Settings(BaseSettings):
     STRIPE_PUBLISHABLE_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
 
+    @field_validator("STRIPE_SECRET_KEY", "STRIPE_PUBLISHABLE_KEY", "STRIPE_WEBHOOK_SECRET", mode="before")
+    @classmethod
+    def _strip_stripe_secrets(cls, v: object) -> str:
+        if v is None:
+            return ""
+        s = str(v).strip()
+        if s.startswith("\ufeff"):
+            s = s.lstrip("\ufeff")
+        return s
+    # Comma-separated login emails that may assign any package without Stripe (dev / QA only).
+    BILLING_BYPASS_EMAILS: str = ""
+
     # Frontend
     FRONTEND_URL: str = "http://localhost:5173"
     CORS_EXTRA_ORIGINS: str = ""  # Comma-separated extra origins (deprecated: use CORS_ALLOWED_ORIGINS)
@@ -135,6 +183,14 @@ class Settings(BaseSettings):
         for k, v in optional_warnings.items():
             if not v:
                 _boot_logger.warning("Optional but recommended variable %s is empty; related features will be disabled.", k)
+
+        if self.STRIPE_SECRET_KEY and self.STRIPE_PUBLISHABLE_KEY:
+            if not stripe_publishable_secret_match(self.STRIPE_PUBLISHABLE_KEY, self.STRIPE_SECRET_KEY):
+                _boot_logger.error(
+                    "STRIPE_PUBLISHABLE_KEY and STRIPE_SECRET_KEY do not look like a matching pair "
+                    "(same Stripe account, same mode test/live). "
+                    "Copy both from Developers → API keys in one dashboard; Stripe.js will return 401 on confirm until fixed."
+                )
 
         return self
 

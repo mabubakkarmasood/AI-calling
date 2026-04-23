@@ -1,4 +1,6 @@
 import logging
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -21,12 +23,18 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _normalize_email(email: str | None) -> str:
+    """Single canonical form for auth + verification (Pydantic EmailStr is usually lower; DB must match)."""
+    return (email or "").strip().lower()
+
+
 @router.post("/send-verification-code")
 def send_verification_code(request: SendVerificationCodeRequest, db: Session = Depends(get_db)):
     """Send verification code to email (for registration or login)."""
     email_service = EmailService(db)
-    code, expires_at = email_service.send_verification_code(request.email)
-    
+    em = _normalize_email(request.email)
+    code, expires_at = email_service.send_verification_code(em)
+
     return {
         "message": "Verification code sent to your email",
         "expires_at": expires_at.isoformat()
@@ -37,7 +45,8 @@ def send_verification_code(request: SendVerificationCodeRequest, db: Session = D
 def verify_code(request: VerifyCodeRequest, db: Session = Depends(get_db)):
     """Verify the email verification code."""
     email_service = EmailService(db)
-    is_valid = email_service.verify_code(request.email, request.code)
+    em = _normalize_email(request.email)
+    is_valid = email_service.verify_code(em, request.code)
     
     if not is_valid:
         raise HTTPException(
@@ -46,7 +55,7 @@ def verify_code(request: VerifyCodeRequest, db: Session = Depends(get_db)):
         )
     
     # Also update User.email_verified for existing users (e.g. login flow)
-    user = db.query(User).filter(User.email == request.email).first()
+    user = db.query(User).filter(func.lower(User.email) == em).first()
     if user:
         user.email_verified = True
         db.commit()
@@ -63,17 +72,18 @@ def register(request: RegisterRequest, db: Session = Depends(get_db)):
     Step 1: Register with email/password.
     Sends verification code. User must verify before completing registration.
     """
-    # Check if email already exists
-    existing = db.query(User).filter(User.email == request.email).first()
+    email_norm = _normalize_email(request.email)
+    # Case-insensitive duplicate check (login uses lower(); storage must be consistent)
+    existing = db.query(User).filter(func.lower(User.email) == email_norm).first()
     if existing:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email already registered",
         )
-    
+
     # Send verification code
     email_service = EmailService(db)
-    code, expires_at = email_service.send_verification_code(request.email)
+    code, expires_at = email_service.send_verification_code(email_norm)
     
     # Store registration data temporarily (in production, use Redis or session)
     # For now, we'll require user to verify code first, then complete registration
@@ -81,7 +91,7 @@ def register(request: RegisterRequest, db: Session = Depends(get_db)):
     
     return {
         "message": "Verification code sent to your email. Please verify to continue.",
-        "email": request.email,
+        "email": email_norm,
         "expires_at": expires_at.isoformat()
     }
 
@@ -92,20 +102,26 @@ def complete_registration(request: CompleteRegistrationRequest, db: Session = De
     Step 2: Complete registration after email verification and plan selection.
     Creates user and tenant, returns auth token.
     """
-    # Check if email already exists
-    existing = db.query(User).filter(User.email == request.email).first()
+    email_norm = _normalize_email(request.email)
+    # Check if email already exists (case-insensitive)
+    existing = db.query(User).filter(func.lower(User.email) == email_norm).first()
     if existing:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email already registered",
         )
-    
+
     # Verify that email was verified (check latest verification record)
     from app.models.email_verification import EmailVerification
-    verification = db.query(EmailVerification).filter(
-        EmailVerification.email == request.email,
-        EmailVerification.verified == True
-    ).order_by(EmailVerification.verified_at.desc()).first()
+    verification = (
+        db.query(EmailVerification)
+        .filter(
+            func.lower(EmailVerification.email) == email_norm,
+            EmailVerification.verified == True,
+        )
+        .order_by(EmailVerification.verified_at.desc())
+        .first()
+    )
     
     if not verification:
         raise HTTPException(
@@ -121,12 +137,30 @@ def complete_registration(request: CompleteRegistrationRequest, db: Session = De
             detail="Verification expired. Please verify your email again.",
         )
     
+    def _s(v: Optional[str], mx: int) -> Optional[str]:
+        if v is None:
+            return None
+        t = v.strip()
+        if not t:
+            return None
+        return t[:mx]
+
+    cc = (_s(request.billing_address_country, 2) or "").upper()
+    if cc and len(cc) != 2:
+        cc = cc[:2]
+
     # Create tenant
     tenant = Tenant(
         name=request.company_name,
         company_description=request.company_description,
         agent_name=request.agent_name or None,
-        subscription_plan=request.subscription_plan
+        subscription_plan=request.subscription_plan,
+        contact_phone=_s(request.contact_phone, 50),
+        billing_address_line1=_s(request.billing_address_line1, 500),
+        billing_address_city=_s(request.billing_address_city, 120),
+        billing_address_state=_s(request.billing_address_state, 120),
+        billing_address_postal_code=_s(request.billing_address_postal_code, 32),
+        billing_address_country=cc or None,
     )
     db.add(tenant)
     db.flush()
@@ -136,7 +170,7 @@ def complete_registration(request: CompleteRegistrationRequest, db: Session = De
     # Create user
     user = User(
         tenant_id=tenant.id,
-        email=request.email,
+        email=email_norm,
         password_hash=hash_password(request.password),
         full_name=request.full_name,
         role="admin",

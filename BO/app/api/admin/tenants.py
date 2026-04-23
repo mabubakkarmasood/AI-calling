@@ -6,21 +6,23 @@ from datetime import datetime
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, case
 
 from app.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.tenant import Tenant
+from app.models.plan import Plan
 from app.models.user import User
+from app.utils.name_split import split_full_name
 from app.models.call import Call
 from app.models.campaign import Campaign
 from app.models.document import Document
 from app.models.lead import Lead
-from app.models.plan import Plan
 from app.models.tenant_usage import TenantUsage
 from app.models.integration_activity import IntegrationActivity
 from app.utils.admin_auth import get_current_admin, require_permission
 from app.utils.audit import log_admin_action
+from app.api.admin.billing import plan_purchased_usage_for_tenant
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -41,33 +43,102 @@ def list_tenants(
     is_active: Optional[bool] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
+    sort_by: Optional[str] = Query(
+        None,
+        description="last_name, plan_name, created_at (default: created_at)",
+    ),
+    sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
     admin: AdminUser = Depends(require_permission("tenants")),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Tenant)
-    if q and q.strip():
-        qc = f"%{q.strip()}%"
-        query = query.filter(or_(
-            Tenant.name.ilike(qc),
-            Tenant.domain.ilike(qc),
-        ))
-    if plan:
-        query = query.filter(Tenant.subscription_plan == plan)
-    if is_active is not None:
-        query = query.filter(Tenant.is_active == is_active)
-    total = query.count()
-    tenants = query.order_by(Tenant.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    # First admin user per tenant (by created_at) — same as billing contact name
+    rn = func.row_number().over(
+        partition_by=User.tenant_id,
+        order_by=User.created_at.asc(),
+    ).label("rn")
+    inner = (
+        db.query(User.tenant_id, User.full_name, rn)
+        .filter(User.role == "admin")
+        .subquery()
+    )
+    primary_sq = (
+        db.query(inner.c.tenant_id, inner.c.full_name)
+        .filter(inner.c.rn == 1)
+        .subquery()
+    )
+
+    def _apply_filters(base_query):
+        # Note: parameter must not be named `q` — that shadows the endpoint search string `q`.
+        if q and str(q).strip():
+            qc = f"%{str(q).strip()}%"
+            base_query = base_query.filter(or_(
+                Tenant.name.ilike(qc),
+                Tenant.domain.ilike(qc),
+                primary_sq.c.full_name.ilike(qc),
+            ))
+        if plan:
+            base_query = base_query.filter(Tenant.subscription_plan == plan)
+        if is_active is not None:
+            base_query = base_query.filter(Tenant.is_active == is_active)
+        return base_query
+
+    def _base_data_query():
+        return (
+            db.query(Tenant, primary_sq.c.full_name.label("primary_full_name"))
+            .outerjoin(primary_sq, Tenant.id == primary_sq.c.tenant_id)
+            .outerjoin(Plan, Tenant.subscription_plan == Plan.slug)
+        )
+
+    query = _apply_filters(_base_data_query())
+
+    total = (
+        _apply_filters(
+            db.query(func.count(Tenant.id))
+            .select_from(Tenant)
+            .outerjoin(primary_sq, Tenant.id == primary_sq.c.tenant_id)
+            .outerjoin(Plan, Tenant.subscription_plan == Plan.slug)
+        )
+        .scalar()
+    )
+
+    display_fn = func.coalesce(primary_sq.c.full_name, Tenant.name)
+    clean = func.trim(display_fn)
+    ppos = func.strpos(clean, " ")
+    last_name_sort = case((ppos == 0, func.lower(clean)), else_=func.lower(func.substr(clean, ppos + 1)))
+    first_name_sort = func.lower(func.trim(func.split_part(clean, " ", 1)))
+    plan_title_sort = func.lower(func.coalesce(Plan.name, Tenant.subscription_plan, ""))
+
+    effective = (sort_by or "created_at").strip().lower()
+    desc = sort_dir.lower() == "desc"
+    order_parts = []
+    if effective == "first_name":
+        order_parts.append(first_name_sort.desc().nullslast() if desc else first_name_sort.asc().nullsfirst())
+    elif effective == "last_name":
+        order_parts.append(last_name_sort.desc().nullslast() if desc else last_name_sort.asc().nullsfirst())
+    elif effective in ("plan_name", "package_name", "subscription_plan"):
+        order_parts.append(plan_title_sort.desc().nullslast() if desc else plan_title_sort.asc().nullsfirst())
+    elif effective == "created_at":
+        order_parts.append(Tenant.created_at.desc().nullslast() if desc else Tenant.created_at.asc().nullsfirst())
+    else:
+        order_parts.append(Tenant.created_at.desc().nullslast() if desc else Tenant.created_at.asc().nullsfirst())
+    order_parts.append(Tenant.id.asc())
+
+    rows = query.order_by(*order_parts).offset((page - 1) * page_size).limit(page_size).all()
 
     result = []
-    for t in tenants:
+    for t, primary_fn in rows:
         user_count = db.query(func.count(User.id)).filter(User.tenant_id == t.id).scalar() or 0
         month_year = datetime.utcnow().strftime("%Y-%m")
         usage = db.query(TenantUsage).filter(
             TenantUsage.tenant_id == t.id, TenantUsage.month_year == month_year
         ).first()
+        raw = primary_fn or t.name
+        first_name, last_name = split_full_name(raw)
         result.append({
             "id": str(t.id),
             "name": t.name,
+            "first_name": first_name,
+            "last_name": last_name,
             "domain": t.domain,
             "subscription_plan": t.subscription_plan,
             "is_active": t.is_active,
@@ -93,7 +164,7 @@ def get_tenant_detail(
     usage = db.query(TenantUsage).filter(
         TenantUsage.tenant_id == tenant_id, TenantUsage.month_year == month_year
     ).first()
-    plan = db.query(Plan).filter(Plan.slug == tenant.subscription_plan).first()
+    pu = plan_purchased_usage_for_tenant(db, tenant)
     total_calls = db.query(func.count(Call.id)).filter(Call.tenant_id == tenant_id).scalar() or 0
     total_docs = db.query(func.count(Document.id)).filter(Document.tenant_id == tenant_id).scalar() or 0
     total_leads = db.query(func.count(Lead.id)).filter(Lead.tenant_id == tenant_id).scalar() or 0
@@ -148,12 +219,9 @@ def get_tenant_detail(
             "documents_this_month": usage.documents_count if usage else 0,
             "tokens_this_month": usage.tokens_used if usage else 0,
         },
-        "plan": {
-            "name": plan.name if plan else tenant.subscription_plan,
-            "max_calls_per_month": plan.max_calls_per_month if plan else 0,
-            "max_documents": plan.max_documents if plan else 0,
-            "features": plan.features if plan else [],
-        },
+        "plan": pu["plan"],
+        "purchased": pu["purchased"],
+        "current_usage": pu["current_usage"],
         "totals": {
             "calls_all_time": total_calls,
             "documents_all_time": total_docs,

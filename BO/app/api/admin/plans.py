@@ -14,11 +14,10 @@ from app.utils.admin_auth import require_permission
 from app.utils.audit import log_admin_action
 from app.utils.plan_limits import enrich_plan_dict, merge_feature_limits_from_builder, persist_legacy_limits
 from app.utils.billing_period_price import compute_period_prices_snapshot
+from app.utils.billing_periods import get_snapshot_months_tuple
 from app.utils.package_promotions import load_promotions_by_plan_ids, promotion_to_dict, utc_now_naive
 
 router = APIRouter()
-
-_ALLOWED_BILLING_MONTHS = (1, 3, 9, 12)
 
 
 def _slugify_plan_name(name: str) -> str:
@@ -69,11 +68,12 @@ class PlanUpdate(BaseModel):
     sort_order: Optional[int] = None
 
 
-def _plan_dict(p: Plan) -> dict:
+def _plan_dict(p: Plan, db: Session) -> dict:
     bpp = getattr(p, "billing_period_pricing", None) or {}
     if not isinstance(bpp, dict):
         bpp = {}
-    period_prices = compute_period_prices_snapshot(float(p.price_monthly or 0), bpp)
+    vm = get_snapshot_months_tuple(db)
+    period_prices = compute_period_prices_snapshot(float(p.price_monthly or 0), bpp, vm)
     return enrich_plan_dict(
         {
             "id": str(p.id),
@@ -105,7 +105,7 @@ def list_plans(
     now = utc_now_naive()
     out = []
     for p in plans:
-        d = _plan_dict(p)
+        d = _plan_dict(p, db)
         d["promotions"] = [promotion_to_dict(x, now) for x in by_plan.get(str(p.id), [])]
         out.append(d)
     return out
@@ -132,7 +132,8 @@ def create_plan(
         data.max_calls_per_month,
         data.max_documents,
     )
-    bpm = data.billing_period_months if data.billing_period_months in _ALLOWED_BILLING_MONTHS else 1
+    allowed = set(get_snapshot_months_tuple(db))
+    bpm = data.billing_period_months if data.billing_period_months in allowed else 1
     bpp = data.billing_period_pricing if isinstance(data.billing_period_pricing, dict) else {}
     plan = Plan(
         slug=slug,
@@ -169,8 +170,12 @@ def update_plan(
     changes = data.model_dump(exclude_unset=True)
     if "billing_period_months" in changes:
         bpm = changes["billing_period_months"]
-        if bpm not in _ALLOWED_BILLING_MONTHS:
-            raise HTTPException(status_code=400, detail="billing_period_months must be 1, 3, 9, or 12")
+        allowed = set(get_snapshot_months_tuple(db))
+        if bpm not in allowed:
+            raise HTTPException(
+                status_code=400,
+                detail="billing_period_months must be one of the configured billing periods",
+            )
     if "billing_period_pricing" in changes and changes["billing_period_pricing"] is not None:
         if not isinstance(changes["billing_period_pricing"], dict):
             raise HTTPException(status_code=400, detail="billing_period_pricing must be an object")

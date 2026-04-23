@@ -44,7 +44,11 @@ export default function Login() {
       } else if (isTimeout) {
         toast.error('Server not responding. Check: 1) Backend running (uvicorn on port 8000) 2) Restart frontend after .env change 3) Open http://127.0.0.1:8000/health in browser');
       } else {
-        toast.error(detail || 'Login failed');
+        const msg =
+          String(detail) === 'Invalid email or password'
+            ? 'Invalid email or password — the server cannot tell which is wrong. Check the email and the password you set at signup.'
+            : detail || 'Login failed';
+        toast.error(msg);
       }
     } finally {
       setLoading(false);

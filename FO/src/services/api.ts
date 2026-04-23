@@ -137,6 +137,12 @@ export const authApi = {
     company_description?: string;
     agent_name?: string;
     subscription_plan: string;
+    contact_phone?: string;
+    billing_address_line1?: string;
+    billing_address_city?: string;
+    billing_address_state?: string;
+    billing_address_postal_code?: string;
+    billing_address_country?: string;
   }) => api.post('/auth/complete-registration', data),
   login: (data: { email: string; password: string }) =>
     api.post('/auth/login', data, { timeout: 30000 }),
@@ -347,17 +353,45 @@ export const billingApi = {
   getUsage: () => api.get('/billing/usage'),
   getSummary: () => api.get('/billing/summary'),
   setAutoRenewal: (enabled: boolean) => api.post('/billing/auto-renewal', null, { params: { enabled } }),
-  createCheckout: (plan: string, billingPeriod?: string) =>
-    api.post('/billing/create-checkout', null, { params: { plan, billing_period: billingPeriod } }),
+  createCheckout: (
+    plan: string,
+    billingPeriodMonths?: number,
+    promoCode?: string,
+    packagePromotionId?: string,
+  ) =>
+    api.post<{ checkout_url: string }>('/billing/create-checkout', null, {
+      params: {
+        plan,
+        ...(billingPeriodMonths != null ? { billing_period_months: billingPeriodMonths } : {}),
+        ...(promoCode?.trim() ? { promo_code: promoCode.trim() } : {}),
+        ...(packagePromotionId?.trim() ? { package_promotion_id: packagePromotionId.trim() } : {}),
+      },
+    }),
   createAddonCheckout: (addonSlug: string, qty?: number) =>
     api.post('/billing/create-addon-checkout', null, { params: { addon_slug: addonSlug, qty } }),
   createPortal: () => api.post('/billing/portal'),
-  getStripeKey: () => api.get('/billing/stripe-key'),
+  getStripeKey: () =>
+    api.get('/billing/stripe-key', { params: { _t: Date.now() }, headers: { 'Cache-Control': 'no-cache' } }),
+  getCheckoutBypassEligible: () => api.get<{ eligible: boolean }>('/billing/checkout-bypass-eligible'),
   createSetupIntent: () => api.post('/billing/setup-intent'),
-  subscribe: (data: { plan: string; billing_period_months: number; payment_method_id: string; promo_code?: string }) =>
-    api.post('/billing/subscribe', data),
-  validatePromo: (plan: string, promoCode: string) =>
-    api.post('/billing/validate-promo', { plan, promo_code: promoCode }),
+  subscribe: (data: {
+    plan: string;
+    billing_period_months: number;
+    payment_method_id?: string;
+    promo_code?: string;
+    package_promotion_id?: string;
+  }) => api.post('/billing/subscribe', data),
+  validatePromo: (plan: string, promoCode: string, billingPeriodMonths?: number) => {
+    const bpm = billingPeriodMonths ?? 1;
+    return api.post('/billing/validate-promo', {
+      plan,
+      promo_code: promoCode,
+      billing_period: bpm,
+      billing_period_months: bpm,
+    });
+  },
+  /** Plain-language checkout funnel steps for admin order Log/history (authenticated). */
+  checkoutJourney: (data: Record<string, unknown>) => api.post('/billing/checkout-journey', data),
 };
 
 // Admin API - uses admin_token, separate from tenant user auth
@@ -400,8 +434,15 @@ export const adminApi = {
   getFailureAlerts: () => adminApiClient.get('/admin/dashboard/failure-alerts'),
 
   // Tenants
-  listTenants: (params?: { q?: string; plan?: string; is_active?: boolean; page?: number; page_size?: number }) =>
-    adminApiClient.get('/admin/tenants', { params }),
+  listTenants: (params?: {
+    q?: string;
+    plan?: string;
+    is_active?: boolean;
+    page?: number;
+    page_size?: number;
+    sort_by?: 'first_name' | 'last_name' | 'plan_name' | 'created_at';
+    sort_dir?: 'asc' | 'desc';
+  }) => adminApiClient.get('/admin/tenants', { params }),
   getTenantDetail: (id: string) => adminApiClient.get(`/admin/tenants/${id}`),
   updateTenant: (id: string, data: Record<string, unknown>) =>
     adminApiClient.put(`/admin/tenants/${id}`, data),
@@ -427,6 +468,10 @@ export const adminApi = {
   getPlans: () => adminApiClient.get('/admin/plans'),
   getFeatureModuleProperties: (params?: { category?: string }) =>
     adminApiClient.get('/admin/feature-modules/properties', { params }),
+  getBillingPeriods: () => adminApiClient.get('/admin/billing-periods'),
+  createBillingPeriod: (data: { months: number; label?: string | null; sort_order?: number }) =>
+    adminApiClient.post('/admin/billing-periods', data),
+  deleteBillingPeriod: (id: string) => adminApiClient.delete(`/admin/billing-periods/${id}`),
   seedFeatureModules: () => adminApiClient.post('/admin/feature-modules/seed'),
   updateFeatureModuleProperty: (id: string, data: Record<string, unknown>) =>
     adminApiClient.put(`/admin/feature-modules/properties/${id}`, data),
@@ -453,8 +498,19 @@ export const adminApi = {
 
   // Coupon codes (checkout; Admin → Promotions → Coupon codes)
   getPromos: () => adminApiClient.get('/admin/promos'),
-  createPromo: (data: { code: string; discount_type: string; discount_value: number; usage_limit?: number; valid_from?: string; valid_until?: string }) =>
-    adminApiClient.post('/admin/promos', data),
+  createPromo: (data: {
+    name?: string;
+    code: string;
+    discount_type: string;
+    discount_value: number;
+    usage_limit?: number;
+    valid_from?: string;
+    valid_until?: string;
+    apply_all_packages?: boolean;
+    plan_id?: string | null;
+    apply_all_billing_periods?: boolean;
+    allowed_billing_period_months?: number[] | null;
+  }) => adminApiClient.post('/admin/promos', data),
   updatePromo: (id: string, data: Record<string, unknown>) =>
     adminApiClient.put(`/admin/promos/${id}`, data),
   deletePromo: (id: string) => adminApiClient.delete(`/admin/promos/${id}`),
@@ -476,6 +532,7 @@ export const adminApi = {
     max_redemptions?: number | null;
     promo_price_monthly?: number | null;
     promo_price_annually?: number | null;
+    period_discounts?: Record<string, { mode: string; value: number }> | null;
   }) => adminApiClient.post('/admin/package-promotions', data),
   updatePackagePromotion: (id: string, data: Record<string, unknown>) =>
     adminApiClient.put(`/admin/package-promotions/${id}`, data),

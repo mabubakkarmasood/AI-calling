@@ -1,14 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
-  Check, Loader2, Phone, FileText, CreditCard, BarChart3, DollarSign,
+  Check, Loader2, CreditCard, BarChart3, DollarSign,
   RefreshCw, Calendar, Package, ShoppingCart, Plus, Zap, Tag,
 } from 'lucide-react';
 import { billingApi } from '../services/api';
 import { tenantApi } from '../services/api';
 import toast from 'react-hot-toast';
 import type { Tenant } from '../types';
+import { useAuthStore } from '../store/authStore';
+import { planSlugsEqual, resolveEffectiveSubscriptionPlanSlug } from '../utils/checkoutPlanMerge';
 import { FEATURES_CATALOG } from './admin/AdminPackages';
+import PlanPeriodPriceBreakdown from '../components/billing/PlanPeriodPriceBreakdown';
 
 interface PlanPromotion {
   id: string;
@@ -31,6 +34,9 @@ interface PlanDisplay {
   price_annually?: number;
   regular_price_monthly?: number;
   regular_price_annually?: number | null;
+  period_prices?: Record<string, number>;
+  period_list_prices?: Record<string, number>;
+  billing_periods_offered?: number[];
   calls: number;
   docs: number;
   features: string[];
@@ -65,21 +71,7 @@ export default function Billing() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  useEffect(() => { loadData(); }, []);
-
-  useEffect(() => {
-    const success = searchParams.get('success');
-    const cancelled = searchParams.get('cancelled');
-    if (success === '1') {
-      toast.success('Subscription updated successfully!');
-      setSearchParams({});
-    } else if (cancelled === '1') {
-      toast('Checkout cancelled');
-      setSearchParams({});
-    }
-  }, [searchParams, setSearchParams]);
-
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const [tenantRes, usageRes, summaryRes, plansRes, addonsRes] = await Promise.all([
@@ -102,37 +94,50 @@ export default function Billing() {
         price_annually: p.price_annually ?? undefined,
         regular_price_monthly: p.regular_price_monthly ?? p.price_monthly ?? 0,
         regular_price_annually: p.regular_price_annually ?? p.price_annually ?? undefined,
+        period_prices: p.period_prices && typeof p.period_prices === 'object' ? p.period_prices : undefined,
+        period_list_prices: p.period_list_prices && typeof p.period_list_prices === 'object' ? p.period_list_prices : undefined,
+        billing_periods_offered: Array.isArray(p.billing_periods_offered) ? p.billing_periods_offered : undefined,
         calls: p.max_calls_per_month ?? 0,
         docs: p.max_documents ?? 0,
         features: Array.isArray(p.features) ? p.features : [],
         feature_limits: p.feature_limits || {},
         promotions: Array.isArray(p.promotions) ? p.promotions : [],
       }));
-      if (!list.some((p) => p.id === 'free')) {
-        list.unshift({
-          id: 'free',
-          name: 'Free',
-          price_monthly: 0,
-          billing_period_months: 1,
-          regular_price_monthly: 0,
-          calls: 0,
-          docs: 0,
-          features: [],
-          feature_limits: {},
-          promotions: [],
-        });
-      }
-      setPlans(list.sort((a, b) => a.price_monthly - b.price_monthly));
+      const paidOnly = list.filter((p) => p.id !== 'free');
+      setPlans(paidOnly.sort((a, b) => a.price_monthly - b.price_monthly));
       setAddons(addonsRes.data || []);
     } catch {
       toast.error('Failed to load billing data');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    const success = searchParams.get('success');
+    const cancelled = searchParams.get('cancelled');
+    if (success === '1') {
+      toast.success('Subscription updated successfully!');
+      void loadData().finally(() => {
+        setSearchParams({});
+      });
+    } else if (cancelled === '1') {
+      toast('Checkout cancelled');
+      setSearchParams({});
+    }
+  }, [searchParams, setSearchParams, loadData]);
+
+  const authPlan = useAuthStore((s) => s.user?.subscription_plan);
+  const currentPlan = useMemo(
+    () => resolveEffectiveSubscriptionPlanSlug(tenant, authPlan),
+    [tenant, authPlan],
+  );
 
   const handleUpgrade = (planId: string) => {
-    if (planId === 'free') return;
     navigate(`/checkout?plan=${encodeURIComponent(planId)}`);
   };
 
@@ -202,8 +207,6 @@ export default function Billing() {
     );
   }
 
-  const currentPlan = tenant?.subscription_plan || 'free';
-
   return (
     <div className="space-y-8">
       <div>
@@ -264,10 +267,10 @@ export default function Billing() {
             <CreditCard className="w-5 h-5 text-primary-600" /> Current Package
           </h3>
           <p className="text-2xl font-bold text-gray-900 dark:text-white capitalize">
-            {plans.find((p) => p.id === currentPlan)?.name || currentPlan}
+            {plans.find((p) => planSlugsEqual(p.id, currentPlan))?.name || currentPlan}
           </p>
           {currentPlan !== 'free' && (() => {
-            const cp = plans.find((p) => p.id === currentPlan);
+            const cp = plans.find((p) => planSlugsEqual(p.id, currentPlan));
             const bpm = cp?.billing_period_months ?? 1;
             return (
               <p className="text-sm text-gray-500 mt-1">
@@ -329,23 +332,29 @@ export default function Billing() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <div>
             <h3 className="text-xl font-semibold text-gray-900 dark:text-white">Choose your package</h3>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Select a package to get started with checkout.</p>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
+              {currentPlan !== 'free'
+                ? 'Your current package is highlighted below. To switch plans, choose another package — payment completes on Stripe.'
+                : 'Select a package to subscribe — you will complete payment on Stripe.'}
+            </p>
           </div>
           <p className="text-sm text-gray-500 dark:text-gray-400 self-start sm:self-auto max-w-md">
             Each package renews on its own billing period (1–12 months). Price shown is the amount charged per renewal.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div
+          className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${
+            plans.length >= 4 ? 'lg:grid-cols-4' : plans.length === 3 ? 'lg:grid-cols-3' : 'lg:grid-cols-2'
+          }`}
+        >
           {plans.map((plan) => {
-            const isCurrent = currentPlan === plan.id;
-            const isFree = plan.id === 'free';
+            const isCurrent = planSlugsEqual(currentPlan, plan.id);
             const bpm = plan.billing_period_months ?? 1;
             const displayPrice = plan.price_monthly;
             const priceLabel = bpm === 1 ? '/month' : ` /${bpm} mo`;
-            const hasLivePromo = !isFree && (plan.promotions?.length ?? 0) > 0;
-            const showListStrike =
-              !isFree && (plan.regular_price_monthly ?? 0) > plan.price_monthly + 0.001;
+            const hasLivePromo = (plan.promotions?.length ?? 0) > 0;
+            const showListStrike = (plan.regular_price_monthly ?? 0) > plan.price_monthly + 0.001;
             const strikeAmount = plan.regular_price_monthly;
             const promoPriceActive = showListStrike && hasLivePromo;
             const featureLabels = plan.features
@@ -388,53 +397,45 @@ export default function Billing() {
                   </div>
                 )}
                 <div className="mb-1 flex flex-col gap-0.5">
-                  {isFree ? (
-                    <span className="text-2xl font-bold text-gray-900 dark:text-white">Free</span>
-                  ) : (
-                    <div className={`flex flex-col ${showListStrike ? 'gap-2' : 'gap-0'}`}>
-                      {showListStrike && strikeAmount != null && (
-                        <div className="flex flex-col gap-0">
-                          <span className="text-[10px] font-medium uppercase tracking-wide text-gray-400 dark:text-gray-500">List price</span>
-                          <span className="text-lg font-semibold text-gray-400 dark:text-gray-500 opacity-75">
-                            <span className="line-through decoration-2">${Number(strikeAmount).toFixed(2)}</span>
-                            <span className="text-sm font-normal text-gray-400 dark:text-gray-500 ml-0.5">{priceLabel}</span>
-                          </span>
-                        </div>
-                      )}
+                  <div className={`flex flex-col ${showListStrike ? 'gap-2' : 'gap-0'}`}>
+                    {showListStrike && strikeAmount != null && (
                       <div className="flex flex-col gap-0">
-                        {promoPriceActive && (
-                          <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
-                            Promo price
-                          </span>
-                        )}
-                        <span
-                          className={`text-2xl font-bold tabular-nums ${
-                            promoPriceActive
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-gray-900 dark:text-white'
-                          }`}
-                        >
-                          ${Number(displayPrice).toFixed(2)}
-                          <span className="text-sm font-normal text-gray-500 dark:text-gray-400">{priceLabel}</span>
+                        <span className="text-[10px] font-medium uppercase tracking-wide text-gray-400 dark:text-gray-500">List price</span>
+                        <span className="text-lg font-semibold text-gray-400 dark:text-gray-500 opacity-75">
+                          <span className="line-through decoration-2">${Number(strikeAmount).toFixed(2)}</span>
+                          <span className="text-sm font-normal text-gray-400 dark:text-gray-500 ml-0.5">{priceLabel}</span>
                         </span>
                       </div>
+                    )}
+                    <div className="flex flex-col gap-0">
+                      {promoPriceActive && (
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+                          Promo price
+                        </span>
+                      )}
+                      <span
+                        className={`text-2xl font-bold tabular-nums ${
+                          promoPriceActive
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-gray-900 dark:text-white'
+                        }`}
+                      >
+                        ${Number(displayPrice).toFixed(2)}
+                        <span className="text-sm font-normal text-gray-500 dark:text-gray-400">{priceLabel}</span>
+                      </span>
                     </div>
-                  )}
+                  </div>
                 </div>
-                {!isFree && bpm > 1 && (
+                {bpm > 1 && (
                   <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">Billed every {bpm} months via Stripe</p>
                 )}
 
-                <div className="space-y-1.5 mb-3">
-                  <div className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
-                    <Phone className="w-4 h-4 text-gray-500 dark:text-gray-400" />
-                    <span>{plan.calls === 0 ? 'No calls' : plan.calls >= 1000 ? `${(plan.calls / 1000).toFixed(1)}K calls/mo` : `${plan.calls} calls/mo`}</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
-                    <FileText className="w-4 h-4 text-gray-500 dark:text-gray-400" />
-                    <span>{plan.docs === 0 ? 'No documents' : `${plan.docs} documents`}</span>
-                  </div>
-                </div>
+                <PlanPeriodPriceBreakdown
+                  periodListPrices={plan.period_list_prices}
+                  periodPrices={plan.period_prices}
+                  billingPeriodsOffered={plan.billing_periods_offered}
+                  className="mb-3 rounded-lg border border-gray-200/90 bg-gray-50/80 px-3 py-2.5 dark:border-gray-600 dark:bg-gray-800/50"
+                />
 
                 {/* Feature limit badges */}
                 {limitEntries.length > 0 && (
@@ -442,40 +443,39 @@ export default function Billing() {
                     {limitEntries.map(([k, lim]) => {
                       const label = FEATURES_CATALOG.find((f) => f.key === k)?.label || k;
                       return (
-                        <div key={k} className="flex items-center gap-1.5 text-xs text-blue-700 dark:text-blue-300">
-                          <Check className="w-3 h-3 text-blue-500" />
+                        <div key={k} className="flex items-center gap-2 text-sm text-blue-700 dark:text-blue-300">
+                          <Check className="w-3.5 h-3.5 shrink-0 text-blue-500" />
                           {lim.value > 0 ? `${lim.value.toLocaleString()} ${lim.unit}` : 'Unlimited'} — {label}
                         </div>
                       );
                     })}
                     {Object.keys(plan.feature_limits || {}).length > 4 && (
-                      <p className="text-xs text-gray-400">+{Object.keys(plan.feature_limits).length - 4} more limits</p>
+                      <p className="text-sm text-gray-400">+{Object.keys(plan.feature_limits).length - 4} more limits</p>
                     )}
                   </div>
                 )}
 
-                <ul className="space-y-1 flex-1 mb-4">
+                <ul className="space-y-1.5 flex-1 mb-4 min-h-[4.5rem]">
                   {featureLabels.map((f, i) => (
-                    <li key={i} className="text-xs text-gray-600 dark:text-gray-300 flex items-start gap-1.5">
-                      <Check className="w-3 h-3 text-green-500 flex-shrink-0 mt-0.5" /> {f}
+                    <li key={i} className="text-sm text-gray-600 dark:text-gray-300 flex items-start gap-2">
+                      <Check className="w-3.5 h-3.5 text-green-500 flex-shrink-0 mt-0.5" /> {f}
                     </li>
                   ))}
                   {plan.features.length > 6 && (
-                    <li className="text-xs text-gray-400">+{plan.features.length - 6} more features</li>
+                    <li className="text-sm text-gray-400">+{plan.features.length - 6} more features</li>
                   )}
                 </ul>
 
                 <div className="mt-auto pt-3 border-t border-gray-200 dark:border-gray-600">
-                  {isFree ? (
-                    <p className="text-sm text-gray-500 dark:text-gray-300 text-center">Current plan</p>
-                  ) : isCurrent ? (
+                  {isCurrent ? (
                     <p className="text-sm text-primary-600 dark:text-primary-400 font-medium text-center">Current package</p>
                   ) : (
                     <button
+                      type="button"
                       onClick={() => handleUpgrade(plan.id)}
                       className="w-full py-2.5 bg-primary-600 text-white text-sm font-medium rounded-lg hover:bg-primary-700 flex items-center justify-center gap-2"
                     >
-                      Get Started
+                      Upgrade now
                     </button>
                   )}
                 </div>

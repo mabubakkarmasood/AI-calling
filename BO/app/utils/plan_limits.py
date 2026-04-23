@@ -30,9 +30,27 @@ def merge_feature_limits_from_builder(
     """
     Builder line `data_limit` is the source of truth for per-feature caps.
     Stale `feature_limits` values (e.g. 500) must not override edited line limits (467).
+
+    When the package builder has at least one line, only features listed there exist on the
+    package — stray keys in `feature_limits` are ignored so unassigned modules do not grant limits.
     """
-    out: Dict[str, Any] = dict(feature_limits or {})
-    for item in builder_line_items or []:
+    bl = builder_line_items or []
+    fl = feature_limits or {}
+    if bl:
+        out: Dict[str, Any] = {}
+        for item in bl:
+            fk = item.get("feature_key")
+            if not fk:
+                continue
+            dl = item.get("data_limit")
+            if dl is not None and int(dl) > 0:
+                prev = fl.get(fk) if isinstance(fl.get(fk), dict) else {}
+                unit = prev.get("unit") or _DEFAULT_LIMIT_UNITS.get(fk, "units")
+                out[fk] = {"value": int(dl), "unit": unit}
+        return out
+
+    out = dict(fl)
+    for item in bl:
         fk = item.get("feature_key")
         if not fk:
             continue

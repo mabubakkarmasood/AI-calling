@@ -13,10 +13,18 @@ export default defineConfig({
     port: 5173,
     // Cloudflare / ngrok tunnels use a changing hostname; allow any Host header in dev only
     allowedHosts: true,
+    /**
+     * When `VITE_API_URL=/api`, Vite proxies `/api` → `VITE_PROXY_TARGET` (local backend).
+     * When `VITE_API_URL` is a full URL (e.g. `https://….trycloudflare.com/api`), the browser calls the API
+     * directly — the proxy is unused; `allowedHosts: true` keeps tunnel hostnames valid in dev.
+     */
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        // Prefer 127.0.0.1 on Windows so Node does not prefer IPv6 ::1 when Docker only binds IPv4.
+        target: process.env.VITE_PROXY_TARGET || 'http://127.0.0.1:8000',
         changeOrigin: true,
+        timeout: 120_000,
+        proxyTimeout: 120_000,
       },
     },
   },

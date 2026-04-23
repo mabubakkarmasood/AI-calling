@@ -31,8 +31,14 @@ export function useAdminPlanNames() {
   }, [plans]);
 
   const getPlanName = (slug?: string | null) => {
-    if (!slug) return 'Free';
-    return planNameMap[slug] || formatPlanSlug(slug);
+    const s = slug == null ? '' : String(slug).trim();
+    if (!s) return '—';
+    if (planNameMap[s]) return planNameMap[s];
+    // Catalog no longer has a `free` row but DB still defaults tenants to slug `free` — don't label as a "Free" tier.
+    if (s === 'free' && Object.keys(planNameMap).length > 0 && planNameMap.free == null) {
+      return '—';
+    }
+    return formatPlanSlug(s);
   };
 
   return { plans, planNameMap, getPlanName };

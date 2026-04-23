@@ -1,72 +1,13 @@
 import { NavLink, useLocation } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import {
-  LayoutDashboard,
-  Users,
-  Megaphone,
-  Phone,
-  PhoneIncoming,
-  FileText,
-  Plug,
-  CreditCard,
-  Settings,
-  Bot,
-  List,
-  Sparkles,
-  MailCheck,
-  ChevronDown,
-  MessageCircle,
-  ShoppingBag,
-  Shield,
-} from 'lucide-react';
+import { Bot, ChevronDown, Shield } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { usePlanFeatures } from '../../hooks/usePlanFeatures';
 import { useAuthStore } from '../../store/authStore';
+import { MAIN_NAV, filterVisibleMainNav, type MainNavItem } from './mainNavConfig';
 
-interface NavItem {
-  name: string;
-  href: string;
-  icon: React.ElementType;
-  children?: NavItem[];
-  feature?: string | string[];
-}
-
-const navigation: NavItem[] = [
-  { name: 'Dashboard', href: '/', icon: LayoutDashboard },
-  {
-    name: 'Calling',
-    href: '/leads',
-    icon: Phone,
-    feature: ['lead_management', 'outbound_calling'],
-    children: [
-      { name: 'Leads', href: '/leads', icon: Users, feature: ['lead_management', 'outbound_calling'] },
-      { name: 'Followups', href: '/leads/followup', icon: MailCheck, feature: 'lead_followup_page' },
-      { name: 'Call History', href: '/calls', icon: Phone, feature: 'outbound_calling' },
-      { name: 'Campaign', href: '/campaigns', icon: Megaphone, feature: 'campaigns' },
-      { name: 'List', href: '/lists', icon: List, feature: 'lists' },
-      { name: 'Inbound Settings', href: '/inbound', icon: PhoneIncoming, feature: 'inbound_calling' },
-    ],
-  },
-  { name: 'AI Notetaker', href: '/ai-notes', icon: Sparkles, feature: 'ai_notes' },
-  {
-    name: 'Chat & WhatsApp',
-    href: '/customer-support',
-    icon: MessageCircle,
-    feature: ['customer_support_mode', 'whatsapp', 'products_catalog'],
-    children: [
-      { name: 'Customer Support', href: '/customer-support', icon: MessageCircle, feature: 'customer_support_mode' },
-      { name: 'Products', href: '/products', icon: ShoppingBag, feature: 'products_catalog' },
-      { name: 'WhatsApp', href: '/whatsapp', icon: Phone, feature: 'whatsapp' },
-    ],
-  },
-  { name: 'Billing', href: '/billing', icon: CreditCard },
-  { name: 'Integrations', href: '/integrations', icon: Plug, feature: ['google_sheets', 'google_calendar', 'gmail', 'crm_zoho', 'crm_salesforce', 'crm_hubspot', 'crm_brevo', 'crm_apollo'] },
-  { name: 'Documents', href: '/documents', icon: FileText, feature: ['knowledge_base_calling', 'knowledge_base_chat'] },
-  { name: 'Settings', href: '/settings', icon: Settings },
-];
-
-function NavItemComponent({ item, index }: { item: NavItem; index: number }) {
+function NavItemComponent({ item, index }: { item: MainNavItem; index: number }) {
   const location = useLocation();
   const isParentActive = location.pathname === item.href;
   const isChildActive = item.children?.some((c) => location.pathname === c.href) ?? false;
@@ -205,12 +146,7 @@ function NavItemComponent({ item, index }: { item: NavItem; index: number }) {
 export default function Sidebar() {
   const { loading, hasFeature } = usePlanFeatures();
   const fullPlatformAccess = useAuthStore((s) => !!s.user?.full_platform_access);
-  const visibleNavigation = navigation
-    .map((item) => ({
-      ...item,
-      children: item.children?.filter((child) => hasFeature(child.feature)),
-    }))
-    .filter((item) => hasFeature(item.feature) && (!item.children || item.children.length > 0));
+  const visibleNavigation = filterVisibleMainNav(MAIN_NAV, hasFeature);
 
   return (
     <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-white/80 dark:bg-gray-900/80 backdrop-blur-xl border-r border-gray-200/60 dark:border-gray-700/60">

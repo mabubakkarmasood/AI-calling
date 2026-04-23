@@ -21,6 +21,12 @@ class TenantResponse(BaseModel):
     embed_template: Optional[str] = None
     embed_agent_name: Optional[str] = None
     company_description: Optional[str] = None
+    contact_phone: Optional[str] = None
+    billing_address_line1: Optional[str] = None
+    billing_address_city: Optional[str] = None
+    billing_address_state: Optional[str] = None
+    billing_address_postal_code: Optional[str] = None
+    billing_address_country: Optional[str] = None
     agent_voice_preset: Optional[str] = None
     agent_name: Optional[str] = None
     email_provider: Optional[str] = None  # gmail, smtp, sendgrid, brevo
@@ -42,6 +48,12 @@ class TenantUpdate(BaseModel):
     name: Optional[str] = None
     domain: Optional[str] = None
     company_description: Optional[str] = None
+    contact_phone: Optional[str] = None
+    billing_address_line1: Optional[str] = None
+    billing_address_city: Optional[str] = None
+    billing_address_state: Optional[str] = None
+    billing_address_postal_code: Optional[str] = None
+    billing_address_country: Optional[str] = None
     google_sheet_id: Optional[str] = None
     google_sheet_name: Optional[str] = None
     google_sheet_calls_id: Optional[str] = None

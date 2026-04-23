@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime
 from sqlalchemy import Column, String, DateTime, Boolean, ForeignKey, Text, Float, Integer
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship, backref
 from app.database import Base
 
@@ -30,6 +30,8 @@ class PackagePromotion(Base):
     # How many subscriptions may use this promo (null = unlimited).
     max_redemptions = Column(Integer, nullable=True)
     redemptions_used = Column(Integer, nullable=False, default=0)
+    # Per-period rules: keys "1","3","9","12" → {"mode":"percent"|"amount","value":number}. Null = use legacy flat discount_*.
+    period_discounts = Column(JSONB, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

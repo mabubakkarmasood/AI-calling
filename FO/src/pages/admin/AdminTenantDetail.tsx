@@ -1,11 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Building2, Users, Phone, PhoneIncoming, FileText, Link2, Zap, Shield, MessageCircle } from 'lucide-react';
+import { ArrowLeft, Building2, Users, Phone, PhoneIncoming, FileText, Link2, Zap, Shield, MessageCircle, Package, CheckCircle, Copy } from 'lucide-react';
 import { adminApi } from '../../services/api';
 import StatusBadge from '../../components/admin/StatusBadge';
 import StatCard from '../../components/admin/StatCard';
 import toast from 'react-hot-toast';
 import { useAdminPlanNames } from '../../hooks/useAdminPlanNames';
+import type { BuilderLineSnap, CurrentUsageRow } from './adminPlanUsageHelpers';
+import {
+  catalogLabel,
+  mergeBuilderLinesForDisplay,
+  limitUsedMetrics,
+  packageIdFromDetail,
+  FeatureLimitBar,
+} from './adminPlanUsageHelpers';
 
 interface TenantDetail {
   id: string;
@@ -35,7 +43,24 @@ interface TenantDetail {
   users: { id: string; email: string; full_name: string; role: string; is_active: boolean }[];
   integrations: { name: string; connected: boolean }[];
   usage: { calls_this_month: number; documents_this_month: number; tokens_this_month: number };
-  plan: { name: string; max_calls_per_month: number; max_documents: number; features: string[] };
+  plan: {
+    id?: string | null;
+    slug?: string;
+    name: string;
+    price_monthly?: number;
+    max_calls_per_month: number;
+    max_documents: number;
+    features: string[];
+    feature_limits?: Record<string, { value: number; unit: string }>;
+    builder_line_items?: BuilderLineSnap[];
+  };
+  purchased?: {
+    snapshot: Record<string, unknown> | null;
+    builder_line_items: BuilderLineSnap[];
+    feature_limits: Record<string, { value: number; unit: string }>;
+    billing_period_months?: number;
+  };
+  current_usage?: CurrentUsageRow;
   totals: { calls_all_time: number; documents_all_time: number; leads: number; campaigns: number };
 }
 
@@ -57,6 +82,25 @@ export default function AdminTenantDetail() {
 
   if (loading) return <div className="flex items-center justify-center h-64"><div className="w-8 h-8 border-2 border-amber-500/30 border-t-amber-500 rounded-full animate-spin" /></div>;
   if (!tenant) return <div className="text-center py-12 text-gray-500">Tenant not found</div>;
+
+  const purchasedLines = Array.isArray(tenant.purchased?.builder_line_items) ? tenant.purchased!.builder_line_items : [];
+  const featureLimitsSnap =
+    tenant.purchased?.feature_limits && typeof tenant.purchased.feature_limits === 'object' ? tenant.purchased.feature_limits : {};
+  const planLimits = tenant.plan.feature_limits && typeof tenant.plan.feature_limits === 'object' ? tenant.plan.feature_limits : {};
+  const featureLimitsMerged = { ...planLimits, ...featureLimitsSnap };
+  const purchasedLinesMerged = mergeBuilderLinesForDisplay(purchasedLines, tenant.plan.builder_line_items || []);
+  const packageIdStr = packageIdFromDetail(tenant.purchased, tenant.plan.id);
+  const planCap = { max_calls_per_month: tenant.plan.max_calls_per_month, max_documents: tenant.plan.max_documents };
+  const currentUsageRow: CurrentUsageRow = tenant.current_usage ?? {
+    month: new Date().toISOString().slice(0, 7),
+    calls_used: tenant.usage.calls_this_month,
+    calls_limit: tenant.plan.max_calls_per_month,
+    calls_remaining: Math.max(tenant.plan.max_calls_per_month - tenant.usage.calls_this_month, 0),
+    documents_used: tenant.usage.documents_this_month,
+    documents_limit: tenant.plan.max_documents,
+    documents_remaining: Math.max(tenant.plan.max_documents - tenant.usage.documents_this_month, 0),
+    tokens_used: tenant.usage.tokens_this_month,
+  };
 
   const tabs = ['overview', 'usage', 'integrations', 'ai_config', 'users'];
 
@@ -109,32 +153,166 @@ export default function AdminTenantDetail() {
       )}
 
       {activeTab === 'usage' && (
-        <div className="bg-white dark:bg-gray-800/80 rounded-2xl border border-gray-200/60 dark:border-gray-700/60 p-6 shadow-sm">
-          <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Package & Usage</h3>
-          <div className="space-y-4">
-            <div><span className="text-sm text-gray-500">Package:</span> <span className="ml-2 font-medium">{tenant.plan.name}</span></div>
-            {[
-              { label: 'Calls', used: tenant.usage.calls_this_month, max: tenant.plan.max_calls_per_month },
-              { label: 'Documents', used: tenant.usage.documents_this_month, max: tenant.plan.max_documents },
-            ].map(({ label, used, max }) => {
-              const pct = max > 0 ? Math.min(100, Math.round((used / max) * 100)) : 0;
-              return (
-                <div key={label}>
-                  <div className="flex justify-between text-sm mb-1">
-                    <span className="text-gray-600 dark:text-gray-400">{label}</span>
-                    <span className="text-gray-900 dark:text-white">{used} / {max || 'Unlimited'}</span>
+        <div className="space-y-6">
+          {purchasedLinesMerged.length > 0 && (
+            <div className="rounded-2xl border border-gray-200/80 dark:border-gray-700/80 bg-white dark:bg-gray-800/50 shadow-md shadow-slate-200/30 dark:shadow-none overflow-hidden">
+              <div className="border-b border-gray-100 dark:border-gray-700/80 px-6 py-4 bg-slate-50/50 dark:bg-gray-900/30">
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Purchased package (line items)</h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">What they bought: cost, sell price, and per-line limit</p>
+              </div>
+              <div className="overflow-x-auto px-2 pb-2">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-[10px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
+                      <th className="py-3 pl-4 pr-3">Property</th>
+                      <th className="py-3 pr-3">Mode</th>
+                      <th className="py-3 pr-3 text-right">Cost</th>
+                      <th className="py-3 pr-3 text-right">Sell</th>
+                      <th className="py-3 pr-4 text-right">Limit</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-gray-700/60">
+                    {purchasedLinesMerged.map((li) => (
+                      <tr key={li.feature_key} className="hover:bg-gray-50/80 dark:hover:bg-gray-800/40 transition-colors">
+                        <td className="py-3 pl-4 pr-3 font-medium text-gray-900 dark:text-gray-100">{li.label || catalogLabel(li.feature_key)}</td>
+                        <td className="py-3 pr-3 font-mono text-xs text-gray-600 dark:text-gray-400">{li.price_unit || '—'}</td>
+                        <td className="py-3 pr-3 text-right font-mono tabular-nums text-gray-700 dark:text-gray-300">${Number(li.line_price ?? 0).toFixed(2)}</td>
+                        <td className="py-3 pr-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">${Number(li.sell_price ?? li.line_price ?? 0).toFixed(2)}</td>
+                        <td className="py-3 pr-4 text-right font-mono tabular-nums">{(li.data_limit != null && li.data_limit > 0) ? li.data_limit : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-gray-200/80 dark:border-gray-700/80 bg-gradient-to-b from-white via-white to-slate-50/70 dark:from-gray-800 dark:via-gray-800 dark:to-gray-900/40 shadow-md shadow-slate-200/40 dark:shadow-none overflow-hidden">
+            <div className="border-b border-gray-100 dark:border-gray-700/80 bg-gradient-to-r from-violet-500/[0.06] via-transparent to-emerald-500/[0.04] px-6 py-5">
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                <div className="flex items-start gap-4 min-w-0">
+                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-500 to-indigo-600 text-white shadow-lg shadow-violet-500/25 ring-4 ring-white dark:ring-gray-800">
+                    <Package className="w-7 h-7" strokeWidth={1.75} />
                   </div>
-                  <div className="w-full h-2 bg-gray-100 dark:bg-gray-700 rounded-full overflow-hidden">
-                    <div className={`h-full rounded-full ${pct > 90 ? 'bg-red-500' : pct > 70 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${pct}%` }} />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-violet-600/90 dark:text-violet-300/90">Current package</p>
+                    <h3 className="mt-0.5 text-2xl font-bold tracking-tight text-gray-900 dark:text-white capitalize">{tenant.plan.name}</h3>
+                    <p className="mt-1 flex flex-wrap items-baseline gap-x-1">
+                      <span className="text-3xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">${Number(tenant.plan.price_monthly ?? 0).toFixed(2)}</span>
+                      <span className="text-sm font-medium text-gray-400 dark:text-gray-500">/ billing period</span>
+                    </p>
                   </div>
                 </div>
-              );
-            })}
-            <div className="text-sm"><span className="text-gray-500">Tokens Used:</span> <span className="ml-2">{tenant.usage.tokens_this_month.toLocaleString()}</span></div>
+                {packageIdStr ? (
+                  <div className="flex flex-col gap-1.5 sm:items-end sm:text-right w-full sm:max-w-[min(100%,20rem)]">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Package ID</span>
+                    <button
+                      type="button"
+                      title={packageIdStr}
+                      onClick={() => {
+                        navigator.clipboard.writeText(packageIdStr).then(() => toast.success('Package ID copied'));
+                      }}
+                      className="group flex w-full sm:w-auto items-center justify-between gap-2 rounded-xl border border-gray-200/90 bg-gray-50/90 px-3 py-2 text-left font-mono text-[11px] text-gray-800 shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50/50 dark:border-gray-600 dark:bg-gray-900/50 dark:text-gray-100 dark:hover:border-emerald-600 dark:hover:bg-emerald-950/30"
+                    >
+                      <span className="truncate">
+                        {packageIdStr.length > 28 ? `${packageIdStr.slice(0, 10)}…${packageIdStr.slice(-8)}` : packageIdStr}
+                      </span>
+                      <Copy className="h-3.5 w-3.5 shrink-0 text-gray-400 transition group-hover:text-emerald-600 dark:group-hover:text-emerald-400" />
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="p-6 pt-5 border-b border-gray-100 dark:border-gray-700/80">
+              <h4 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">Monthly totals (plan caps)</h4>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+                <div className="rounded-xl border border-gray-200/70 dark:border-gray-700/80 bg-gray-50/50 dark:bg-gray-900/30 px-4 py-3">
+                  <p className="text-[10px] font-semibold uppercase text-gray-400">Calls</p>
+                  <p className="mt-1 font-mono tabular-nums text-gray-900 dark:text-white">
+                    {currentUsageRow.calls_used.toLocaleString()} / {tenant.plan.max_calls_per_month || '—'}
+                  </p>
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-0.5">{currentUsageRow.calls_remaining.toLocaleString()} remaining</p>
+                </div>
+                <div className="rounded-xl border border-gray-200/70 dark:border-gray-700/80 bg-gray-50/50 dark:bg-gray-900/30 px-4 py-3">
+                  <p className="text-[10px] font-semibold uppercase text-gray-400">Documents</p>
+                  <p className="mt-1 font-mono tabular-nums text-gray-900 dark:text-white">
+                    {currentUsageRow.documents_used.toLocaleString()} / {tenant.plan.max_documents || '—'}
+                  </p>
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-0.5">{currentUsageRow.documents_remaining.toLocaleString()} remaining</p>
+                </div>
+                <div className="rounded-xl border border-gray-200/70 dark:border-gray-700/80 bg-gray-50/50 dark:bg-gray-900/30 px-4 py-3">
+                  <p className="text-[10px] font-semibold uppercase text-gray-400">Tokens (month)</p>
+                  <p className="mt-1 font-mono tabular-nums text-gray-900 dark:text-white">{currentUsageRow.tokens_used.toLocaleString()}</p>
+                </div>
+              </div>
+            </div>
+
             {tenant.plan.features.length > 0 && (
-              <div>
-                <span className="text-sm text-gray-500">Features:</span>
-                <div className="flex flex-wrap gap-1 mt-1">{tenant.plan.features.map((f) => <span key={f} className="px-2 py-0.5 bg-gray-100 dark:bg-gray-700 rounded-full text-xs">{f}</span>)}</div>
+              <div className="p-6 pt-5">
+                <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-semibold text-gray-900 dark:text-white">Features &amp; usage</h4>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">Billing month {currentUsageRow.month}</p>
+                  </div>
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-gray-200/70 dark:border-gray-700/80 bg-gray-50/50 dark:bg-gray-900/20 divide-y divide-gray-200/70 dark:divide-gray-700/80">
+                  {tenant.plan.features.map((f, i) => {
+                    const { limit, used, remaining, limitNum, usedNum } = limitUsedMetrics(
+                      f,
+                      featureLimitsMerged,
+                      purchasedLinesMerged,
+                      currentUsageRow,
+                      planCap,
+                    );
+                    const showBar = limitNum > 0 && usedNum != null;
+                    const limitEmpty = limit === '—';
+                    const usedEmpty = used === '—';
+                    const remEmpty = remaining === '—';
+                    return (
+                      <div
+                        key={`${f}-${i}`}
+                        className="flex flex-col gap-4 bg-white/80 dark:bg-gray-800/40 px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:gap-6"
+                      >
+                        <div className="flex gap-3 min-w-0">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 ring-1 ring-emerald-500/15">
+                            <CheckCircle className="h-4 w-4" strokeWidth={2.25} />
+                          </div>
+                          <p className="font-medium leading-snug text-gray-900 dark:text-gray-100 pt-0.5">{catalogLabel(f)}</p>
+                        </div>
+
+                        <div className="flex w-full flex-col gap-2 sm:w-auto sm:min-w-[280px] sm:max-w-[420px] sm:items-end">
+                          <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-3 sm:max-w-xl">
+                            <div className="rounded-lg bg-slate-50/90 px-3 py-2 text-center dark:bg-gray-900/50 ring-1 ring-slate-200/60 dark:ring-gray-600/50">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">Limit</p>
+                              <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-gray-50">
+                                {limitEmpty ? <span className="font-normal italic text-gray-400 dark:text-gray-500">Not set</span> : limit}
+                              </p>
+                            </div>
+                            <div className="rounded-lg bg-slate-50/90 px-3 py-2 text-center dark:bg-gray-900/50 ring-1 ring-slate-200/60 dark:ring-gray-600/50">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">Spent</p>
+                              <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-gray-50">
+                                {usedEmpty ? <span className="font-normal text-gray-400 dark:text-gray-500">—</span> : used}
+                              </p>
+                            </div>
+                            <div className="rounded-lg bg-slate-50/90 px-3 py-2 text-center dark:bg-gray-900/50 ring-1 ring-slate-200/60 dark:ring-gray-600/50">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">Remaining</p>
+                              <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                                {remEmpty ? <span className="font-normal text-gray-400 dark:text-gray-500">—</span> : remaining}
+                              </p>
+                            </div>
+                          </div>
+                          {showBar ? <FeatureLimitBar used={usedNum!} limit={limitNum} /> : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <p className="mt-4 text-center text-[11px] leading-relaxed text-gray-400 dark:text-gray-500">
+                  “Spent” is this month’s tenant total where the unit matches the feature (calls, documents, tokens, imports).
+                </p>
               </div>
             )}
           </div>

@@ -1,12 +1,19 @@
-import { Fragment, useMemo } from 'react';
 import { Sparkles, Tag } from 'lucide-react';
-import { buildPlanFeatureRows, mergePlanLimitsFromApi } from '../../utils/planFeatureRows';
+import PlanFeaturesCategoryPanel from './PlanFeaturesCategoryPanel';
+import PlanPeriodPriceBreakdown from './PlanPeriodPriceBreakdown';
 
 export interface PackagePickPlan {
   id: string;
   name: string;
+  /** Headline amount — always **per month** ($/mo), never a multi-month total. */
   price: number;
+  /** Strikethrough list, same unit: $/mo. */
   listPrice?: number;
+  /** Sale $/mo per period key "1"|"3"|"9"|"12" */
+  periodPrices?: Record<string, number>;
+  /** List $/mo before promo (same keys) */
+  periodListPrices?: Record<string, number>;
+  billingPeriodsOffered?: number[];
   calls: number;
   docs: number;
   features: string[];
@@ -22,18 +29,9 @@ type Props = {
 };
 
 export default function PackagePickCard({ plan, onSelect, ctaLabel = 'Buy Package' }: Props) {
-  const featureRows = useMemo(() => {
-    const limits = mergePlanLimitsFromApi({
-      feature_limits: plan.feature_limits,
-      calls: plan.calls,
-      docs: plan.docs,
-    });
-    return buildPlanFeatureRows(plan.features, limits);
-  }, [plan.features, plan.feature_limits, plan.calls, plan.docs]);
-
   return (
     <div
-      className={`group relative flex h-full w-full max-w-full flex-col overflow-hidden rounded-3xl border bg-white/80 p-1 shadow-[0_4px_24px_-4px_rgba(15,23,42,0.08),0_12px_48px_-12px_rgba(99,102,241,0.12)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_8px_32px_-4px_rgba(15,23,42,0.12),0_0_0_1px_rgba(99,102,241,0.08)] dark:bg-gray-900/75 dark:shadow-[0_4px_24px_-4px_rgba(0,0,0,0.4)] dark:hover:shadow-[0_8px_32px_-4px_rgba(0,0,0,0.5)] ${
+      className={`group relative flex h-full min-w-0 w-full max-w-full flex-col overflow-hidden rounded-3xl border bg-white/80 p-1 shadow-[0_4px_24px_-4px_rgba(15,23,42,0.08),0_12px_48px_-12px_rgba(99,102,241,0.12)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_8px_32px_-4px_rgba(15,23,42,0.12),0_0_0_1px_rgba(99,102,241,0.08)] dark:bg-gray-900/75 dark:shadow-[0_4px_24px_-4px_rgba(0,0,0,0.4)] dark:hover:shadow-[0_8px_32px_-4px_rgba(0,0,0,0.5)] ${
         plan.popular
           ? 'border-indigo-200/90 ring-1 ring-indigo-400/30 dark:border-indigo-500/40 dark:ring-indigo-400/20'
           : 'border-gray-200/80 dark:border-gray-700/60'
@@ -81,42 +79,35 @@ export default function PackagePickCard({ plan, onSelect, ctaLabel = 'Buy Packag
               </span>
             </div>
           )}
-          <span
-            className={`text-3xl font-bold tabular-nums tracking-tight sm:text-4xl ${
-              plan.listPrice != null ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-900 dark:text-white'
-            }`}
-          >
-            ${plan.price.toFixed(2)}
-            <span className="ml-0.5 text-base font-medium text-slate-500 dark:text-slate-400">/mo</span>
-          </span>
+          <div className="flex flex-col items-center">
+            <span
+              className={`text-3xl font-bold tabular-nums tracking-tight sm:text-4xl ${
+                plan.listPrice != null ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-900 dark:text-white'
+              }`}
+            >
+              ${plan.price.toFixed(2)}
+              <span className="ml-0.5 text-base font-medium text-slate-500 dark:text-slate-400">/mo</span>
+            </span>
+            <span className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+              Headline is per month; table below shows $/mo and total per billing period
+            </span>
+          </div>
         </div>
 
-        <div className="mt-4 flex-1 rounded-2xl border border-slate-100/80 bg-white/60 px-3 py-3 shadow-inner dark:border-slate-700/50 dark:bg-slate-900/40 sm:px-4 sm:py-3.5">
-          <p className="mb-2.5 text-center text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400 dark:text-slate-500">
-            Features & limits
-          </p>
-          <div className="grid auto-rows-min grid-cols-2 gap-x-3 gap-y-2 text-[10px] leading-snug sm:gap-x-4 sm:text-xs">
-            {featureRows.map((row, idx) => (
-              <Fragment key={row.key}>
-                <span
-                  className={`min-w-0 break-words text-slate-600 dark:text-slate-300 ${
-                    idx % 2 === 0 ? '' : ''
-                  }`}
-                >
-                  {row.label}
-                </span>
-                <span
-                  className={`text-right tabular-nums ${
-                    row.limitText
-                      ? 'font-semibold text-indigo-600 dark:text-indigo-400'
-                      : 'text-slate-400 dark:text-slate-500'
-                  }`}
-                >
-                  {row.limitText ?? '—'}
-                </span>
-              </Fragment>
-            ))}
-          </div>
+        <PlanPeriodPriceBreakdown
+          periodListPrices={plan.periodListPrices}
+          periodPrices={plan.periodPrices}
+          billingPeriodsOffered={plan.billingPeriodsOffered}
+          className="mt-3 rounded-xl border border-slate-100/90 bg-white/50 px-3 py-2.5 dark:border-slate-700/50 dark:bg-slate-900/30"
+        />
+
+        <div className="mt-4 flex min-h-0 w-full flex-1 flex-col">
+          <PlanFeaturesCategoryPanel
+            features={plan.features}
+            feature_limits={plan.feature_limits}
+            density="checkout"
+            size="packageCard"
+          />
         </div>
 
         <button

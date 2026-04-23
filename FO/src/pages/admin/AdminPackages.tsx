@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Plus, Pencil, Trash2, Check, X, Search, Package, BookOpen,
   Phone, Megaphone, Users, FileText, Globe, Database, MessageCircle,
-  ShoppingCart, Headphones, Zap, ChevronDown, ChevronRight, BarChart3, DollarSign, Tag,
+  ShoppingCart, Headphones, Zap, ChevronDown, ChevronRight, Tag, Eye,
 } from 'lucide-react';
 import { adminApi } from '../../services/api';
 import toast from 'react-hot-toast';
@@ -65,21 +65,35 @@ export const FEATURES_CATALOG: CatalogFeature[] = [
   { key: 'white_label',           label: 'White Label / Custom Branding',  category: 'Advanced',          description: 'Remove platform branding and use the client\'s own brand identity' },
 ];
 
-const CATEGORY_ICONS: Record<string, typeof Phone> = {
-  'Calling':              Phone,
-  'Campaigns':            Megaphone,
-  'Leads & Lists':        Users,
-  'Knowledge Base':       Database,
-  'Google Integrations':  Globe,
-  'CRM Integrations':     Globe,
-  'Messaging':            MessageCircle,
-  'E-commerce':           ShoppingCart,
-  'Customer Support':     Headphones,
-  'Phone':                Phone,
-  'Advanced':             Zap,
+export const CATEGORY_ICONS: Record<string, typeof Phone> = {
+  Calling: Phone,
+  Campaigns: Megaphone,
+  'Leads & Lists': Users,
+  'Knowledge Base': Database,
+  'Google Integrations': Globe,
+  'CRM Integrations': Globe,
+  Messaging: MessageCircle,
+  'E-commerce': ShoppingCart,
+  'Customer Support': Headphones,
+  Phone,
+  Advanced: Zap,
 };
 
-const CATEGORIES = Array.from(new Set(FEATURES_CATALOG.map((f) => f.category)));
+/** Catalog order for admin tabs (Modules, Package Builder, feature catalog). */
+export const FEATURE_CATEGORY_ORDER = Array.from(new Set(FEATURES_CATALOG.map((f) => f.category)));
+
+const CATEGORIES = FEATURE_CATEGORY_ORDER;
+
+export function sortFeatureCategories(cats: string[]): string[] {
+  return [...cats].sort((a, b) => {
+    const ia = FEATURE_CATEGORY_ORDER.indexOf(a);
+    const ib = FEATURE_CATEGORY_ORDER.indexOf(b);
+    if (ia === -1 && ib === -1) return a.localeCompare(b);
+    if (ia === -1) return 1;
+    if (ib === -1) return -1;
+    return ia - ib;
+  });
+}
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -131,6 +145,7 @@ interface Package {
   price_monthly: number;
   price_annually?: number;
   billing_period_months?: number;
+  /** Includes `_meta.offered` for billing lengths; legacy rows may have per-period price rules. */
   billing_period_pricing?: Record<string, unknown>;
   max_calls_per_month: number;
   max_documents: number;
@@ -152,98 +167,74 @@ function formatPromoDateRange(starts: string | null, ends: string | null) {
   }
 }
 
-interface ClientSubscription {
-  id: string;
-  name: string;
-  subscription_plan: string;
-  price: number;
-  is_active: boolean;
-  calls_used: number;
-  calls_limit: number;
-  docs_used: number;
-  docs_limit: number;
-  tokens_used: number;
-}
+type Tab = 'catalog' | 'packages';
 
-interface AddonItem {
-  id: string;
-  slug: string;
-  feature_key: string;
-  name: string;
-  description?: string;
-  unit: string;
-  quantity: number;
-  price: number;
-  individual_price?: number;
-  is_active: boolean;
-  sort_order: number;
-}
+/** Default renewal keys when API has not loaded yet (matches backend seed). */
+export const FALLBACK_OFFERABLE_BILLING_KEYS = ['3', '9', '12'] as const;
 
-type Tab = 'catalog' | 'packages' | 'addons' | 'clients';
-
-type BillingPeriodKey = '1' | '3' | '9' | '12';
-type BppEntry = {
-  mode: 'base' | 'price' | 'discount';
-  price_per_month?: number;
-  discount_type?: 'fixed' | 'percent';
-  value?: number;
-};
-
-const BPP_PERIOD_LABEL: Record<BillingPeriodKey, string> = {
+const BPP_PERIOD_LABEL_DEFAULT: Record<string, string> = {
   '1': '1 month',
   '3': '3 months',
   '9': '9 months',
   '12': '12 months',
 };
 
-function defaultBpp(): Record<BillingPeriodKey, BppEntry> {
-  return { '1': { mode: 'base' }, '3': { mode: 'base' }, '9': { mode: 'base' }, '12': { mode: 'base' } };
-}
-
-function mergeBppFromApi(api: Record<string, unknown> | undefined | null): Record<BillingPeriodKey, BppEntry> {
-  const d = defaultBpp();
-  if (!api || typeof api !== 'object') return d;
-  for (const m of ['1', '3', '9', '12'] as const) {
-    const x = api[m] as Record<string, unknown> | undefined;
-    if (x && typeof x === 'object') {
-      const mode = x.mode === 'price' ? 'price' : x.mode === 'discount' ? 'discount' : 'base';
-      d[m] = {
-        mode,
-        price_per_month: typeof x.price_per_month === 'number' ? x.price_per_month : Number(x.price_per_month) || undefined,
-        discount_type: x.discount_type === 'percent' || x.discount_type === 'fixed' ? x.discount_type : undefined,
-        value: typeof x.value === 'number' ? x.value : Number(x.value) || undefined,
-      };
-    }
+/** Which renewal lengths this package sells (stored in billing_period_pricing._meta). Excludes 1 — legacy `1` entries are dropped. */
+export function parseOfferedPeriodsFromApi(
+  api: Record<string, unknown> | undefined | null,
+  offerableUi: readonly string[] = [...FALLBACK_OFFERABLE_BILLING_KEYS],
+): string[] {
+  const offerable = new Set<string>(offerableUi.map(String));
+  const defaultRenewals = [...offerableUi].map(String).sort((a, b) => Number(a) - Number(b));
+  if (!api || typeof api !== 'object') return [...defaultRenewals];
+  const meta = api._meta as { offered?: string[] } | undefined;
+  if (meta?.offered && Array.isArray(meta.offered) && meta.offered.length > 0) {
+    const filtered = meta.offered.filter((k) => offerable.has(String(k)));
+    return filtered.length ? filtered.sort((a, b) => Number(a) - Number(b)) : [...defaultRenewals];
   }
-  return d;
+  return [...defaultRenewals];
 }
 
-function serializeBpp(raw: Record<BillingPeriodKey, BppEntry>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const m of ['1', '3', '9', '12'] as const) {
-    const e = raw[m];
-    if (!e || e.mode === 'base') continue;
-    if (e.mode === 'price' && e.price_per_month != null && !Number.isNaN(Number(e.price_per_month))) {
-      out[m] = { mode: 'price', price_per_month: Number(e.price_per_month) };
-    } else if (e.mode === 'discount' && e.discount_type && e.value != null) {
-      out[m] = { mode: 'discount', discount_type: e.discount_type, value: Number(e.value) };
-    }
-  }
-  return out;
+function serializeOfferedPeriodsOnly(
+  offered: string[],
+  offerableUi: readonly string[] = [...FALLBACK_OFFERABLE_BILLING_KEYS],
+): Record<string, unknown> {
+  const offerable = new Set<string>(offerableUi.map(String));
+  const keys = [...new Set(offered.map(String))].filter((k) => offerable.has(k));
+  const final = keys.length ? keys : [...offerableUi].map(String);
+  final.sort((a, b) => Number(a) - Number(b));
+  return { _meta: { offered: final } };
 }
 
-const emptyForm = {
-  name: '',
-  price_monthly: 0,
-  billing_period_months: 1 as 1 | 3 | 9 | 12,
-  billing_period_pricing: defaultBpp(),
-  max_calls_per_month: 0,
-  max_documents: 0,
-  features: [] as string[],
-  feature_limits: {} as Record<string, FeatureLimit>,
-  builder_line_items: [] as BuilderLineItem[],
-  is_active: true,
+type PackageFormState = {
+  name: string;
+  price_monthly: number;
+  billing_period_months: number;
+  billing_periods_offered: string[];
+  max_calls_per_month: number;
+  max_documents: number;
+  features: string[];
+  feature_limits: Record<string, FeatureLimit>;
+  builder_line_items: BuilderLineItem[];
+  is_active: boolean;
 };
+
+function buildEmptyPackageForm(offerableKeys: string[]): PackageFormState {
+  const sorted = [...offerableKeys].map(String).sort((a, b) => Number(a) - Number(b));
+  const renewals = sorted.length ? sorted : [...FALLBACK_OFFERABLE_BILLING_KEYS].map(String);
+  return {
+    name: '',
+    price_monthly: 0,
+    billing_period_months: 1,
+    billing_periods_offered: renewals,
+    max_calls_per_month: 0,
+    max_documents: 0,
+    features: [] as string[],
+    feature_limits: {} as Record<string, FeatureLimit>,
+    builder_line_items: [] as BuilderLineItem[],
+    is_active: true,
+  };
+}
 
 // ─── Features Catalog Tab ───────────────────────────────────────────────────
 
@@ -334,15 +325,21 @@ function PackageForm({
   onCancel,
   submitLabel,
   isEdit,
+  offerableRenewalKeys,
+  periodLabels,
 }: {
   title: string;
-  form: typeof emptyForm;
-  setForm: (f: typeof emptyForm) => void;
+  form: PackageFormState;
+  setForm: (f: PackageFormState) => void;
   onSubmit: (e: React.FormEvent) => void;
   onCancel: () => void;
   submitLabel: string;
   isEdit?: boolean;
+  offerableRenewalKeys: string[];
+  periodLabels: Record<string, string>;
 }) {
+  const labelForRenewalPeriod = (pk: string) =>
+    periodLabels[pk] || BPP_PERIOD_LABEL_DEFAULT[pk] || `${pk} months`;
   type ModuleRow = {
     feature_key: string;
     category: string;
@@ -360,7 +357,7 @@ function PackageForm({
   };
   type ModuleByCategory = Record<string, ModuleRow[]>;
 
-  const [openMods, setOpenMods] = useState<Set<string>>(new Set());
+  const [builderTab, setBuilderTab] = useState<string>('');
   const [moduleByCategory, setModuleByCategory] = useState<ModuleByCategory>({});
   const [moduleCategories, setModuleCategories] = useState<string[]>([]);
   const [moduleLoaded, setModuleLoaded] = useState(false);
@@ -370,20 +367,18 @@ function PackageForm({
       .getFeatureModuleProperties()
       .then(({ data }) => {
         const bycat: ModuleByCategory = {};
-        const cats: string[] = data.categories || Object.keys(data.by_category || {});
+        const rawCats: string[] = data.categories || Object.keys(data.by_category || {});
+        const cats = sortFeatureCategories(rawCats);
         cats.forEach((cat: string) => {
           bycat[cat] = ((data.by_category || {})[cat] || []) as ModuleRow[];
         });
         setModuleByCategory(bycat);
         setModuleCategories(cats);
-        setOpenMods(new Set(cats)); // all open by default
+        setBuilderTab(cats[0] || '');
         setModuleLoaded(true);
       })
       .catch(() => setModuleLoaded(true));
   }, []);
-
-  const toggleMod = (cat: string) =>
-    setOpenMods((p) => { const n = new Set(p); n.has(cat) ? n.delete(cat) : n.add(cat); return n; });
 
   /**
    * Billing units per row — Calling: call/minute; Messaging: message/email units;
@@ -638,24 +633,15 @@ function PackageForm({
   /** Sale price charged to customers (stored as price_monthly in API). */
   const salePrice = Number(form.price_monthly) || 0;
 
-  const patchBpp = (m: BillingPeriodKey, partial: Partial<BppEntry>) => {
-    setForm({
-      ...form,
-      billing_period_pricing: { ...form.billing_period_pricing, [m]: { ...form.billing_period_pricing[m], ...partial } },
-    });
-  };
-
-  const previewMonthlyForPeriod = (m: BillingPeriodKey): number => {
-    const e = form.billing_period_pricing[m];
-    const base = salePrice;
-    if (!e || e.mode === 'base') return base;
-    if (e.mode === 'price' && e.price_per_month != null) return Math.max(0, Number(e.price_per_month));
-    if (e.mode === 'discount' && e.discount_type && e.value != null) {
-      const v = Number(e.value);
-      if (e.discount_type === 'fixed') return Math.max(0, base - v);
-      return base * (1 - Math.min(100, Math.max(0, v)) / 100);
+  const toggleOfferedPeriod = (key: string) => {
+    const set = new Set(form.billing_periods_offered);
+    if (set.has(key)) {
+      if (set.size <= 1) return;
+      set.delete(key);
+    } else {
+      set.add(key);
     }
-    return base;
+    setForm({ ...form, billing_periods_offered: [...set].sort((a, b) => Number(a) - Number(b)) });
   };
 
   return (
@@ -733,78 +719,22 @@ function PackageForm({
           </div>
 
           <div className="mt-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-800/40 p-4 space-y-3">
-            <h4 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Price by billing period</h4>
+            <h4 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Billing lengths offered</h4>
             <p className="text-[10px] text-gray-500 dark:text-gray-400">
-              Optional: set a fixed monthly price or a fixed / percentage discount from the sale price for each renewal length (1, 3, 9, or 12 months).
+              Optional renewal terms from Modules → Advanced → Billing periods. If you add <strong className="text-gray-600 dark:text-gray-300">1 month</strong> there, you can offer it as an explicit term here too.
             </p>
-            <div className="space-y-2">
-              {(['1', '3', '9', '12'] as const).map((pk) => {
-                const months = Number(pk);
-                const row = form.billing_period_pricing[pk];
-                const pm = previewMonthlyForPeriod(pk);
-                const total = pm * months;
-                return (
-                  <div
-                    key={pk}
-                    className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 rounded-lg border border-gray-200/80 dark:border-gray-600/60 bg-white dark:bg-gray-900/30 px-3 py-2.5"
-                  >
-                    <div className="w-24 shrink-0 text-xs font-medium text-gray-700 dark:text-gray-200">{BPP_PERIOD_LABEL[pk]}</div>
-                    <select
-                      value={row.mode}
-                      onChange={(e) => {
-                        const mode = e.target.value as BppEntry['mode'];
-                        patchBpp(pk, mode === 'base' ? { mode: 'base' } : { mode, price_per_month: mode === 'price' ? salePrice : undefined, discount_type: 'fixed', value: 0 });
-                      }}
-                      className="text-xs rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 px-2 py-1.5 shrink-0"
-                    >
-                      <option value="base">Same as sale price</option>
-                      <option value="price">Fixed price / month</option>
-                      <option value="discount">Discount from sale</option>
-                    </select>
-                    {row.mode === 'price' && (
-                      <div className="flex items-center gap-1">
-                        <span className="text-xs text-gray-500">$</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step={0.01}
-                          value={row.price_per_month ?? ''}
-                          onChange={(e) => patchBpp(pk, { price_per_month: e.target.value === '' ? undefined : +e.target.value })}
-                          className="w-24 text-xs rounded-lg border border-gray-200 dark:border-gray-600 px-2 py-1"
-                        />
-                        <span className="text-[10px] text-gray-400">/mo</span>
-                      </div>
-                    )}
-                    {row.mode === 'discount' && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          value={row.discount_type || 'fixed'}
-                          onChange={(e) => patchBpp(pk, { discount_type: e.target.value as 'fixed' | 'percent' })}
-                          className="text-xs rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 px-2 py-1"
-                        >
-                          <option value="fixed">Fixed off</option>
-                          <option value="percent">Percent off</option>
-                        </select>
-                        <input
-                          type="number"
-                          min={0}
-                          step={0.01}
-                          value={row.value ?? ''}
-                          onChange={(e) => patchBpp(pk, { value: e.target.value === '' ? undefined : +e.target.value })}
-                          className="w-20 text-xs rounded-lg border border-gray-200 dark:border-gray-600 px-2 py-1"
-                        />
-                      </div>
-                    )}
-                    <div className="sm:ml-auto text-[11px] text-gray-600 dark:text-gray-300 tabular-nums">
-                      <span className="font-semibold text-amber-700 dark:text-amber-400">${pm.toFixed(2)}</span>
-                      <span className="text-gray-400">/mo</span>
-                      <span className="text-gray-400 mx-1">·</span>
-                      <span>${total.toFixed(2)}</span>
-                      <span className="text-gray-400"> total</span>
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="flex flex-wrap gap-4">
+              {offerableRenewalKeys.map((pk) => (
+                <label key={pk} className="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.billing_periods_offered.includes(pk)}
+                    onChange={() => toggleOfferedPeriod(pk)}
+                    className="rounded border-gray-300 text-amber-600 focus:ring-amber-500"
+                  />
+                  {labelForRenewalPeriod(pk)}
+                </label>
+              ))}
             </div>
           </div>
         </div>
@@ -829,7 +759,7 @@ function PackageForm({
                   features: [],
                   feature_limits: {},
                   price_monthly: 0,
-                  billing_period_pricing: defaultBpp(),
+                  billing_periods_offered: buildEmptyPackageForm(offerableRenewalKeys).billing_periods_offered,
                 })
               }
               className="text-xs px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
@@ -852,45 +782,58 @@ function PackageForm({
               </p>
             </div>
           ) : (
-            <div className="space-y-3">
-              {moduleCategories.map((cat) => {
+            <div className="rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden bg-white/60 dark:bg-gray-900/30">
+              <div className="flex flex-col md:flex-row md:min-h-[min(68vh,560px)]">
+                <nav
+                  className="flex flex-col gap-1 p-2 md:w-52 lg:w-56 shrink-0 border-b md:border-b-0 md:border-r border-gray-200 dark:border-gray-700 bg-gray-50/90 dark:bg-gray-800/50 max-h-[min(42vh,300px)] md:max-h-none md:overflow-y-auto overflow-y-auto overflow-x-hidden [scrollbar-width:thin]"
+                  aria-label="Module categories"
+                >
+                  {moduleCategories.map((cat) => {
+                    const rows = (moduleByCategory[cat] || []).filter((r) => r.is_active !== false);
+                    if (rows.length === 0) return null;
+                    const Icon = CATEGORY_ICONS[cat] || Zap;
+                    const checkedCount = rows.filter((r) => form.builder_line_items.some((li) => li.feature_key === r.feature_key)).length;
+                    const catTotal = rows.reduce((s, r) => {
+                      const li = form.builder_line_items.find((l) => l.feature_key === r.feature_key);
+                      return s + (li ? lineListAmount(li) : 0);
+                    }, 0);
+                    const sel = builderTab === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setBuilderTab(cat)}
+                        className={`w-full flex items-start gap-2.5 rounded-lg px-2.5 py-2.5 text-left transition-colors ${
+                          sel
+                            ? 'bg-amber-500/20 text-amber-900 dark:text-amber-100 ring-1 ring-amber-500/40 shadow-sm'
+                            : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800/80'
+                        }`}
+                      >
+                        <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${sel ? 'text-amber-600 dark:text-amber-400' : 'text-gray-400'}`} />
+                        <span className="min-w-0 flex-1">
+                          <span className="text-[11px] sm:text-xs font-semibold leading-snug block">{cat}</span>
+                          <span className="text-[10px] text-gray-500 dark:text-gray-400">{checkedCount}/{rows.length}</span>
+                          {catTotal > 0 && (
+                            <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 block">+${catTotal.toFixed(2)}</span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </nav>
+
+                <div className="flex-1 min-w-0 flex flex-col min-h-0">
+              {builderTab && (() => {
+                const cat = builderTab;
                 const rows = (moduleByCategory[cat] || []).filter((r) => r.is_active !== false);
-                if (rows.length === 0) return null;
-                const Icon = CATEGORY_ICONS[cat] || Zap;
-                const isOpen = openMods.has(cat);
-                const checkedCount = rows.filter((r) => form.builder_line_items.some((li) => li.feature_key === r.feature_key)).length;
-                const catTotal = rows.reduce((s, r) => {
-                  const li = form.builder_line_items.find((l) => l.feature_key === r.feature_key);
-                  return s + (li ? lineListAmount(li) : 0);
-                }, 0);
-
+                if (rows.length === 0) {
+                  return (
+                    <p className="text-sm text-gray-500 p-4 md:p-6 flex-1">No active properties in this category.</p>
+                  );
+                }
                 return (
-                  <div key={cat} className="rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-                    {/* Module header */}
-                    <button
-                      type="button"
-                      onClick={() => toggleMod(cat)}
-                      className="w-full flex items-center gap-3 px-4 py-3 bg-gray-50/80 dark:bg-gray-800/60 hover:bg-gray-100/80 dark:hover:bg-gray-800 transition-colors text-left"
-                    >
-                      <Icon className="w-4 h-4 text-amber-500 shrink-0" />
-                      <div className="flex-1 min-w-0">
-                        <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">{cat}</span>
-                        <span className="ml-2 text-xs text-gray-400">
-                          {checkedCount}/{rows.length} selected
-                        </span>
-                      </div>
-                      {catTotal > 0 && (
-                        <span className="text-xs font-bold text-amber-600 dark:text-amber-400">
-                          +${catTotal.toFixed(2)}
-                        </span>
-                      )}
-                      {isOpen
-                        ? <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" />
-                        : <ChevronRight className="w-4 h-4 text-gray-400 shrink-0" />}
-                    </button>
-
-                    {isOpen && (
-                      <div className="divide-y divide-gray-100 dark:divide-gray-700/50">
+                  <div className="flex flex-col min-h-0 flex-1 border-t md:border-t-0 md:border-l border-gray-200 dark:border-gray-700">
+                    <div className="divide-y divide-gray-100 dark:divide-gray-700/50 overflow-x-auto">
                         {/* Column headers */}
                         <div className="grid px-4 py-1.5 bg-gray-50/40 dark:bg-gray-800/30 text-[10px] font-semibold uppercase tracking-wider text-gray-400"
                           style={{ gridTemplateColumns: '1.5rem minmax(0,1fr) minmax(148px,1fr) 88px 72px 88px' }}>
@@ -1037,10 +980,11 @@ function PackageForm({
                           );
                         })}
                       </div>
-                    )}
-                  </div>
+                    </div>
                 );
-              })}
+              })()}
+                </div>
+              </div>
             </div>
           )}
 
@@ -1116,7 +1060,31 @@ function PackagesTab() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Package | null>(null);
-  const [form, setForm] = useState<typeof emptyForm>(emptyForm);
+  const [bpOfferable, setBpOfferable] = useState<string[]>([...FALLBACK_OFFERABLE_BILLING_KEYS]);
+  const [bpLabels, setBpLabels] = useState<Record<string, string>>({ ...BPP_PERIOD_LABEL_DEFAULT });
+  const [form, setForm] = useState<PackageFormState>(() => buildEmptyPackageForm([...FALLBACK_OFFERABLE_BILLING_KEYS]));
+  const [detailPkg, setDetailPkg] = useState<Package | null>(null);
+
+  useEffect(() => {
+    adminApi
+      .getBillingPeriods()
+      .then(({ data }) => {
+        const rows = Array.isArray(data?.periods) ? data.periods : [];
+        const active = rows.filter((r: { is_active?: boolean }) => r.is_active !== false);
+        const keys = active
+          .map((r: { months: number }) => String(r.months))
+          .sort((a: string, b: string) => Number(a) - Number(b));
+        if (keys.length) setBpOfferable(keys);
+        const labels: Record<string, string> = { ...BPP_PERIOD_LABEL_DEFAULT };
+        rows.forEach((r: { months: number; label?: string | null }) => {
+          const k = String(r.months);
+          const lb = (r.label || '').trim();
+          labels[k] = lb || `${r.months} months`;
+        });
+        setBpLabels(labels);
+      })
+      .catch(() => {});
+  }, []);
 
   const load = () => {
     adminApi.getPlans()
@@ -1142,7 +1110,7 @@ function PackagesTab() {
         price_monthly: form.price_monthly,
         price_annually: null,
         billing_period_months: 1,
-        billing_period_pricing: serializeBpp(form.billing_period_pricing),
+        billing_period_pricing: serializeOfferedPeriodsOnly(form.billing_periods_offered, bpOfferable),
         max_calls_per_month: form.max_calls_per_month,
         max_documents: form.max_documents,
         features: form.features,
@@ -1151,7 +1119,7 @@ function PackagesTab() {
       });
       toast.success('Package created');
       setShowForm(false);
-      setForm(emptyForm);
+      setForm(buildEmptyPackageForm(bpOfferable));
       load();
     } catch (err: any) { toast.error(err.response?.data?.detail || 'Failed to create'); }
   };
@@ -1165,7 +1133,7 @@ function PackagesTab() {
         price_monthly: form.price_monthly,
         price_annually: null,
         billing_period_months: 1,
-        billing_period_pricing: serializeBpp(form.billing_period_pricing),
+        billing_period_pricing: serializeOfferedPeriodsOnly(form.billing_periods_offered, bpOfferable),
         max_calls_per_month: form.max_calls_per_month,
         max_documents: form.max_documents,
         features: form.features,
@@ -1199,7 +1167,7 @@ function PackagesTab() {
       name: p.name,
       price_monthly: p.price_monthly,
       billing_period_months: 1,
-      billing_period_pricing: mergeBppFromApi(p.billing_period_pricing),
+      billing_periods_offered: parseOfferedPeriodsFromApi(p.billing_period_pricing as Record<string, unknown>, bpOfferable),
       max_calls_per_month: p.max_calls_per_month,
       max_documents: p.max_documents,
       features: p.features || [],
@@ -1210,7 +1178,11 @@ function PackagesTab() {
     setTimeout(() => document.getElementById('pkg-form')?.scrollIntoView({ behavior: 'smooth' }), 50);
   };
 
-  const cancelForm = () => { setShowForm(false); setEditing(null); setForm(emptyForm); };
+  const cancelForm = () => {
+    setShowForm(false);
+    setEditing(null);
+    setForm(buildEmptyPackageForm(bpOfferable));
+  };
 
   if (loading) return <div className="flex justify-center py-12"><div className="w-8 h-8 border-2 border-amber-500/30 border-t-amber-500 rounded-full animate-spin" /></div>;
 
@@ -1232,8 +1204,15 @@ function PackagesTab() {
           ))}
         </div>
         <span className="text-sm text-gray-400">{filtered.length} package{filtered.length !== 1 ? 's' : ''}</span>
-        <button onClick={() => { setShowForm(true); setEditing(null); setForm(emptyForm); }}
-          className="btn-primary flex items-center gap-2 ml-auto"><Plus className="w-4 h-4" /> New Package
+        <button
+          onClick={() => {
+            setShowForm(true);
+            setEditing(null);
+            setForm(buildEmptyPackageForm(bpOfferable));
+          }}
+          className="btn-primary flex items-center gap-2 ml-auto"
+        >
+          <Plus className="w-4 h-4" /> New Package
         </button>
       </div>
 
@@ -1242,9 +1221,13 @@ function PackagesTab() {
         <div id="pkg-form">
           <PackageForm
             title="Create New Package"
-            form={form} setForm={setForm}
-            onSubmit={handleCreate} onCancel={cancelForm}
+            form={form}
+            setForm={setForm}
+            onSubmit={handleCreate}
+            onCancel={cancelForm}
             submitLabel="Create Package"
+            offerableRenewalKeys={bpOfferable}
+            periodLabels={bpLabels}
           />
         </div>
       )}
@@ -1254,155 +1237,80 @@ function PackagesTab() {
         <div id="pkg-form">
           <PackageForm
             title={`Edit Package: ${editing.name}`}
-            form={form} setForm={setForm}
-            onSubmit={handleUpdate} onCancel={cancelForm}
+            form={form}
+            setForm={setForm}
+            onSubmit={handleUpdate}
+            onCancel={cancelForm}
             submitLabel="Save Changes"
             isEdit
+            offerableRenewalKeys={bpOfferable}
+            periodLabels={bpLabels}
           />
         </div>
       )}
 
-      {/* Package Cards */}
-      <div className="grid gap-4">
+      {/* Package list — compact rows; full detail in modal */}
+      <div className="bg-white dark:bg-gray-800/80 rounded-2xl border border-gray-200/60 dark:border-gray-700/60 shadow-sm overflow-hidden divide-y divide-gray-100 dark:divide-gray-700/80">
         {filtered.map((p) => {
-          const catalogKeys = new Set(FEATURES_CATALOG.map((f) => f.key));
-          const knownFeatures = (p.features || []).filter((k) => catalogKeys.has(k));
-          const unknownFeatures = (p.features || []).filter((k) => !catalogKeys.has(k));
-          const byCategory = CATEGORIES.map((cat) => ({
-            cat,
-            items: FEATURES_CATALOG.filter((f) => f.category === cat && knownFeatures.includes(f.key)),
-          })).filter((g) => g.items.length > 0);
-
+          const listSum = (p.builder_line_items || []).reduce((s, li) => s + lineListAmount(li as BuilderLineItem), 0);
+          const hasPromo = (p.promotions || []).length > 0;
           return (
-            <div key={p.id} className="bg-white dark:bg-gray-800/80 rounded-2xl border border-gray-200/60 dark:border-gray-700/60 shadow-sm overflow-hidden">
-              {/* Header */}
-              <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-gray-700/50">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center shadow">
-                    <Package className="w-5 h-5 text-white" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-semibold text-gray-900 dark:text-white">{p.name}</span>
-                      <code className="text-xs bg-gray-100 dark:bg-gray-700 text-gray-500 px-1.5 py-0.5 rounded font-mono">{p.slug}</code>
-                      {!p.is_active && (
-                        <span className="text-xs bg-gray-200 dark:bg-gray-700 text-gray-500 px-2 py-0.5 rounded-full">Inactive</span>
-                      )}
-                      {(p.promotions || []).map((pr) => (
-                        <span
-                          key={pr.id}
-                          title={formatPromoDateRange(pr.starts_at, pr.ends_at)}
-                          className={`inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full border ${
-                            pr.status === 'active'
-                              ? 'bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-300 border-rose-200/60 dark:border-rose-700/40'
-                              : pr.status === 'upcoming'
-                                ? 'bg-sky-50 dark:bg-sky-900/20 text-sky-700 dark:text-sky-300 border-sky-200/60 dark:border-sky-700/40'
-                                : 'bg-gray-100 dark:bg-gray-700 text-gray-500 border-gray-200 dark:border-gray-600'
-                          }`}
-                        >
-                          <Tag className="w-3 h-3" /> Promo: {pr.name}
-                        </span>
-                      ))}
-                    </div>
-                    {(p.promotions || []).some((x) => x.starts_at && x.ends_at) && (
-                      <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
-                        {(p.promotions || []).map((pr) => (
-                          <span key={pr.id} className="mr-3">
-                            <span className="font-medium text-gray-600 dark:text-gray-300">{pr.name}:</span>{' '}
-                            {formatPromoDateRange(pr.starts_at, pr.ends_at)}
-                            {pr.status !== 'active' && (
-                              <span className="text-amber-600 dark:text-amber-400 ml-1">({pr.status})</span>
-                            )}
-                          </span>
-                        ))}
-                      </p>
-                    )}
-                    <p className="text-sm text-gray-500 mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
-                      <span className="font-semibold text-gray-700 dark:text-gray-300">
-                        ${p.price_monthly}/mo
-                      </span>
-                      {(() => {
-                        const listSum = (p.builder_line_items || []).reduce(
-                          (s, li) => s + lineListAmount(li as BuilderLineItem),
-                          0
-                        );
-                        return listSum > 0 ? (
-                          <span className="text-gray-500 dark:text-gray-400">List ${listSum.toFixed(2)}/mo</span>
-                        ) : null;
-                      })()}
-                      <span className="text-gray-300 dark:text-gray-600">·</span>
-                      <span>{p.max_calls_per_month.toLocaleString()} calls/mo</span>
-                      <span className="text-gray-300 dark:text-gray-600">·</span>
-                      <span>{p.max_documents} docs</span>
-                      <span className="text-gray-300 dark:text-gray-600">·</span>
-                      <span className="text-amber-600 dark:text-amber-400 font-medium">{knownFeatures.length} features</span>
-                      {Object.keys(p.feature_limits || {}).length > 0 && (
-                        <span className="text-blue-500 dark:text-blue-400">
-                          · {Object.keys(p.feature_limits).length} feature limits set
-                        </span>
-                      )}
-                    </p>
-                  </div>
+            <div
+              key={p.id}
+              className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center shadow shrink-0">
+                  <Package className="w-5 h-5 text-white" />
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button onClick={() => handleToggleActive(p)}
-                    className={`p-2 rounded-lg transition-colors ${p.is_active ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600' : 'bg-gray-100 dark:bg-gray-700 text-gray-400'}`}
-                    title={p.is_active ? 'Deactivate' : 'Activate'}>
-                    {p.is_active ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
-                  </button>
-                  <button onClick={() => startEdit(p)}
-                    className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-500">
-                    <Pencil className="w-4 h-4" />
-                  </button>
-                  <button onClick={() => handleDelete(p.id, p.name)}
-                    className="p-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 text-red-500">
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-gray-900 dark:text-white truncate">{p.name}</span>
+                    <code className="text-xs bg-gray-100 dark:bg-gray-700 text-gray-500 px-1.5 py-0.5 rounded font-mono shrink-0">{p.slug}</code>
+                    {!p.is_active && (
+                      <span className="text-xs bg-gray-200 dark:bg-gray-700 text-gray-500 px-2 py-0.5 rounded-full">Inactive</span>
+                    )}
+                    <span
+                      className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full border ${
+                        hasPromo
+                          ? 'bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-300 border-rose-200/60'
+                          : 'bg-gray-100 dark:bg-gray-700 text-gray-500 border-gray-200 dark:border-gray-600'
+                      }`}
+                    >
+                      {hasPromo ? 'Promo' : 'No promo'}
+                    </span>
+                  </div>
+                  <p className="text-sm text-gray-600 dark:text-gray-300 mt-1">
+                    <span className="font-semibold tabular-nums">${Number(p.price_monthly).toFixed(2)}/mo</span>
+                    {listSum > 0 && (
+                      <span className="text-gray-500 dark:text-gray-400 ml-2">List ${listSum.toFixed(2)}/mo</span>
+                    )}
+                  </p>
                 </div>
               </div>
-
-              {/* Feature chips by category */}
-              {byCategory.length > 0 && (
-                <div className="px-6 py-4 space-y-3">
-                  {byCategory.map(({ cat, items }) => (
-                    <div key={cat} className="flex flex-wrap items-center gap-2">
-                      <span className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider w-28 shrink-0">{cat}</span>
-                      {items.map((f) => (
-                        <span key={f.key}
-                          className="inline-flex items-center gap-1 text-xs bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded-full border border-amber-200/50 dark:border-amber-700/30">
-                          <Check className="w-2.5 h-2.5" /> {f.label}
-                        </span>
-                      ))}
-                    </div>
-                  ))}
-                  {unknownFeatures.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {unknownFeatures.map((k) => (
-                        <span key={k} className="text-xs bg-gray-100 dark:bg-gray-700 text-gray-500 px-2 py-0.5 rounded-full font-mono">{k}</span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-              {/* Feature limits summary */}
-              {Object.keys(p.feature_limits || {}).length > 0 && (
-                <div className="px-6 pb-4">
-                  <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-2">Per-Feature Limits</p>
-                  <div className="flex flex-wrap gap-2">
-                    {Object.entries(p.feature_limits).map(([fk, lim]) => {
-                      const label = FEATURES_CATALOG.find((f) => f.key === fk)?.label || fk;
-                      return (
-                        <span key={fk} className="inline-flex items-center gap-1 text-xs bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300 px-2.5 py-0.5 rounded-full border border-blue-200/50 dark:border-blue-700/30">
-                          {label}: {lim.value > 0 ? `${lim.value.toLocaleString()} ${lim.unit}/mo` : 'Unlimited'}
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-              {byCategory.length === 0 && (p.features || []).length === 0 && (
-                <div className="px-6 py-3 text-xs text-gray-400 italic">No features assigned to this package.</div>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                <button
+                  type="button"
+                  onClick={() => setDetailPkg(p)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-medium border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30"
+                >
+                  <Eye className="w-4 h-4" /> View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleActive(p)}
+                  className={`p-2 rounded-lg transition-colors ${p.is_active ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600' : 'bg-gray-100 dark:bg-gray-700 text-gray-400'}`}
+                  title={p.is_active ? 'Deactivate' : 'Activate'}
+                >
+                  {p.is_active ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
+                </button>
+                <button type="button" onClick={() => startEdit(p)} className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-500" title="Edit">
+                  <Pencil className="w-4 h-4" />
+                </button>
+                <button type="button" onClick={() => handleDelete(p.id, p.name)} className="p-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 text-red-500" title="Delete">
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           );
         })}
@@ -1413,455 +1321,133 @@ function PackagesTab() {
           </div>
         )}
       </div>
-    </div>
-  );
-}
 
-// ─── Add-ons Tab ─────────────────────────────────────────────────────────────
-
-const ADDON_UNITS = ['calls', 'messages', 'leads', 'tokens', 'documents', 'emails', 'imports', 'campaigns', 'syncs', 'lists'];
-
-const emptyAddon = {
-  slug: '',
-  feature_key: '',
-  name: '',
-  description: '',
-  unit: 'calls',
-  quantity: 100,
-  price: 0,
-  individual_price: 0,
-  is_active: true,
-  sort_order: 0,
-};
-
-// Extracted as top-level component to prevent remount on parent re-render (fixes focus loss bug)
-function AddonForm({
-  title,
-  isNew,
-  form,
-  setForm,
-  onSubmit,
-  onCancel,
-}: {
-  title: string;
-  isNew?: boolean;
-  form: typeof emptyAddon;
-  setForm: (f: typeof emptyAddon) => void;
-  onSubmit: (e: React.FormEvent) => void;
-  onCancel: () => void;
-}) {
-  return (
-    <form onSubmit={onSubmit}
-      className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden">
-      <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-700">
-        <h2 className="font-semibold text-gray-900 dark:text-white">{title}</h2>
-      </div>
-      <div className="p-6 grid grid-cols-2 gap-4">
-        {isNew && (
-          <div>
-            <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Slug <span className="text-red-500">*</span></label>
-            <input type="text" placeholder="e.g. calls-500-topup" value={form.slug} required
-              onChange={(e) => setForm({ ...form, slug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })}
-              className="input-field w-full" />
-          </div>
-        )}
-        <div className={isNew ? '' : 'col-span-2 sm:col-span-1'}>
-          <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Add-on Name <span className="text-red-500">*</span></label>
-          <input type="text" placeholder="e.g. 500 Extra Calls" value={form.name} required
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            className="input-field w-full" />
-        </div>
-        <div>
-          <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Feature Key <span className="text-red-500">*</span></label>
-          <select value={form.feature_key} required
-            onChange={(e) => setForm({ ...form, feature_key: e.target.value })}
-            className="input-field w-full">
-            <option value="">— select feature —</option>
-            {FEATURES_CATALOG.map((f) => (
-              <option key={f.key} value={f.key}>{f.label} ({f.key})</option>
-            ))}
-          </select>
-        </div>
-        <div className="col-span-2">
-          <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Description</label>
-          <input type="text" placeholder="Optional short description" value={form.description}
-            onChange={(e) => setForm({ ...form, description: e.target.value })}
-            className="input-field w-full" />
-        </div>
-        <div>
-          <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Unit</label>
-          <select value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })}
-            className="input-field w-full">
-            {ADDON_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
-          </select>
-        </div>
-        <div>
-          <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Quantity <span className="text-gray-400 font-normal">(units per purchase)</span></label>
-          <input type="number" min={1} value={form.quantity}
-            onChange={(e) => setForm({ ...form, quantity: +e.target.value })}
-            className="input-field w-full" />
-        </div>
-        <div>
-          <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Add-on / Top-up Price (USD) <span className="text-gray-400 font-normal">— one-time buy</span></label>
-          <input type="number" min={0} step="0.01" placeholder="9.99" value={form.price || ''}
-            onChange={(e) => setForm({ ...form, price: +e.target.value })}
-            className="input-field w-full" />
-        </div>
-        <div>
-          <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Individual / Standalone Price (USD) <span className="text-gray-400 font-normal">— sold as a feature module</span></label>
-          <input type="number" min={0} step="0.01" placeholder="29.99" value={form.individual_price || ''}
-            onChange={(e) => setForm({ ...form, individual_price: +e.target.value })}
-            className="input-field w-full" />
-        </div>
-        <div>
-          <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Sort Order</label>
-          <input type="number" min={0} value={form.sort_order}
-            onChange={(e) => setForm({ ...form, sort_order: +e.target.value })}
-            className="input-field w-full" />
-        </div>
-        <div className="flex items-center gap-2 mt-2">
-          <input type="checkbox" id="addon-active" checked={form.is_active}
-            onChange={(e) => setForm({ ...form, is_active: e.target.checked })}
-            className="w-4 h-4 accent-amber-500" />
-          <label htmlFor="addon-active" className="text-sm text-gray-700 dark:text-gray-300">Active (visible to users)</label>
-        </div>
-      </div>
-      <div className="flex items-center gap-3 px-6 py-4 border-t border-gray-100 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-800/50">
-        <button type="submit" className="btn-primary">{isNew ? 'Create Add-on' : 'Save Changes'}</button>
-        <button type="button" onClick={onCancel} className="btn-secondary">Cancel</button>
-      </div>
-    </form>
-  );
-}
-
-function AddonsTab() {
-  const [addons, setAddons] = useState<AddonItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [editing, setEditing] = useState<AddonItem | null>(null);
-  const [form, setForm] = useState<typeof emptyAddon>(emptyAddon);
-
-  const load = () => {
-    setLoading(true);
-    adminApi.getAddons()
-      .then(({ data }) => setAddons(data || []))
-      .catch(() => toast.error('Failed to load add-ons'))
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(() => { load(); }, []);
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await adminApi.createAddon({ ...form, individual_price: form.individual_price || null });
-      toast.success('Add-on created');
-      setShowForm(false);
-      setForm(emptyAddon);
-      load();
-    } catch (err: any) { toast.error(err.response?.data?.detail || 'Failed to create'); }
-  };
-
-  const handleUpdate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editing) return;
-    try {
-      await adminApi.updateAddon(editing.id, {
-        name: form.name,
-        description: form.description,
-        unit: form.unit,
-        quantity: form.quantity,
-        price: form.price,
-        individual_price: form.individual_price || null,
-        is_active: form.is_active,
-        sort_order: form.sort_order,
-      });
-      toast.success('Add-on updated');
-      setEditing(null);
-      load();
-    } catch (err: any) { toast.error(err.response?.data?.detail || 'Failed to update'); }
-  };
-
-  const handleDelete = async (id: string, name: string) => {
-    if (!confirm(`Delete add-on "${name}"?`)) return;
-    try { await adminApi.deleteAddon(id); toast.success('Add-on deleted'); load(); }
-    catch (err: any) { toast.error(err.response?.data?.detail || 'Failed to delete'); }
-  };
-
-  const startEdit = (a: AddonItem) => {
-    setEditing(a);
-    setShowForm(false);
-    setForm({
-      slug: a.slug, feature_key: a.feature_key, name: a.name,
-      description: a.description || '', unit: a.unit, quantity: a.quantity,
-      price: a.price, individual_price: a.individual_price ?? 0,
-      is_active: a.is_active, sort_order: a.sort_order,
-    });
-  };
-
-  const cancelForm = () => { setShowForm(false); setEditing(null); setForm(emptyAddon); };
-
-  if (loading) return <div className="flex justify-center py-12"><div className="w-8 h-8 border-2 border-amber-500/30 border-t-amber-500 rounded-full animate-spin" /></div>;
-
-  return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Add-ons Catalog</h2>
-          <p className="text-sm text-gray-500 mt-0.5">
-            Purchasable top-ups (like Upwork connects) and standalone feature modules. Set the price per quantity bundle here.
-          </p>
-        </div>
-        <button onClick={() => { setShowForm(true); setEditing(null); setForm(emptyAddon); }}
-          className="btn-primary flex items-center gap-2"><Plus className="w-4 h-4" /> New Add-on</button>
-      </div>
-
-      {showForm && (
-        <AddonForm title="Create Add-on" isNew form={form} setForm={setForm}
-          onSubmit={handleCreate} onCancel={cancelForm} />
-      )}
-      {editing && (
-        <AddonForm title={`Edit: ${editing.name}`} form={form} setForm={setForm}
-          onSubmit={handleUpdate} onCancel={cancelForm} />
-      )}
-
-      {addons.length === 0 ? (
-        <div className="text-center py-16 text-gray-400">
-          <DollarSign className="w-10 h-10 mx-auto mb-3 opacity-30" />
-          <p className="font-medium">No add-ons yet</p>
-          <p className="text-sm mt-1">Create purchasable top-ups so users can buy more calls, messages, leads, etc.</p>
-        </div>
-      ) : (
-        <div className="bg-white dark:bg-gray-800/80 rounded-2xl border border-gray-200/60 dark:border-gray-700/60 shadow-sm overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-gray-200 dark:border-gray-700">
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Add-on</th>
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Feature</th>
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Bundle</th>
-                <th className="text-right py-3 px-4 font-medium text-gray-500">Add-on Price</th>
-                <th className="text-right py-3 px-4 font-medium text-gray-500">Individual Price</th>
-                <th className="text-center py-3 px-4 font-medium text-gray-500">Status</th>
-                <th className="w-20"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {addons.map((a) => {
-                const featureLabel = FEATURES_CATALOG.find((f) => f.key === a.feature_key)?.label || a.feature_key;
-                return (
-                  <tr key={a.id} className="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50">
-                    <td className="py-3 px-4">
-                      <p className="font-medium text-gray-900 dark:text-white">{a.name}</p>
-                      {a.description && <p className="text-xs text-gray-400 mt-0.5">{a.description}</p>}
-                      <code className="text-[10px] text-gray-400 font-mono">{a.slug}</code>
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className="text-xs px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300">
-                        {featureLabel}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-sm">
-                      {a.quantity.toLocaleString()} <span className="text-gray-400 text-xs">{a.unit}</span>
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
-                      ${a.price.toFixed(2)}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono text-gray-500">
-                      {a.individual_price ? `$${a.individual_price.toFixed(2)}/mo` : <span className="text-gray-300">—</span>}
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <span className={`text-xs px-2 py-0.5 rounded-full ${a.is_active ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300' : 'bg-gray-100 dark:bg-gray-700 text-gray-400'}`}>
-                        {a.is_active ? 'Active' : 'Inactive'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <div className="flex items-center gap-1 justify-center">
-                        <button onClick={() => startEdit(a)}
-                          className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"><Pencil className="w-3.5 h-3.5 text-gray-400" /></button>
-                        <button onClick={() => handleDelete(a.id, a.name)}
-                          className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg"><Trash2 className="w-3.5 h-3.5 text-red-400" /></button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─── Package Subscriptions Tab ───────────────────────────────────────────────
-
-function ClientPackagesTab() {
-  const [rows, setRows] = useState<ClientSubscription[]>([]);
-  const [plans, setPlans] = useState<Package[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [packageFilter, setPackageFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
-
-  useEffect(() => {
-    setLoading(true);
-    Promise.all([adminApi.getBillingSubscriptions(), adminApi.getPlans()])
-      .then(([subsRes, plansRes]) => {
-        setRows(subsRes.data || []);
-        setPlans(plansRes.data || []);
-      })
-      .catch(() => toast.error('Failed to load client package analytics'))
-      .finally(() => setLoading(false));
-  }, []);
-
-  const planMap = new Map(plans.map((p) => [p.slug, p]));
-
-  const filtered = rows.filter((r) => {
-    const plan = planMap.get(r.subscription_plan);
-    const packageName = plan?.name || r.subscription_plan;
-    if (search && !r.name.toLowerCase().includes(search.toLowerCase()) && !packageName.toLowerCase().includes(search.toLowerCase())) return false;
-    if (packageFilter && r.subscription_plan !== packageFilter) return false;
-    if (statusFilter === 'active' && !r.is_active) return false;
-    if (statusFilter === 'inactive' && r.is_active) return false;
-    return true;
-  });
-
-  const totalMRR = filtered.reduce((sum, r) => sum + (r.price || 0), 0);
-  const totalCalls = filtered.reduce((sum, r) => sum + (r.calls_used || 0), 0);
-  const totalDocs = filtered.reduce((sum, r) => sum + (r.docs_used || 0), 0);
-  const totalTokens = filtered.reduce((sum, r) => sum + (r.tokens_used || 0), 0);
-
-  if (loading) {
-    return <div className="flex justify-center py-12"><div className="w-8 h-8 border-2 border-amber-500/30 border-t-amber-500 rounded-full animate-spin" /></div>;
-  }
-
-  return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-gray-200/60 dark:border-gray-700/60 bg-white dark:bg-gray-800/70 p-4">
-          <p className="text-xs text-gray-500">Clients</p>
-          <p className="text-xl font-bold text-gray-900 dark:text-white">{filtered.length}</p>
-        </div>
-        <div className="rounded-xl border border-gray-200/60 dark:border-gray-700/60 bg-white dark:bg-gray-800/70 p-4">
-          <p className="text-xs text-gray-500">Monthly Spend (MRR)</p>
-          <p className="text-xl font-bold text-emerald-600"><DollarSign className="w-4 h-4 inline mr-1" />{totalMRR.toLocaleString()}</p>
-        </div>
-        <div className="rounded-xl border border-gray-200/60 dark:border-gray-700/60 bg-white dark:bg-gray-800/70 p-4">
-          <p className="text-xs text-gray-500">Calls Used (Month)</p>
-          <p className="text-xl font-bold text-blue-600">{totalCalls.toLocaleString()}</p>
-        </div>
-        <div className="rounded-xl border border-gray-200/60 dark:border-gray-700/60 bg-white dark:bg-gray-800/70 p-4">
-          <p className="text-xs text-gray-500">Feature Usage Signals</p>
-          <p className="text-xl font-bold text-amber-600">{totalDocs.toLocaleString()} docs · {(totalTokens / 1000).toFixed(1)}K tokens</p>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[200px] max-w-sm">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search client or package..."
-            className="w-full pl-10 pr-4 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-sm focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 outline-none"
-          />
-        </div>
-        <select
-          value={packageFilter}
-          onChange={(e) => setPackageFilter(e.target.value)}
-          className="px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-sm outline-none"
+      {detailPkg && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50"
+          role="dialog"
+          aria-modal
+          onClick={() => setDetailPkg(null)}
         >
-          <option value="">All Packages</option>
-          {plans.map((p) => <option key={p.slug} value={p.slug}>{p.name}</option>)}
-        </select>
-        <div className="flex gap-1 bg-gray-100 dark:bg-gray-800 rounded-xl p-0.5">
-          {(['all', 'active', 'inactive'] as const).map((s) => (
-            <button key={s} onClick={() => setStatusFilter(s)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${statusFilter === s ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-              {s.charAt(0).toUpperCase() + s.slice(1)}
-            </button>
-          ))}
-        </div>
-      </div>
+          <div
+            className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 mb-5">
+              <div>
+                <h2 className="text-lg font-bold text-gray-900 dark:text-white">{detailPkg.name}</h2>
+              </div>
+              <button type="button" onClick={() => setDetailPkg(null)} className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-500">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-      <div className="rounded-2xl border border-gray-200/60 dark:border-gray-700/60 bg-white dark:bg-gray-800/70 shadow-sm overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b border-gray-200 dark:border-gray-700">
-              <th className="text-left py-3 px-4 font-medium text-gray-500">Client</th>
-              <th className="text-left py-3 px-4 font-medium text-gray-500">Package</th>
-              <th className="text-left py-3 px-4 font-medium text-gray-500">Assigned Features</th>
-              <th className="text-right py-3 px-4 font-medium text-gray-500">Spend</th>
-              <th className="text-left py-3 px-4 font-medium text-gray-500">Usage & Modules</th>
-              <th className="text-center py-3 px-4 font-medium text-gray-500">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((r) => {
-              const plan = planMap.get(r.subscription_plan);
-              const featureKeys = plan?.features || [];
-              const featureLabels = featureKeys.map((k) => FEATURES_CATALOG.find((f) => f.key === k)?.label || k);
-              return (
-                <tr key={r.id} className="border-b border-gray-100 dark:border-gray-800 align-top">
-                  <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">{r.name}</td>
-                  <td className="py-3 px-4">
-                    <span className="px-2 py-0.5 rounded-full text-xs bg-gray-100 dark:bg-gray-700">
-                      {plan?.name || r.subscription_plan}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 max-w-md">
-                    {featureLabels.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5">
-                        {featureLabels.slice(0, 6).map((f) => (
-                          <span key={f} className="text-xs px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300">{f}</span>
-                        ))}
-                        {featureLabels.length > 6 && (
-                          <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-700 text-gray-500">+{featureLabels.length - 6} more</span>
-                        )}
-                      </div>
-                    ) : (
-                      <span className="text-xs text-gray-400">No features assigned</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono">${(r.price || 0).toLocaleString()}/mo</td>
-                  <td className="py-3 px-4">
-                    <div className="text-xs text-gray-600 dark:text-gray-300">
-                      <div>Calls: {r.calls_used}/{r.calls_limit > 0 ? r.calls_limit : '∞'}</div>
-                      <div>Docs: {r.docs_used}/{r.docs_limit > 0 ? r.docs_limit : '∞'}</div>
-                      <div>Tokens: {r.tokens_used.toLocaleString()}</div>
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {[
-                          ['Outbound', featureKeys.includes('outbound_calling') || featureKeys.includes('lead_management')],
-                          ['Inbound', featureKeys.includes('inbound_calling')],
-                          ['WhatsApp', featureKeys.includes('whatsapp')],
-                          ['CRM', featureKeys.some((k) => k.startsWith('crm_'))],
-                          ['Google', featureKeys.some((k) => ['google_sheets', 'google_calendar', 'gmail'].includes(k))],
-                          ['KB', featureKeys.some((k) => k.startsWith('knowledge_base_'))],
-                        ].map(([label, enabled]) => (
-                          <span
-                            key={String(label)}
-                            className={`px-1.5 py-0.5 rounded text-[10px] ${enabled ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300' : 'bg-gray-100 dark:bg-gray-700 text-gray-400'}`}
-                          >
-                            {String(label)}
-                          </span>
-                        ))}
-                      </div>
+            <div className="text-sm space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-gray-200/80 dark:border-gray-600/80 bg-gray-50/50 dark:bg-gray-900/30 p-4 space-y-2">
+                  <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Pricing</p>
+                  <p>
+                    Sale: <strong className="tabular-nums text-gray-900 dark:text-white">${Number(detailPkg.price_monthly).toFixed(2)}</strong>/mo
+                  </p>
+                  {(() => {
+                    const lt = (detailPkg.builder_line_items || []).reduce((s, li) => s + lineListAmount(li as BuilderLineItem), 0);
+                    return lt > 0 ? <p className="text-gray-600 dark:text-gray-400">List total: ${lt.toFixed(2)}/mo</p> : null;
+                  })()}
+                  <p className="text-gray-600 dark:text-gray-400 text-xs leading-relaxed">
+                    <span className="font-medium text-gray-700 dark:text-gray-300">Billing lengths:</span>{' '}
+                    {parseOfferedPeriodsFromApi(detailPkg.billing_period_pricing as Record<string, unknown>, bpOfferable)
+                      .map((k) => bpLabels[k] || BPP_PERIOD_LABEL_DEFAULT[k] || `${k} mo`)
+                      .join(', ')}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-gray-200/80 dark:border-gray-600/80 bg-gray-50/50 dark:bg-gray-900/30 p-4">
+                  <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">Promotions</p>
+                  {(detailPkg.promotions || []).length === 0 ? (
+                    <p className="text-gray-400 text-sm">No package promotions on this plan.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {(detailPkg.promotions || []).map((pr) => (
+                        <li key={pr.id} className="text-gray-800 dark:text-gray-200 text-sm">
+                          <Tag className="w-3.5 h-3.5 inline text-rose-500 mr-1 shrink-0" />
+                          {pr.name}
+                          {pr.starts_at && pr.ends_at && (
+                            <span className="text-xs text-gray-500 ml-2 block sm:inline">{formatPromoDateRange(pr.starts_at, pr.ends_at)}</span>
+                          )}
+                          <span className="text-xs text-gray-400 ml-1">({pr.status})</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-gray-200/80 dark:border-gray-600/80 p-4">
+                <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Features</p>
+                {(() => {
+                  const catalogKeys = new Set(FEATURES_CATALOG.map((f) => f.key));
+                  const knownFeatures = (detailPkg.features || []).filter((k) => catalogKeys.has(k));
+                  const unknownFeatures = (detailPkg.features || []).filter((k) => !catalogKeys.has(k));
+                  const byCategory = CATEGORIES.map((cat) => ({
+                    cat,
+                    items: FEATURES_CATALOG.filter((f) => f.category === cat && knownFeatures.includes(f.key)),
+                  })).filter((g) => g.items.length > 0);
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {byCategory.map(({ cat, items }) => (
+                        <div key={cat} className="rounded-lg border border-amber-200/40 dark:border-amber-800/30 bg-amber-50/20 dark:bg-amber-950/10 p-3">
+                          <p className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 uppercase tracking-wide">{cat}</p>
+                          <div className="flex flex-wrap gap-1 mt-2">
+                            {items.map((f) => (
+                              <span key={f.key} className="text-xs bg-white/80 dark:bg-gray-800/80 text-amber-900 dark:text-amber-200 px-2 py-0.5 rounded-md border border-amber-100 dark:border-amber-900/40">
+                                {f.label}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                      {unknownFeatures.length > 0 && (
+                        <div className="rounded-lg border border-gray-200 dark:border-gray-600 p-3 sm:col-span-2 lg:col-span-3">
+                          <p className="text-[10px] font-semibold text-gray-500 uppercase mb-2">Other keys</p>
+                          <div className="flex flex-wrap gap-1">
+                            {unknownFeatures.map((k) => (
+                              <span key={k} className="text-xs font-mono bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded">{k}</span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {knownFeatures.length === 0 && unknownFeatures.length === 0 && (
+                        <p className="text-gray-400 italic sm:col-span-2 lg:col-span-3">No features</p>
+                      )}
                     </div>
-                  </td>
-                  <td className="py-3 px-4 text-center">
-                    <span className={`text-xs px-2 py-0.5 rounded-full ${r.is_active ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300' : 'bg-gray-100 dark:bg-gray-700 text-gray-500'}`}>
-                      {r.is_active ? 'Active' : 'Inactive'}
-                    </span>
-                  </td>
-                </tr>
-              );
-            })}
-            {filtered.length === 0 && (
-              <tr><td colSpan={6} className="py-10 text-center text-gray-400">No client package data found</td></tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+                  );
+                })()}
+              </div>
+
+              {Object.keys(detailPkg.feature_limits || {}).length > 0 && (
+                <div className="rounded-xl border border-gray-200/80 dark:border-gray-600/80 p-4">
+                  <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Per-feature limits</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {Object.entries(detailPkg.feature_limits || {}).map(([fk, lim]) => {
+                      const label = FEATURES_CATALOG.find((f) => f.key === fk)?.label || fk;
+                      return (
+                        <div
+                          key={fk}
+                          className="flex items-baseline justify-between gap-2 rounded-lg border border-gray-100 dark:border-gray-700 bg-gray-50/40 dark:bg-gray-900/20 px-3 py-2 text-xs text-gray-700 dark:text-gray-300"
+                        >
+                          <span className="font-medium text-gray-800 dark:text-gray-200 min-w-0">{label}</span>
+                          <span className="tabular-nums text-gray-600 dark:text-gray-400 shrink-0">
+                            {lim.value > 0 ? `${lim.value.toLocaleString()} ${lim.unit}/mo` : 'Unlimited'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1888,8 +1474,6 @@ export default function AdminPackages() {
         {([
           { key: 'packages', icon: Package, label: 'Packages' },
           { key: 'catalog',  icon: BookOpen, label: 'Features Catalog' },
-          { key: 'addons',   icon: DollarSign, label: 'Add-ons' },
-          { key: 'clients',  icon: BarChart3,  label: 'Package Subscriptions' },
         ] as const).map(({ key, icon: Icon, label }) => (
           <button key={key} onClick={() => setTab(key)}
             className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${tab === key ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'}`}>
@@ -1901,8 +1485,6 @@ export default function AdminPackages() {
       {/* Tab content */}
       {tab === 'packages' && <PackagesTab />}
       {tab === 'catalog'  && <CatalogTab />}
-      {tab === 'addons'   && <AddonsTab />}
-      {tab === 'clients'  && <ClientPackagesTab />}
     </div>
   );
 }

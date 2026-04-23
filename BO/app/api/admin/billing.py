@@ -1,7 +1,8 @@
 """Admin billing & revenue endpoints."""
+import json
 import logging
-from datetime import datetime
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel
@@ -15,9 +16,22 @@ from app.models.plan import Plan
 from app.models.tenant_usage import TenantUsage
 from app.models.call import Call
 from app.models.user import User
+from app.models.audit_log import AuditLog
+from app.models.document import Document
+from app.models.integration_activity import IntegrationActivity
+from app.models.package_promotion import PackagePromotion
+from app.models.promo_code import PromoCode
+from app.models.tenant_payment_activity_log import TenantPaymentActivityLog
+from app.utils.package_promotions import (
+    compute_effective_prices_for_list_price,
+    infer_package_promotion_for_target_monthly,
+    is_promotion_usable,
+    utc_now_naive,
+)
 from app.utils.admin_auth import require_permission
 from app.utils.audit import log_admin_action
 from app.utils.plan_limits import merge_feature_limits_from_builder, enrich_plan_dict
+from app.utils.name_split import split_full_name
 from app.config import get_settings
 
 settings = get_settings()
@@ -25,11 +39,237 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+# Legend for the admin "Stripe gateway log" table (order_logs-style columns; Stripe-only stack).
+_GATEWAY_TABLE_LEGEND = {
+    "column_names_match": "stripe_gateway_order_logs",
+    "columns": [
+        {"name": "log_id", "description": "Stable unique id for this log row (UUID as text)."},
+        {"name": "order_id", "description": "Stripe subscription id when the tenant has one; otherwise the tenant id (same as the Order id shown in admin)."},
+        {"name": "customer_id", "description": "Tenant (account) id — the customer record this checkout belongs to."},
+        {"name": "category", "description": "Reserved for future use; left empty."},
+        {"name": "scope", "description": "Rough channel: stripe_webhook, checkout_client, or an API path fragment."},
+        {"name": "method", "description": "Main label: Stripe event type, checkout step name, or API summary."},
+        {"name": "url", "description": "Logical endpoint: Stripe event URL, your billing route, or checkout journey path."},
+        {"name": "headers", "description": "Not stored today; empty."},
+        {"name": "request_data", "description": "JSON sent or received (webhook body, API request, or client checkout step payload)."},
+        {"name": "response_data", "description": "JSON outcome (handler result, HTTP response, or Stripe object echo)."},
+        {"name": "date_added", "description": "When the row was created."},
+        {"name": "date_modified", "description": "Same as date_added (rows are append-only)."},
+    ],
+    "stripe_checkout_phases": [
+        {
+            "title": "Start checkout",
+            "stripe": "Customer begins on your site; you may create a Stripe Checkout Session or collect card with Elements.",
+            "logged_as": "checkout_journey (e.g. checkout_opened, going_to_stripe) and/or billing_api POST /billing/create-checkout.",
+        },
+        {
+            "title": "Return / confirmation",
+            "stripe": "After payment, Stripe sends webhooks with session, subscription, invoice, or payment_intent payloads.",
+            "logged_as": "scope stripe_webhook; method = event type (e.g. checkout.session.completed).",
+        },
+        {
+            "title": "Charge / subscription active",
+            "stripe": "Successful charge and subscription state updates in Stripe.",
+            "logged_as": "checkout.session.completed, invoice.payment_succeeded, payment_intent.succeeded; or billing_api subscribe success.",
+        },
+    ],
+}
 
-def _fetch_stripe_payment_details(stripe_customer_id: Optional[str]) -> dict:
+
+def _json_cell(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, (dict, list)):
+        try:
+            return json.dumps(val, default=str)
+        except Exception:
+            return str(val)
+    return str(val)
+
+
+def _stripe_gateway_log_row(tenant: Tenant, r: TenantPaymentActivityLog) -> Dict[str, Any]:
+    """One row for the admin Stripe gateway log table (order_logs-style export columns)."""
+    hp_raw = r.http_path or ""
+    hp = hp_raw.lower()
+    st = (r.stripe_event_type or "").strip()
+    summ = (r.summary or "").strip()
+    base = (settings.WEBHOOK_BASE_URL or "").rstrip("/")
+
+    if hp and "webhook" in hp:
+        scope = "stripe_webhook"
+        path = hp_raw or "/billing/webhook"
+        url = f"{base}{path}" if base else f"POST {path}"
+    elif r.log_kind == "checkout_journey":
+        scope = "checkout_client"
+        path = hp_raw or "/billing/checkout-journey"
+        url = f"{base}{path}" if base else f"POST {path}"
+    elif hp_raw.strip():
+        scope = hp_raw[:500]
+        url = f"{base}{hp_raw}" if base else f"POST {hp_raw}"
+    else:
+        scope = (r.log_kind or "")[:500]
+        url = f"{base}/billing" if base else "POST /billing"
+
+    if st:
+        method = st[:500]
+        if "webhook" not in hp:
+            eid = (r.stripe_event_id or "").strip()
+            url = "https://api.stripe.com/v1/events" + (f"/{eid}" if eid else "")
+    elif summ:
+        method = summ[:500]
+    else:
+        method = (r.log_kind or "log")[:500]
+
+    ca = r.created_at.isoformat() + "Z" if r.created_at else None
+
+    return {
+        "log_id": str(r.id),
+        "order_id": tenant.stripe_subscription_id or str(tenant.id),
+        "customer_id": str(tenant.id),
+        "category": "",
+        "scope": scope,
+        "method": method,
+        "url": url,
+        "headers": "",
+        "request_data": _json_cell(r.request_body),
+        "response_data": _json_cell(r.response_body),
+        "date_added": ca,
+        "date_modified": ca,
+    }
+
+
+def _payment_logs_already_cover_subscription(rows: list, subscription_id: str) -> bool:
+    """True if stored webhook-style rows already reference this subscription id."""
+    needle = str(subscription_id)
+    for row in rows:
+        et = str(row.get("stripe_event_type") or "")
+        if not et.startswith("customer.subscription."):
+            continue
+        for blob in (row.get("request_body"), row.get("response_body")):
+            if blob is None:
+                continue
+            if isinstance(blob, dict):
+                obj = (blob.get("data") or {}).get("object") or {}
+                if str(obj.get("id") or "") == needle:
+                    return True
+                if str(blob.get("subscription") or "") == needle:
+                    return True
+            try:
+                if needle in json.dumps(blob, default=str):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
+def _stripe_cancel_supplement_rows(tenant: Tenant, payment_activity_logs: list) -> list:
     """
-    Fetch the default payment method from Stripe for a customer.
-    Returns a dict with card details, billing address, etc.
+    Log/history is normally fed by Stripe webhooks. If the terminal never shows POST /api/billing/webhook,
+    cancellations still exist in Stripe — list canceled subscriptions for this customer and surface them
+    here (deduped against rows that already came from webhooks).
+    """
+    cid = (tenant.stripe_customer_id or "").strip()
+    if not cid or not (settings.STRIPE_SECRET_KEY or "").strip():
+        return []
+    try:
+        import stripe as stripe_lib
+
+        stripe_lib.api_key = settings.STRIPE_SECRET_KEY
+        out: list = []
+        for sub in stripe_lib.Subscription.list(customer=cid, status="canceled", limit=30).auto_paging_iter():
+            if len(out) >= 20:
+                break
+            sub_d = sub.to_dict() if hasattr(sub, "to_dict") else dict(sub)
+            sid = sub_d.get("id")
+            if not sid:
+                continue
+            if _payment_logs_already_cover_subscription(payment_activity_logs, str(sid)):
+                continue
+            ended_ts = sub_d.get("ended_at") or sub_d.get("canceled_at")
+            if ended_ts:
+                ca = datetime.fromtimestamp(int(ended_ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            else:
+                ca = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            cap = sub_d.get("cancel_at_period_end")
+            st = sub_d.get("status") or "canceled"
+            desc_bits = [
+                "Stripe shows this subscription as ended. This line was added from a live Stripe lookup while "
+                "opening this order, because no webhook log for this subscription id was stored yet.",
+            ]
+            if cap:
+                desc_bits.append("It was scheduled to cancel at period end.")
+            desc_bits.append(f"Stripe status: {st}.")
+            out.append(
+                {
+                    "id": f"stripe-live-{sid}",
+                    "log_kind": "payment_leave",
+                    "stripe_event_id": None,
+                    "stripe_event_type": "stripe_api.subscription.canceled",
+                    "summary": f"Stripe live: subscription {sid} ({st})",
+                    "audience_title": "Subscription canceled (read from Stripe)",
+                    "audience_description": " ".join(desc_bits)[:7900],
+                    "request_body": {
+                        "source": "stripe_subscription_list",
+                        "subscription_id": sid,
+                        "status": st,
+                        "cancel_at_period_end": cap,
+                        "canceled_at": sub_d.get("canceled_at"),
+                        "ended_at": sub_d.get("ended_at"),
+                    },
+                    "response_body": None,
+                    "http_path": "stripe.Subscription.list(status=canceled)",
+                    "http_status": 200,
+                    "error_message": None,
+                    "created_at": ca,
+                }
+            )
+        return out
+    except Exception as ex:
+        logger.debug("stripe cancel supplement skipped: %s", ex)
+        return []
+
+
+def _apply_stripe_payment_method_to_result(result: dict, pm: dict) -> None:
+    """Merge card + billing fields from a Stripe PaymentMethod, Card, or legacy source dict."""
+    pm_type = pm.get("type", pm.get("object", "card"))
+    result["type"] = pm_type
+    card = pm.get("card") or (pm if pm.get("brand") else {})
+    if card:
+        result["card_brand"] = card.get("brand")
+        result["card_last4"] = card.get("last4")
+        result["card_exp_month"] = card.get("exp_month")
+        result["card_exp_year"] = card.get("exp_year")
+        result["card_funding"] = card.get("funding")
+        result["card_country"] = card.get("country")
+        result["card_network"] = card.get("networks", {}).get("preferred") if isinstance(card.get("networks"), dict) else None
+        result["card_checks"] = card.get("checks") or {}
+    billing = pm.get("billing_details") or {}
+    result["billing_name"] = billing.get("name")
+    result["billing_email"] = billing.get("email")
+    result["billing_phone"] = billing.get("phone")
+    addr = billing.get("address") or {}
+    result["billing_address"] = {
+        "line1": addr.get("line1"),
+        "line2": addr.get("line2"),
+        "city": addr.get("city"),
+        "state": addr.get("state"),
+        "postal_code": addr.get("postal_code"),
+        "country": addr.get("country"),
+    }
+
+
+def _fetch_stripe_payment_details(
+    stripe_customer_id: Optional[str],
+    stripe_subscription_id: Optional[str] = None,
+) -> dict:
+    """
+    Fetch payment method details from Stripe for admin UI (card last4, billing, last invoice).
+
+    Order of resolution:
+    1. Customer invoice_settings.default_payment_method and legacy default_source
+    2. Subscription default_payment_method (Checkout often sets PM here but not on the customer)
+    3. First card PaymentMethod attached to the customer
+
     Returns an empty dict if Stripe is not configured or the call fails.
     """
     if not stripe_customer_id or not settings.STRIPE_SECRET_KEY:
@@ -63,31 +303,37 @@ def _fetch_stripe_payment_details(stripe_customer_id: Optional[str]) -> dict:
         }
 
         if pm:
-            pm_type = pm.get("type", pm.get("object", "card"))
-            result["type"] = pm_type
-            card = pm.get("card") or (pm if pm.get("brand") else {})
-            if card:
-                result["card_brand"] = card.get("brand")
-                result["card_last4"] = card.get("last4")
-                result["card_exp_month"] = card.get("exp_month")
-                result["card_exp_year"] = card.get("exp_year")
-                result["card_funding"] = card.get("funding")
-                result["card_country"] = card.get("country")
-                result["card_network"] = card.get("networks", {}).get("preferred") if isinstance(card.get("networks"), dict) else None
-                result["card_checks"] = card.get("checks") or {}
-            billing = pm.get("billing_details") or {}
-            result["billing_name"] = billing.get("name")
-            result["billing_email"] = billing.get("email")
-            result["billing_phone"] = billing.get("phone")
-            addr = billing.get("address") or {}
-            result["billing_address"] = {
-                "line1": addr.get("line1"),
-                "line2": addr.get("line2"),
-                "city": addr.get("city"),
-                "state": addr.get("state"),
-                "postal_code": addr.get("postal_code"),
-                "country": addr.get("country"),
-            }
+            _apply_stripe_payment_method_to_result(result, pm)
+
+        # Hosted Checkout / subscriptions: PM is often on the subscription only.
+        if not result.get("card_last4") and stripe_subscription_id:
+            try:
+                sub = stripe_lib.Subscription.retrieve(
+                    stripe_subscription_id,
+                    expand=["default_payment_method"],
+                )
+                spm = sub.get("default_payment_method")
+                if isinstance(spm, str) and spm:
+                    spm = stripe_lib.PaymentMethod.retrieve(spm)
+                if isinstance(spm, dict):
+                    _apply_stripe_payment_method_to_result(result, spm)
+            except Exception as sub_exc:
+                logger.debug(
+                    "Stripe subscription payment method for %s: %s",
+                    stripe_subscription_id,
+                    sub_exc,
+                )
+
+        # Any card attached to the customer (not necessarily default on invoice settings)
+        if not result.get("card_last4") and stripe_customer_id:
+            try:
+                pml = stripe_lib.PaymentMethod.list(customer=stripe_customer_id, type="card", limit=5)
+                for row in pml.get("data") or []:
+                    if isinstance(row, dict) and row.get("card"):
+                        _apply_stripe_payment_method_to_result(result, row)
+                        break
+            except Exception as pm_exc:
+                logger.debug("Stripe PaymentMethod.list for %s: %s", stripe_customer_id, pm_exc)
 
         # Fetch last invoice for billing date and amount
         try:
@@ -109,6 +355,74 @@ def _fetch_stripe_payment_details(stripe_customer_id: Optional[str]) -> dict:
         return {}
 
 
+def _fetch_stripe_subscription_summary(stripe_subscription_id: Optional[str]) -> Optional[dict]:
+    """Current billing period end and optional active Stripe coupon on the subscription."""
+    if not stripe_subscription_id or not settings.STRIPE_SECRET_KEY:
+        return None
+    try:
+        import stripe as stripe_lib
+        stripe_lib.api_key = settings.STRIPE_SECRET_KEY
+        sub = stripe_lib.Subscription.retrieve(
+            stripe_subscription_id,
+            expand=["discount.coupon"],
+        )
+        out: dict = {
+            "status": sub["status"],
+            "current_period_start": sub["current_period_start"],
+            "current_period_end": sub["current_period_end"],
+            "cancel_at_period_end": bool(sub["cancel_at_period_end"]),
+            "discount_coupon": None,
+        }
+        disc = sub.get("discount")
+        if isinstance(disc, dict):
+            coup = disc.get("coupon")
+            if isinstance(coup, dict):
+                out["discount_coupon"] = {
+                    "id": coup.get("id"),
+                    "name": coup.get("name"),
+                    "percent_off": coup.get("percent_off"),
+                    "amount_off": coup.get("amount_off"),
+                    "currency": (coup.get("currency") or "usd").upper(),
+                }
+        return out
+    except Exception as exc:
+        logger.warning("Stripe subscription fetch failed for %s: %s", stripe_subscription_id, exc)
+        return None
+
+
+def _fetch_stripe_invoice_history(stripe_customer_id: Optional[str], limit: int = 24) -> list:
+    """Recent paid/open invoices for admin payment history."""
+    if not stripe_customer_id or not settings.STRIPE_SECRET_KEY:
+        return []
+    try:
+        import stripe as stripe_lib
+        stripe_lib.api_key = settings.STRIPE_SECRET_KEY
+        invoices = stripe_lib.Invoice.list(customer=stripe_customer_id, limit=limit)
+        out = []
+        for inv in invoices.get("data", []) or []:
+            tda = inv.get("total_discount_amounts") or []
+            disc_cents = 0
+            if isinstance(tda, list):
+                for row in tda:
+                    if isinstance(row, dict):
+                        disc_cents += int(row.get("amount") or 0)
+            discount_total = round(disc_cents / 100.0, 2) if disc_cents else None
+            out.append({
+                "id": inv.get("id"),
+                "number": inv.get("number"),
+                "amount_paid": (inv.get("amount_paid") or 0) / 100.0,
+                "currency": (inv.get("currency") or "usd").upper(),
+                "status": inv.get("status"),
+                "created": inv.get("created"),
+                "hosted_invoice_url": inv.get("hosted_invoice_url"),
+                "discount_total": discount_total,
+            })
+        return out
+    except Exception as exc:
+        logger.warning("Stripe invoice list failed for %s: %s", stripe_customer_id, exc)
+        return []
+
+
 def _merge_builder_snap_live(snap_lines: list, live_lines: list) -> list:
     """Merge package builder lines: snapshot wins, fill missing data_limit from live plan."""
     snap_lines = snap_lines or []
@@ -128,65 +442,8 @@ def _merge_builder_snap_live(snap_lines: list, live_lines: list) -> list:
     return out
 
 
-@router.get("/subscriptions")
-def list_subscriptions(
-    admin: AdminUser = Depends(require_permission("billing")),
-    db: Session = Depends(get_db),
-):
-    tenants = db.query(Tenant).order_by(Tenant.created_at.desc()).all()
-    plans = {p.slug: p for p in db.query(Plan).all()}
-    now = datetime.utcnow()
-    current_month = now.strftime("%Y-%m")
-
-    result = []
-    for t in tenants:
-        plan = plans.get(t.subscription_plan)
-        usage = db.query(TenantUsage).filter(
-            TenantUsage.tenant_id == t.id, TenantUsage.month_year == current_month
-        ).first()
-
-        payment_method = "none"
-        if t.stripe_subscription_id:
-            payment_method = "stripe"
-        elif t.stripe_customer_id:
-            payment_method = "stripe"
-
-        snap = t.subscription_plan_snapshot if isinstance(t.subscription_plan_snapshot, dict) else None
-        pid = (snap or {}).get("plan_id") if snap else None
-        if not pid and plan:
-            pid = str(plan.id)
-        result.append({
-            "id": str(t.id),
-            "order_id": t.stripe_subscription_id or str(t.id),
-            "plan_id": pid,
-            "name": t.name,
-            "subscription_plan": t.subscription_plan,
-            "plan_name": plan.name if plan else t.subscription_plan,
-            "price": plan.price_monthly if plan else 0,
-            "stripe_customer_id": t.stripe_customer_id,
-            "stripe_subscription_id": t.stripe_subscription_id,
-            "payment_method": payment_method,
-            "is_active": t.is_active,
-            "calls_used": usage.calls_count if usage else 0,
-            "calls_limit": plan.max_calls_per_month if plan else 0,
-            "docs_used": usage.documents_count if usage else 0,
-            "docs_limit": plan.max_documents if plan else 0,
-            "tokens_used": usage.tokens_used if usage else 0,
-            "created_at": t.created_at.isoformat() if t.created_at else None,
-        })
-    return result
-
-
-@router.get("/subscriptions/{tenant_id}")
-def subscription_detail(
-    tenant_id: str,
-    admin: AdminUser = Depends(require_permission("billing")),
-    db: Session = Depends(get_db),
-):
-    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
-    if not tenant:
-        raise HTTPException(404, "Tenant not found")
-
+def plan_purchased_usage_for_tenant(db: Session, tenant: Tenant) -> dict:
+    """Plan snapshot + merged builder lines + monthly usage (admin tenant & subscription detail)."""
     plan = db.query(Plan).filter(Plan.slug == tenant.subscription_plan).first()
     now = datetime.utcnow()
     current_month = now.strftime("%Y-%m")
@@ -194,33 +451,7 @@ def subscription_detail(
         TenantUsage.tenant_id == tenant.id, TenantUsage.month_year == current_month
     ).first()
 
-    all_usage = db.query(TenantUsage).filter(
-        TenantUsage.tenant_id == tenant.id
-    ).order_by(TenantUsage.month_year.desc()).limit(12).all()
-
-    total_calls_ever = db.query(func.count(Call.id)).filter(Call.tenant_id == tenant.id).scalar() or 0
-    total_calls_completed = db.query(func.count(Call.id)).filter(
-        Call.tenant_id == tenant.id, Call.status == "completed"
-    ).scalar() or 0
-    total_inbound = db.query(func.count(Call.id)).filter(
-        Call.tenant_id == tenant.id, Call.direction == "inbound"
-    ).scalar() or 0
-
-    user_count = db.query(func.count(User.id)).filter(User.tenant_id == tenant.id).scalar() or 0
-
-    price = plan.price_monthly if plan else 0
-    months_active = len(all_usage) if all_usage else 1
-    total_spent = round(price * months_active, 2)
-
-    payment_method = "none"
-    if tenant.stripe_subscription_id:
-        payment_method = "stripe"
-    elif tenant.stripe_customer_id:
-        payment_method = "stripe"
-
     snap = tenant.subscription_plan_snapshot if isinstance(tenant.subscription_plan_snapshot, dict) else None
-    plan_id_str = (snap or {}).get("plan_id") or (str(plan.id) if plan else None)
-
     live_builder: list = []
     live_fl: dict = {}
     if plan:
@@ -232,10 +463,17 @@ def subscription_detail(
     if not isinstance(snap_fl, dict):
         snap_fl = {}
 
-    merged_builder = _merge_builder_snap_live(snap_builder, live_builder)
-    combined_fl = {**(live_fl or {}), **(snap_fl or {})}
-    merged_feature_limits = merge_feature_limits_from_builder(merged_builder, combined_fl)
+    # When the subscription snapshot includes package builder lines, that is the full entitlement
+    # (do not merge in live catalog lines the customer did not purchase).
+    if isinstance(snap_builder, list) and len(snap_builder) > 0:
+        merged_builder = snap_builder
+        merged_feature_limits = merge_feature_limits_from_builder(snap_builder, snap_fl)
+    else:
+        merged_builder = _merge_builder_snap_live(snap_builder, live_builder)
+        combined_fl = {**(live_fl or {}), **(snap_fl or {})}
+        merged_feature_limits = merge_feature_limits_from_builder(merged_builder, combined_fl)
 
+    price = plan.price_monthly if plan else 0
     plan_payload = {
         "id": str(plan.id) if plan else None,
         "slug": plan.slug if plan else tenant.subscription_plan,
@@ -261,6 +499,655 @@ def subscription_detail(
         plan_payload["feature_limits"] = {}
         plan_payload["builder_line_items"] = []
 
+    purchased = {
+        "snapshot": snap,
+        "builder_line_items": merged_builder,
+        "feature_limits": merged_feature_limits,
+        "billing_period_months": (snap or {}).get("billing_period_months"),
+    }
+
+    cu = {
+        "month": current_month,
+        "calls_used": current_usage.calls_count if current_usage else 0,
+        "calls_limit": plan.max_calls_per_month if plan else 0,
+        "calls_remaining": max((plan.max_calls_per_month if plan else 0) - (current_usage.calls_count if current_usage else 0), 0),
+        "documents_used": current_usage.documents_count if current_usage else 0,
+        "documents_limit": plan.max_documents if plan else 0,
+        "documents_remaining": max((plan.max_documents if plan else 0) - (current_usage.documents_count if current_usage else 0), 0),
+        "tokens_used": current_usage.tokens_used if current_usage else 0,
+    }
+
+    return {
+        "plan": plan_payload,
+        "purchased": purchased,
+        "current_usage": cu,
+    }
+
+
+@router.get("/subscriptions")
+def list_subscriptions(
+    admin: AdminUser = Depends(require_permission("billing")),
+    db: Session = Depends(get_db),
+):
+    tenants = db.query(Tenant).order_by(Tenant.created_at.desc()).all()
+    plans = {p.slug: p for p in db.query(Plan).all()}
+    now = datetime.utcnow()
+    current_month = now.strftime("%Y-%m")
+
+    tenant_ids = [t.id for t in tenants]
+    primary_raw: dict = {}
+    if tenant_ids:
+        admins = (
+            db.query(User)
+            .filter(User.tenant_id.in_(tenant_ids), User.role == "admin")
+            .order_by(User.tenant_id, User.created_at.asc())
+            .all()
+        )
+        for u in admins:
+            if u.tenant_id not in primary_raw:
+                primary_raw[u.tenant_id] = u.full_name
+
+    result = []
+    for t in tenants:
+        plan = plans.get(t.subscription_plan)
+        usage = db.query(TenantUsage).filter(
+            TenantUsage.tenant_id == t.id, TenantUsage.month_year == current_month
+        ).first()
+
+        payment_method = "none"
+        if t.stripe_subscription_id:
+            payment_method = "stripe"
+        elif t.stripe_customer_id:
+            payment_method = "stripe"
+
+        snap = t.subscription_plan_snapshot if isinstance(t.subscription_plan_snapshot, dict) else None
+        pid = (snap or {}).get("plan_id") if snap else None
+        if not pid and plan:
+            pid = str(plan.id)
+        raw_name = primary_raw.get(t.id) or t.name
+        first_name, last_name = split_full_name(raw_name)
+        snap_name = (snap or {}).get("plan_name") if snap else None
+        if isinstance(snap_name, str):
+            snap_name = snap_name.strip() or None
+        slug = (t.subscription_plan or "").strip()
+        # DB default is often "free" with no Plan row — do not surface as a named package in admin lists.
+        if not plan and not snap_name and slug in ("", "free"):
+            display_plan_name = "—"
+        else:
+            display_plan_name = (plan.name if plan else None) or snap_name or slug or "—"
+        raw_pm = (snap or {}).get("price_monthly") if snap else None
+        snap_price = float(raw_pm) if isinstance(raw_pm, (int, float)) else None
+        if plan is not None:
+            list_price = float(plan.price_monthly or 0)
+        elif snap_price is not None:
+            list_price = snap_price
+        else:
+            list_price = 0.0
+        result.append({
+            "id": str(t.id),
+            "order_id": t.stripe_subscription_id or str(t.id),
+            "plan_id": pid,
+            "name": t.name,
+            "first_name": first_name,
+            "last_name": last_name,
+            "subscription_plan": t.subscription_plan,
+            "plan_name": display_plan_name,
+            "price": list_price,
+            "stripe_customer_id": t.stripe_customer_id,
+            "stripe_subscription_id": t.stripe_subscription_id,
+            "payment_method": payment_method,
+            "is_active": t.is_active,
+            "calls_used": usage.calls_count if usage else 0,
+            "calls_limit": plan.max_calls_per_month if plan else 0,
+            "docs_used": usage.documents_count if usage else 0,
+            "docs_limit": plan.max_documents if plan else 0,
+            "tokens_used": usage.tokens_used if usage else 0,
+            "created_at": t.created_at.isoformat() if t.created_at else None,
+        })
+    return result
+
+
+def _algebraic_split_package_promo_vs_coupon(
+    db: Session,
+    snap: Optional[Dict[str, Any]],
+    list_m: float,
+    bpm: int,
+    cycle_disc: float,
+) -> Optional[tuple[float, float, Optional[str], Optional[str]]]:
+    """
+    Snapshot has an admin coupon id but no package promotion id/name (common after Stripe-only sync).
+    Checkout applies the coupon to the invoice total *after* package promotions; invert that rule to
+    recover how much of cycle_disc is package vs coupon so admin Totals / Discounts stay accurate.
+
+    Returns (promotion_discount_cycle, coupon_discount_cycle, inferred_promo_id, inferred_promo_name).
+    """
+    cid = (snap or {}).get("checkout_coupon_id")
+    if not cid or not str(cid).strip():
+        return None
+    try:
+        coupon = db.query(PromoCode).filter(PromoCode.id == UUID(str(cid).strip())).first()
+    except Exception:
+        return None
+    if not coupon or coupon.discount_value is None:
+        return None
+
+    months_i = max(1, int(bpm))
+    try:
+        cycle_list_f = round(float(list_m) * months_i, 2)
+        cd = round(float(cycle_disc), 2)
+    except (TypeError, ValueError):
+        return None
+    if cd <= 0.02:
+        return None
+
+    cycle_eff_f = round(cycle_list_f - cd, 2)
+    if cycle_eff_f < -0.02:
+        return None
+    cycle_eff_f = max(0.0, cycle_eff_f)
+
+    dv = float(coupon.discount_value)
+    dt = (coupon.discount_type or "percent").strip().lower()
+
+    if dt in ("percent", "percentage", "pct"):
+        if not (0 < dv < 100):
+            return None
+        factor = 1.0 - dv / 100.0
+        if factor < 1e-6:
+            return None
+        post_promo_cycle = cycle_eff_f / factor
+    else:
+        off = dv * float(months_i)
+        post_promo_cycle = cycle_eff_f + off
+
+    if post_promo_cycle > cycle_list_f + 0.05:
+        return None
+    promo_part = max(0.0, round(cycle_list_f - post_promo_cycle, 2))
+    coupon_part = max(0.0, round(cd - promo_part, 2))
+    if promo_part < 0.02 or coupon_part < 0.02:
+        return None
+
+    inf_id: Optional[str] = None
+    inf_name: Optional[str] = None
+    pid = (snap or {}).get("plan_id")
+    if pid:
+        try:
+            plan_row = db.query(Plan).filter(Plan.id == UUID(str(pid))).first()
+        except Exception:
+            plan_row = None
+        if plan_row:
+            post_m = post_promo_cycle / float(months_i)
+            try:
+                from app.api.billing import _get_plans_dict, _sale_price_for_checkout_interval
+
+                plans_blob = _get_plans_dict(db)
+                pdata = plans_blob.get(plan_row.slug) if plans_blob else None
+                sale_cap = (
+                    float(_sale_price_for_checkout_interval(pdata, months_i))
+                    if pdata is not None
+                    else float(list_m)
+                )
+                prx = infer_package_promotion_for_target_monthly(
+                    db, plan_row, months_i, float(list_m), sale_cap, post_m
+                )
+                if prx:
+                    inf_id = str(prx.id)
+                    inf_name = ((prx.name or "").strip() or None)
+            except Exception:
+                logger.debug("infer package promotion after algebraic split failed", exc_info=True)
+
+    if not inf_name:
+        inf_name = "Package promotion"
+
+    return (promo_part, coupon_part, inf_id, inf_name)
+
+
+def _subscription_totals_discount_breakdown(
+    db: Session,
+    snap: Optional[Dict[str, Any]],
+    list_m: float,
+    bpm: int,
+    cycle_disc: float,
+) -> Dict[str, Any]:
+    """
+    Split per-invoice cycle discount into package promotion vs coupon code for the admin Totals UI.
+    Falls back to a single "other" bucket when the snapshot has no promo/coupon metadata.
+    """
+    promo_raw = (snap or {}).get("checkout_package_promotion_name")
+    promo_name = (str(promo_raw).strip() if promo_raw is not None else "") or None
+    promo_id = (snap or {}).get("checkout_package_promotion_id")
+    if not promo_name and promo_id:
+        try:
+            prow = db.query(PackagePromotion).filter(PackagePromotion.id == UUID(str(promo_id))).first()
+            if prow and (prow.name or "").strip():
+                promo_name = prow.name.strip()
+        except Exception:
+            logger.debug("Could not resolve package promotion name from id for totals", exc_info=True)
+    coupon_code = (snap or {}).get("checkout_coupon_code")
+    promo_entered = (snap or {}).get("checkout_promo_code_entered")
+    coupon_id_raw = (snap or {}).get("checkout_coupon_id")
+    has_verified_admin_coupon = bool(coupon_id_raw and str(coupon_id_raw).strip())
+
+    # Label for Totals "coupon" row: only when an admin promo_codes row was applied (id on snapshot).
+    # Do NOT treat checkout_promo_code_entered alone as a coupon — it may be a typo, plan slug, or
+    # package-promo name attempt, and would wrongly attribute 100% of cycle discount to "coupon".
+    coupon_label: Optional[str] = None
+    if has_verified_admin_coupon:
+        if coupon_code and str(coupon_code).strip():
+            coupon_label = str(coupon_code).strip()
+        elif promo_entered and str(promo_entered).strip():
+            coupon_label = str(promo_entered).strip()
+
+    cd = round(float(cycle_disc), 2)
+    base = {
+        "promotion_name": promo_name,
+        "promotion_discount_cycle": None,
+        "coupon_label": coupon_label,
+        "coupon_discount_cycle": None,
+        "other_discount_cycle": None,
+    }
+    if cd <= 0.0:
+        return base
+
+    # Treat as package-promo order when id or name exists (name alone failed when coupon path omitted frozen name).
+    has_promo = bool((promo_name or "").strip()) or bool(promo_id and str(promo_id).strip())
+    has_coupon = has_verified_admin_coupon
+
+    promo_disc: Optional[float] = None
+    coupon_disc: Optional[float] = None
+    inferred_promo_id: Optional[str] = None
+    inferred_promo_name: Optional[str] = None
+
+    if has_promo and not has_coupon:
+        promo_disc = cd
+    elif has_coupon and not has_promo:
+        alt = _algebraic_split_package_promo_vs_coupon(db, snap, list_m, bpm, cd)
+        if alt:
+            promo_disc, coupon_disc, inferred_promo_id, inferred_promo_name = alt
+        else:
+            coupon_disc = cd
+    elif has_promo and has_coupon:
+        sale_after_promo = float(list_m)
+        if promo_id:
+            try:
+                pr = db.query(PackagePromotion).filter(PackagePromotion.id == UUID(str(promo_id))).first()
+                if pr:
+                    sale_after_promo = float(
+                        compute_effective_prices_for_list_price(pr, float(list_m), str(bpm))
+                    )
+            except Exception:
+                logger.debug("Package promotion id invalid for totals breakdown", exc_info=True)
+        promo_part = max(0.0, round((float(list_m) - sale_after_promo) * bpm, 2))
+        coupon_part = max(0.0, round(cd - promo_part, 2))
+        if promo_part < 1e-6 and cd > 1e-6:
+            promo_part = round(cd / 2.0, 2)
+            coupon_part = round(cd - promo_part, 2)
+        promo_disc = promo_part
+        coupon_disc = coupon_part
+    else:
+        base["other_discount_cycle"] = cd
+        return base
+
+    attributed = round((promo_disc or 0.0) + (coupon_disc or 0.0), 2)
+    other: Optional[float] = None
+    if cd - attributed > 0.02:
+        other = round(cd - attributed, 2)
+
+    out = {
+        **base,
+        "promotion_discount_cycle": round(promo_disc, 2) if promo_disc is not None and promo_disc > 1e-6 else None,
+        "coupon_discount_cycle": round(coupon_disc, 2) if coupon_disc is not None and coupon_disc > 1e-6 else None,
+        "other_discount_cycle": other,
+    }
+    if inferred_promo_id or inferred_promo_name:
+        out["inferred_package_promotion_id"] = inferred_promo_id
+        out["inferred_package_promotion_name"] = inferred_promo_name
+    # Totals UI requires a label whenever we attribute $ to package promotion.
+    if out.get("promotion_discount_cycle") and not (out.get("promotion_name") or "").strip():
+        out["promotion_name"] = ((promo_name or "").strip() or (inferred_promo_name or "").strip() or "Package promotion")
+    return out
+
+
+def _package_promotion_admin_dict(pr: PackagePromotion) -> Dict[str, Any]:
+    """Serialize a PackagePromotion for admin Discounts UI (rules, not purchase proof)."""
+    return {
+        "id": str(pr.id),
+        "name": pr.name,
+        "discount_mode": pr.discount_mode,
+        "discount_percent_monthly": pr.discount_percent_monthly,
+        "discount_percent_annually": pr.discount_percent_annually,
+        "discount_amount_monthly": pr.discount_amount_monthly,
+        "discount_amount_annually": pr.discount_amount_annually,
+        "promo_price_monthly": pr.promo_price_monthly,
+        "promo_price_annually": pr.promo_price_annually,
+        "period_discounts": pr.period_discounts if isinstance(pr.period_discounts, dict) else None,
+    }
+
+
+@router.get("/subscriptions/{tenant_id}")
+def subscription_detail(
+    tenant_id: str,
+    admin: AdminUser = Depends(require_permission("billing")),
+    db: Session = Depends(get_db),
+):
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(404, "Tenant not found")
+
+    # If Stripe has paid subscriptions but DB never got checkout.webhook (wrong URL/secret) or apply failed,
+    # rebuild plan + snapshot from Stripe so Order info / Totals / Discounts match invoices.
+    if tenant.stripe_customer_id and (
+        (tenant.subscription_plan or "free") == "free"
+        or tenant.subscription_plan_snapshot is None
+        or not tenant.stripe_subscription_id
+    ):
+        try:
+            from app.services.stripe_tenant_sync import sync_tenant_plan_from_stripe
+
+            if sync_tenant_plan_from_stripe(db, tenant):
+                db.refresh(tenant)
+        except Exception as ex:
+            logger.warning("stripe_tenant_sync on subscription_detail: %s", ex)
+
+    pu = plan_purchased_usage_for_tenant(db, tenant)
+    plan_payload = pu["plan"]
+    purchased_payload = pu["purchased"]
+    current_usage_dict = pu["current_usage"]
+
+    snap = tenant.subscription_plan_snapshot if isinstance(tenant.subscription_plan_snapshot, dict) else None
+    plan_id_str = (snap or {}).get("plan_id") or (plan_payload.get("id") or None)
+
+    all_usage = db.query(TenantUsage).filter(
+        TenantUsage.tenant_id == tenant.id
+    ).order_by(TenantUsage.month_year.desc()).limit(12).all()
+
+    total_calls_ever = db.query(func.count(Call.id)).filter(Call.tenant_id == tenant.id).scalar() or 0
+    total_calls_completed = db.query(func.count(Call.id)).filter(
+        Call.tenant_id == tenant.id, Call.status == "completed"
+    ).scalar() or 0
+    total_inbound = db.query(func.count(Call.id)).filter(
+        Call.tenant_id == tenant.id, Call.direction == "inbound"
+    ).scalar() or 0
+
+    user_count = db.query(func.count(User.id)).filter(User.tenant_id == tenant.id).scalar() or 0
+
+    # Prefer purchase-time amount from snapshot (post-promo per billing period), not live catalog price.
+    raw_snap_price = (snap or {}).get("price_monthly") if snap else None
+    if isinstance(raw_snap_price, (int, float)):
+        price = float(raw_snap_price)
+    else:
+        price = float(plan_payload.get("price_monthly") or 0)
+    months_active = len(all_usage) if all_usage else 1
+    total_spent = round(price * months_active, 2)
+
+    payment_method = "none"
+    if tenant.stripe_subscription_id:
+        payment_method = "stripe"
+    elif tenant.stripe_customer_id:
+        payment_method = "stripe"
+
+    primary_admin = (
+        db.query(User)
+        .filter(User.tenant_id == tenant.id, User.role == "admin")
+        .order_by(User.created_at.asc())
+        .first()
+    )
+    raw_client_name = primary_admin.full_name if primary_admin else tenant.name
+    client_first, client_last = split_full_name(raw_client_name)
+    client_email = primary_admin.email if primary_admin else None
+
+    invoice_history = _fetch_stripe_invoice_history(tenant.stripe_customer_id)
+    stripe_subscription = _fetch_stripe_subscription_summary(tenant.stripe_subscription_id)
+
+    list_m = float((snap or {}).get("list_price_monthly") or plan_payload.get("price_monthly") or 0)
+    eff_m = float((snap or {}).get("price_monthly") or plan_payload.get("price_monthly") or 0)
+    bpm = int((snap or {}).get("billing_period_months") or purchased_payload.get("billing_period_months") or 1)
+    if bpm < 1:
+        bpm = 1
+    cycle_list = round(list_m * bpm, 2)
+    cycle_eff = round(eff_m * bpm, 2)
+    cycle_disc = round(max(0.0, cycle_list - cycle_eff), 2)
+
+    _bd = _subscription_totals_discount_breakdown(db, snap, list_m, bpm, cycle_disc)
+    inf_pid = _bd.pop("inferred_package_promotion_id", None)
+    inf_pname = _bd.pop("inferred_package_promotion_name", None)
+    totals = {
+        "list_price_monthly": round(list_m, 4),
+        "effective_price_monthly": round(eff_m, 4),
+        "billing_period_months": bpm,
+        "cycle_list_total": cycle_list,
+        "cycle_effective_total": cycle_eff,
+        "cycle_discount_total": cycle_disc,
+        "currency": "USD",
+        **_bd,
+    }
+
+    purchase_discounts = {
+        "billing_mode_label": f"Every {bpm} month(s) per invoice",
+        "checkout_promo_code_entered": (snap or {}).get("checkout_promo_code_entered"),
+        "checkout_coupon_code": (snap or {}).get("checkout_coupon_code"),
+        "checkout_coupon_id": (snap or {}).get("checkout_coupon_id"),
+        "checkout_package_promotion_name": (snap or {}).get("checkout_package_promotion_name"),
+        "checkout_package_promotion_id": (snap or {}).get("checkout_package_promotion_id"),
+        "snapshot_captured_at": (snap or {}).get("captured_at"),
+        # When snapshot has no frozen promo name, show which promotions exist on the package in admin (catalog).
+        "catalog_promotion_names_hint": [],
+        "snapshot_list_price_monthly": None,
+        "snapshot_effective_price_monthly": None,
+        "snapshot_billing_period_months": bpm,
+        "discount_attribution_note": None,
+        "frozen_package_promotion": None,
+        "catalog_promotions_detail": [],
+    }
+    sl = (snap or {}).get("list_price_monthly")
+    se = (snap or {}).get("price_monthly")
+    if isinstance(sl, (int, float)):
+        purchase_discounts["snapshot_list_price_monthly"] = float(sl)
+    elif sl is not None:
+        try:
+            purchase_discounts["snapshot_list_price_monthly"] = float(sl)
+        except (TypeError, ValueError):
+            pass
+    if isinstance(se, (int, float)):
+        purchase_discounts["snapshot_effective_price_monthly"] = float(se)
+    elif se is not None:
+        try:
+            purchase_discounts["snapshot_effective_price_monthly"] = float(se)
+        except (TypeError, ValueError):
+            pass
+
+    snap_plan_nm = (snap or {}).get("plan_name")
+    if isinstance(snap_plan_nm, str) and snap_plan_nm.strip():
+        purchase_discounts["snapshot_plan_name"] = snap_plan_nm.strip()[:300]
+
+    coup_id_raw = (snap or {}).get("checkout_coupon_id")
+    if coup_id_raw and str(coup_id_raw).strip():
+        try:
+            coup_row = db.query(PromoCode).filter(PromoCode.id == UUID(str(coup_id_raw).strip())).first()
+            if coup_row:
+                dn = (coup_row.name or "").strip()
+                purchase_discounts["checkout_coupon_display_name"] = dn or None
+                purchase_discounts["checkout_coupon_discount_type"] = (coup_row.discount_type or "percent").strip().lower()
+                dv = coup_row.discount_value
+                purchase_discounts["checkout_coupon_discount_value"] = float(dv) if dv is not None else None
+        except Exception:
+            logger.debug("Enrich checkout coupon for subscription_detail failed", exc_info=True)
+
+    if inf_pid or inf_pname:
+        purchase_discounts["package_promotion_inferred"] = {"id": inf_pid, "name": inf_pname}
+        if not ((snap or {}).get("checkout_package_promotion_id") or "").strip() and inf_pid:
+            purchase_discounts["checkout_package_promotion_id"] = str(inf_pid)
+        if not ((snap or {}).get("checkout_package_promotion_name") or "").strip() and inf_pname:
+            purchase_discounts["checkout_package_promotion_name"] = str(inf_pname).strip()[:300]
+        if not ((snap or {}).get("checkout_package_promotion_id") or "").strip():
+            purchase_discounts["discount_attribution_note"] = (
+                "Package promotion id/name were inferred from list price, coupon rule, and effective total "
+                "(snapshot lacked checkout_package_promotion_id)."
+            )
+
+    if not ((snap or {}).get("checkout_package_promotion_name") or "").strip():
+        pid = (snap or {}).get("plan_id")
+        if pid:
+            try:
+                prow = db.query(PackagePromotion).filter(
+                    PackagePromotion.plan_id == UUID(str(pid)),
+                    PackagePromotion.is_active == True,
+                ).all()
+                now = utc_now_naive()
+                names = [p.name for p in prow if is_promotion_usable(p, now) and (p.name or "").strip()]
+                purchase_discounts["catalog_promotion_names_hint"] = names[:12]
+            except Exception:
+                pass
+
+    has_frozen_name = bool((purchase_discounts.get("checkout_package_promotion_name") or "").strip())
+    verified_coupon = bool((purchase_discounts.get("checkout_coupon_id") or "").strip())
+    if verified_coupon and not has_frozen_name:
+        purchase_discounts["discount_attribution_note"] = (
+            "Checkout matched the admin coupon (right column). No package promotion name was frozen on the snapshot "
+            "because coupon codes are applied first; catalog promos below are for reference only."
+        )
+    elif (
+        not verified_coupon
+        and (purchase_discounts.get("checkout_promo_code_entered") or "").strip()
+    ):
+        purchase_discounts["discount_attribution_note"] = (
+            "Something was typed in the checkout promo/coupon field, but it did not resolve to an admin coupon "
+            "(no coupon id on the snapshot). Any discount vs list is from package billing prices or a package promotion "
+            "not recorded with name/id here — check Totals and catalog promos below."
+        )
+
+    fpp_id = (snap or {}).get("checkout_package_promotion_id") or inf_pid
+    if fpp_id:
+        try:
+            fp = db.query(PackagePromotion).filter(PackagePromotion.id == UUID(str(fpp_id))).first()
+            if fp:
+                purchase_discounts["frozen_package_promotion"] = _package_promotion_admin_dict(fp)
+                if not (purchase_discounts.get("checkout_package_promotion_name") or "").strip() and (fp.name or "").strip():
+                    purchase_discounts["checkout_package_promotion_name"] = (fp.name or "").strip()[:300]
+        except Exception:
+            pass
+
+    hint_names = purchase_discounts.get("catalog_promotion_names_hint") or []
+    pid_snap = (snap or {}).get("plan_id")
+    if pid_snap and hint_names:
+        try:
+            puid = UUID(str(pid_snap))
+            for nm in hint_names:
+                if not (nm or "").strip():
+                    continue
+                fp = (
+                    db.query(PackagePromotion)
+                    .filter(PackagePromotion.plan_id == puid)
+                    .filter(func.lower(PackagePromotion.name) == (nm or "").strip().lower())
+                    .first()
+                )
+                if fp:
+                    row = _package_promotion_admin_dict(fp)
+                    row["is_catalog_reference"] = True
+                    purchase_discounts["catalog_promotions_detail"].append(row)
+        except Exception:
+            logger.debug("catalog_promotions_detail enrich failed", exc_info=True)
+
+    tid_str = str(tenant.id)
+    audit_rows = (
+        db.query(AuditLog)
+        .filter(AuditLog.target_type == "tenant", AuditLog.target_id == tid_str)
+        .order_by(AuditLog.created_at.desc())
+        .limit(40)
+        .all()
+    )
+    audit_log = [{
+        "id": str(r.id),
+        "admin_email": r.admin_email,
+        "action": r.action,
+        "target_type": r.target_type,
+        "target_id": r.target_id,
+        "details": r.details,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    } for r in audit_rows]
+
+    def _err_row(title: str, msg: Optional[str], cat: str, created):
+        return {
+            "category": cat,
+            "title": title,
+            "message": (msg or "")[:800],
+            "created_at": created.isoformat() if created else None,
+        }
+
+    failed_calls = (
+        db.query(Call)
+        .filter(Call.tenant_id == tenant.id, Call.status == "failed")
+        .order_by(Call.created_at.desc())
+        .limit(25)
+        .all()
+    )
+    err_calls = [_err_row("Call failed", getattr(c, "summary", None) or c.status, "call", c.created_at) for c in failed_calls]
+
+    failed_docs = (
+        db.query(Document)
+        .filter(Document.tenant_id == tenant.id, Document.status == "failed")
+        .order_by(Document.created_at.desc())
+        .limit(15)
+        .all()
+    )
+    err_docs = [_err_row("Document failed", d.error_message or d.original_filename, "document", d.created_at) for d in failed_docs]
+
+    failed_int = (
+        db.query(IntegrationActivity)
+        .filter(IntegrationActivity.tenant_id == tenant.id, IntegrationActivity.status == "failed")
+        .order_by(IntegrationActivity.created_at.desc())
+        .limit(15)
+        .all()
+    )
+    err_int = [_err_row(f"{i.integration} sync", i.details or i.action, "integration", i.created_at) for i in failed_int]
+
+    pay_rows = (
+        db.query(TenantPaymentActivityLog)
+        .filter(TenantPaymentActivityLog.tenant_id == tenant.id)
+        .order_by(TenantPaymentActivityLog.created_at.desc())
+        .limit(200)
+        .all()
+    )
+    payment_activity_logs = [
+        {
+            "id": str(r.id),
+            "log_kind": r.log_kind,
+            "stripe_event_id": r.stripe_event_id,
+            "stripe_event_type": r.stripe_event_type,
+            "summary": r.summary,
+            "audience_title": getattr(r, "audience_title", None),
+            "audience_description": getattr(r, "audience_description", None),
+            "request_body": r.request_body,
+            "response_body": r.response_body,
+            "http_path": r.http_path,
+            "http_status": r.http_status,
+            "error_message": r.error_message,
+            "created_at": r.created_at.isoformat() + "Z" if r.created_at else None,
+        }
+        for r in pay_rows
+    ]
+
+    supplement = _stripe_cancel_supplement_rows(tenant, payment_activity_logs)
+    if supplement:
+        payment_activity_logs = sorted(
+            payment_activity_logs + supplement,
+            key=lambda r: (r.get("created_at") or ""),
+            reverse=True,
+        )
+
+    order_logs = {
+        "stripe_payment_events": invoice_history,
+        "payment_activity_logs": payment_activity_logs,
+        "gateway_order_logs": [_stripe_gateway_log_row(tenant, r) for r in pay_rows],
+        "gateway_table_legend": _GATEWAY_TABLE_LEGEND,
+        "audit_log": audit_log,
+        "errors": {
+            "calls": err_calls,
+            "documents": err_docs,
+            "integrations": err_int,
+        },
+        "note": "This timeline is written for support and billing staff: each row starts with a short plain-English summary. Raw JSON for each step lives in the database and in the Stripe gateway log table below (not shown inline on the timeline). Checkout steps and successful promo checks appear when customers use the site after the latest backend migration. Rows labeled “read from Stripe” appear when Stripe has a canceled subscription for this customer but no matching webhook was stored (check that POST /api/billing/webhook reaches this server in Docker logs). The “Stripe gateway log” table uses export-style columns (log_id, order_id, customer_id, …). The PostgreSQL view is named order_logs for SQL clients.",
+    }
+
     return {
         "tenant": {
             "id": str(tenant.id),
@@ -269,17 +1156,23 @@ def subscription_detail(
             "is_active": tenant.is_active,
             "created_at": tenant.created_at.isoformat() if tenant.created_at else None,
         },
+        "client": {
+            "first_name": client_first,
+            "last_name": client_last,
+            "email": client_email,
+            "contact_phone": tenant.contact_phone,
+            "billing_address_line1": tenant.billing_address_line1,
+            "billing_address_city": tenant.billing_address_city,
+            "billing_address_state": tenant.billing_address_state,
+            "billing_address_postal_code": tenant.billing_address_postal_code,
+            "billing_address_country": tenant.billing_address_country,
+        },
         "order": {
             "order_id": tenant.stripe_subscription_id or str(tenant.id),
             "plan_id": plan_id_str,
-            "package_name": (snap or {}).get("plan_name") or (plan.name if plan else tenant.subscription_plan),
+            "package_name": (snap or {}).get("plan_name") or plan_payload.get("name") or tenant.subscription_plan,
         },
-        "purchased": {
-            "snapshot": snap,
-            "builder_line_items": merged_builder,
-            "feature_limits": merged_feature_limits,
-            "billing_period_months": (snap or {}).get("billing_period_months"),
-        },
+        "purchased": purchased_payload,
         "plan": plan_payload,
         "payment": {
             "method": payment_method,
@@ -287,18 +1180,14 @@ def subscription_detail(
             "stripe_subscription_id": tenant.stripe_subscription_id,
             "total_spent_estimate": total_spent,
             "months_subscribed": months_active,
-            "stripe_details": _fetch_stripe_payment_details(tenant.stripe_customer_id),
+            "stripe_details": _fetch_stripe_payment_details(
+                tenant.stripe_customer_id,
+                tenant.stripe_subscription_id,
+            ),
+            "invoice_history": invoice_history,
         },
-        "current_usage": {
-            "month": current_month,
-            "calls_used": current_usage.calls_count if current_usage else 0,
-            "calls_limit": plan.max_calls_per_month if plan else 0,
-            "calls_remaining": max((plan.max_calls_per_month if plan else 0) - (current_usage.calls_count if current_usage else 0), 0),
-            "documents_used": current_usage.documents_count if current_usage else 0,
-            "documents_limit": plan.max_documents if plan else 0,
-            "documents_remaining": max((plan.max_documents if plan else 0) - (current_usage.documents_count if current_usage else 0), 0),
-            "tokens_used": current_usage.tokens_used if current_usage else 0,
-        },
+        "stripe_subscription": stripe_subscription,
+        "current_usage": current_usage_dict,
         "lifetime_stats": {
             "total_calls": total_calls_ever,
             "completed_calls": total_calls_completed,
@@ -311,6 +1200,9 @@ def subscription_detail(
             "documents": u.documents_count,
             "tokens": u.tokens_used,
         } for u in all_usage],
+        "totals": totals,
+        "purchase_discounts": purchase_discounts,
+        "order_logs": order_logs,
     }
 
 

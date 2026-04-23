@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
+import { getCountryOptions } from '../utils/countryOptions';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Bot, Mail, Loader2, ChevronLeft, ChevronRight, Sun, Moon, Zap, Shield } from 'lucide-react';
@@ -7,6 +8,16 @@ import { authApi, billingApi, tenantApi } from '../services/api';
 import { useAuthStore } from '../store/authStore';
 import { useThemeStore } from '../store/themeStore';
 import PackagePickCard, { type PackagePickPlan } from '../components/billing/PackagePickCard';
+
+/** Phone field: decimal digits only (ASCII 0–9), max length for E.164-style storage. */
+function sanitizePhoneDigits(raw: string): string {
+  return raw.replace(/[^0-9]/g, '').slice(0, 16);
+}
+
+/** City / state: strip every Unicode numeric character (digits only removed, letters kept). */
+function sanitizePlaceText(raw: string): string {
+  return raw.replace(/\p{Nd}/gu, '');
+}
 
 type Step = 'register' | 'verify' | 'pricing' | 'company-info';
 type PlanDisplay = PackagePickPlan;
@@ -22,10 +33,19 @@ export default function Register() {
   const [companyName, setCompanyName] = useState('');
   const [companyDescription, setCompanyDescription] = useState('');
   const [agentName, setAgentName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [addressLine1, setAddressLine1] = useState('');
+  const [addressCity, setAddressCity] = useState('');
+  const [addressState, setAddressState] = useState('');
+  const [addressPostal, setAddressPostal] = useState('');
+  const [addressCountry, setAddressCountry] = useState('US');
+  const countryOptions = useMemo(() => getCountryOptions(), []);
   const [loading, setLoading] = useState(false);
   const [sendingCode, setSendingCode] = useState(false);
   const [plans, setPlans] = useState<PlanDisplay[]>([]);
   const [plansLoading, setPlansLoading] = useState(false);
+  /** Set when GET /billing/plans fails (network, 5xx, etc.) — distinct from empty catalog */
+  const [plansError, setPlansError] = useState<string | null>(null);
   const [pendingAuth, setPendingAuth] = useState<{ token: string; user: any; refreshToken?: string } | null>(null);
   const navigate = useNavigate();
   const setAuth = useAuthStore((s) => s.setAuth);
@@ -38,9 +58,13 @@ export default function Register() {
     navigate(path);
   };
 
+  /** Load when user reaches package selection — not only on first paint (avoids silent empty grid after API errors). */
   useEffect(() => {
+    if (step !== 'pricing') return;
+    let cancelled = false;
     const loadPlans = async () => {
       setPlansLoading(true);
+      setPlansError(null);
       try {
         const { data } = await billingApi.getPlans();
         const plansData = data?.plans || {};
@@ -52,6 +76,9 @@ export default function Register() {
             name: p.name || slug,
             price: eff,
             listPrice: reg > eff + 0.001 ? reg : undefined,
+            periodPrices: p.period_prices && typeof p.period_prices === 'object' ? p.period_prices : undefined,
+            periodListPrices: p.period_list_prices && typeof p.period_list_prices === 'object' ? p.period_list_prices : undefined,
+            billingPeriodsOffered: Array.isArray(p.billing_periods_offered) ? p.billing_periods_offered : undefined,
             calls: p.max_calls_per_month ?? 0,
             docs: p.max_documents ?? 0,
             features: Array.isArray(p.features) ? p.features : [],
@@ -61,20 +88,57 @@ export default function Register() {
           };
         });
         const paid = list.filter((p) => p.id !== 'free').sort((a, b) => a.price - b.price);
-        setPlans(paid);
-      } catch {
-        setPlans([]);
+        if (!cancelled) setPlans(paid);
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setPlans([]);
+          const detail =
+            (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+          const msg =
+            typeof detail === 'string'
+              ? detail
+              : (err as Error)?.message || 'Could not reach the server or load packages.';
+          setPlansError(msg);
+          toast.error(msg);
+        }
       } finally {
-        setPlansLoading(false);
+        if (!cancelled) setPlansLoading(false);
       }
     };
-    loadPlans();
-  }, []);
+    void loadPlans();
+    return () => {
+      cancelled = true;
+    };
+  }, [step]);
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     if (password.length < 8) {
       toast.error('Password must be at least 8 characters');
+      return;
+    }
+    if (!contactPhone.trim()) {
+      toast.error('Phone number is required');
+      return;
+    }
+    if (!addressLine1.trim()) {
+      toast.error('Street address is required');
+      return;
+    }
+    if (!addressCity.trim()) {
+      toast.error('City is required');
+      return;
+    }
+    if (!addressState.trim()) {
+      toast.error('State / province is required');
+      return;
+    }
+    if (!addressPostal.trim()) {
+      toast.error('ZIP / postal code is required');
+      return;
+    }
+    if (!addressCountry.trim()) {
+      toast.error('Country is required');
       return;
     }
     setLoading(true);
@@ -148,6 +212,12 @@ export default function Register() {
           name: companyName.trim(),
           company_description: companyDescription ?? '',
           agent_name: agentName.trim() || undefined,
+          contact_phone: contactPhone.trim(),
+          billing_address_line1: addressLine1.trim(),
+          billing_address_city: addressCity.trim(),
+          billing_address_state: addressState.trim(),
+          billing_address_postal_code: addressPostal.trim(),
+          billing_address_country: addressCountry.trim().toUpperCase().slice(0, 2),
         });
       } catch (err: any) {
         toast.error(err.response?.data?.detail || 'Could not save company details');
@@ -172,6 +242,12 @@ export default function Register() {
         company_description: companyDescription,
         agent_name: agentName.trim() || undefined,
         subscription_plan: 'free',
+        contact_phone: contactPhone.trim(),
+        billing_address_line1: addressLine1.trim(),
+        billing_address_city: addressCity.trim(),
+        billing_address_state: addressState.trim(),
+        billing_address_postal_code: addressPostal.trim(),
+        billing_address_country: addressCountry.trim().toUpperCase().slice(0, 2),
       });
       setPendingAuth({ token: data.access_token, user: data.user, refreshToken: data.refresh_token });
       toast.success('Account created! Now choose a package.');
@@ -186,7 +262,7 @@ export default function Register() {
   const currentStepIndex = stepOrder.indexOf(step);
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-50 via-blue-50/30 to-purple-50/20 dark:from-gray-950 dark:via-gray-900 dark:to-slate-900 p-4 relative overflow-hidden">
+    <div className="min-h-screen flex flex-col items-center py-10 sm:py-12 px-4 bg-gradient-to-br from-slate-50 via-blue-50/30 to-purple-50/20 dark:from-gray-950 dark:via-gray-900 dark:to-slate-900 relative overflow-x-hidden">
       {/* Floating orbs */}
       <div className="floating-orb floating-orb-1" />
       <div className="floating-orb floating-orb-2" />
@@ -226,7 +302,11 @@ export default function Register() {
         {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
       </motion.button>
 
-      <div className={`w-full relative z-10 ${step === 'pricing' ? 'max-w-[1920px] px-4 sm:px-6 lg:px-8' : 'max-w-md'}`}>
+      <div
+        className={`w-full relative z-10 ${
+          step === 'pricing' ? 'max-w-[1920px] px-4 sm:px-6 lg:px-8' : step === 'register' ? 'max-w-xl' : 'max-w-md'
+        }`}
+      >
         {/* Logo */}
         <motion.div
           initial={{ opacity: 0, scale: 0.9 }}
@@ -260,7 +340,7 @@ export default function Register() {
           {/* Step 1: Register */}
           {step === 'register' && (
             <motion.div key="register" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} transition={{ duration: 0.3 }}
-              className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl rounded-2xl shadow-xl shadow-gray-200/50 dark:shadow-black/20 border border-gray-200/60 dark:border-gray-700/60 p-8">
+              className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-xl rounded-2xl shadow-xl shadow-gray-200/50 dark:shadow-black/20 border border-gray-200/60 dark:border-gray-700/60 p-8 max-w-xl w-full mx-auto">
               <h2 className="text-xl font-semibold text-gray-900 mb-1">Create your account</h2>
               <p className="text-sm text-gray-500 mb-6">Start automating your cold calls today</p>
 
@@ -276,6 +356,72 @@ export default function Register() {
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1.5">Password</label>
                   <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder="Minimum 8 characters" required minLength={8} />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1.5">Phone number</label>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    autoComplete="tel-national"
+                    value={contactPhone}
+                    onChange={(e) => setContactPhone(sanitizePhoneDigits(e.target.value))}
+                    className="input-field"
+                    placeholder="15551234567 (digits only)"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1.5">Street address</label>
+                  <input type="text" value={addressLine1} onChange={(e) => setAddressLine1(e.target.value)} className="input-field" placeholder="123 Main St, Suite 100" required />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1.5">City</label>
+                    <input
+                      type="text"
+                      inputMode="text"
+                      autoComplete="address-level2"
+                      value={addressCity}
+                      onChange={(e) => setAddressCity(sanitizePlaceText(e.target.value))}
+                      className="input-field"
+                      placeholder="Letters only"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1.5">State / province</label>
+                    <input
+                      type="text"
+                      inputMode="text"
+                      autoComplete="address-level1"
+                      value={addressState}
+                      onChange={(e) => setAddressState(sanitizePlaceText(e.target.value))}
+                      className="input-field"
+                      placeholder="Letters only"
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1.5">ZIP / postal code</label>
+                    <input type="text" value={addressPostal} onChange={(e) => setAddressPostal(e.target.value)} className="input-field" required />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1.5">Country</label>
+                    <select
+                      value={addressCountry}
+                      onChange={(e) => setAddressCountry(e.target.value)}
+                      className="input-field"
+                      required
+                    >
+                      {countryOptions.map(({ code, name }) => (
+                        <option key={code} value={code}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
                 <motion.button whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.99 }} type="submit" disabled={loading} className="btn-primary w-full">
                   {loading ? 'Sending verification code...' : 'Continue'}
@@ -350,12 +496,32 @@ export default function Register() {
                       ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
                       : plans.length === 2
                         ? 'grid-cols-1 sm:grid-cols-2'
-                        : 'grid-cols-1 mx-auto w-full max-w-md'
+                        : 'grid-cols-1 mx-auto w-full max-w-[720px]'
                 }`}
               >
                 {plansLoading && (
                   <div className="col-span-full text-center py-8 text-gray-500">
                     Loading packages...
+                  </div>
+                )}
+                {!plansLoading && plans.length === 0 && (
+                  <div className="col-span-full rounded-xl border border-amber-200/80 bg-amber-50/60 dark:border-amber-900/50 dark:bg-amber-950/25 px-4 py-6 text-center text-sm text-amber-950 dark:text-amber-100">
+                    {plansError ? (
+                      <>
+                        <p className="font-medium">Packages could not be loaded.</p>
+                        <p className="mt-1 text-amber-900/90 dark:text-amber-200/90">{plansError}</p>
+                        <p className="mt-2 text-xs text-amber-800/80 dark:text-amber-300/80">
+                          Check that the API is running and <code className="rounded bg-white/60 px-1 dark:bg-black/30">VITE_API_URL</code> points to it, then use Previous and continue again to retry.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="font-medium">No paid packages are available.</p>
+                        <p className="mt-1 text-amber-900/90 dark:text-amber-200/90">
+                          Add at least one <strong>active</strong> package in Admin → Packages (the free tier is not shown here).
+                        </p>
+                      </>
+                    )}
                   </div>
                 )}
                 {!plansLoading && plans.map((plan, i) => (

@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { LogOut, User, Bell, Phone, Megaphone, Sun, Moon, X } from 'lucide-react';
+import { LogOut, User, Bell, Phone, Megaphone, Sun, Moon, X, Menu } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { useThemeStore } from '../../store/themeStore';
 import { notificationsApi } from '../../services/api';
@@ -15,7 +15,7 @@ interface Notification {
   link: string;
 }
 
-export default function Header() {
+export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
   const { user, logout } = useAuthStore();
   const { theme, toggleTheme } = useThemeStore();
   const navigate = useNavigate();
@@ -71,9 +71,19 @@ export default function Header() {
   };
 
   return (
-    <header className="flex h-16 items-center justify-between border-b border-gray-200/60 dark:border-gray-700/60 bg-white/80 dark:bg-gray-900/80 backdrop-blur-xl px-6 relative z-30">
-      <div>
-        <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200">
+    <header className="flex h-16 items-center justify-between border-b border-gray-200/60 dark:border-gray-700/60 bg-white/80 dark:bg-gray-900/80 backdrop-blur-xl px-4 sm:px-6 relative z-30">
+      <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+        {onMenuClick && (
+          <button
+            type="button"
+            onClick={onMenuClick}
+            className="lg:hidden flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-gray-200/80 bg-white text-gray-700 shadow-sm hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+            aria-label="Open menu"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+        )}
+        <h2 className="truncate text-base font-semibold text-gray-800 dark:text-gray-200 sm:text-lg">
           Welcome back, <span className="text-gradient">{user?.full_name?.split(' ')[0] || 'User'}</span>
         </h2>
       </div>

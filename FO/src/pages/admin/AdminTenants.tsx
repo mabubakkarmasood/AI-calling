@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, Building2, ToggleLeft, ToggleRight, UserCheck, Filter } from 'lucide-react';
+import { Search, Building2, ToggleLeft, ToggleRight, UserCheck, Filter, ShoppingCart } from 'lucide-react';
 import { adminApi } from '../../services/api';
 import StatusBadge from '../../components/admin/StatusBadge';
 import DataTable, { type Column } from '../../components/admin/DataTable';
@@ -10,6 +10,8 @@ import { useAdminPlanNames } from '../../hooks/useAdminPlanNames';
 interface TenantRow {
   id: string;
   name: string;
+  first_name?: string;
+  last_name?: string;
   domain: string | null;
   subscription_plan: string;
   is_active: boolean;
@@ -32,6 +34,8 @@ export default function AdminTenants() {
   const [search, setSearch] = useState('');
   const [planFilter, setPlanFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<boolean | undefined>(undefined);
+  const [sortBy, setSortBy] = useState<'first_name' | 'last_name' | 'plan_name' | 'created_at'>('created_at');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [loading, setLoading] = useState(true);
   const { plans: adminPlans, getPlanName } = useAdminPlanNames();
   const navigate = useNavigate();
@@ -45,13 +49,24 @@ export default function AdminTenants() {
       is_active: statusFilter,
       page: p,
       page_size: pageSize,
+      sort_by: sortBy,
+      sort_dir: sortDir,
     })
       .then(({ data }) => { setTenants(data.tenants); setTotal(data.total); })
       .catch(() => toast.error('Failed to load clients'))
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { setPage(1); fetchTenants(1); }, [planFilter, statusFilter]);
+  useEffect(() => { setPage(1); fetchTenants(1); }, [planFilter, statusFilter, sortBy, sortDir]);
+
+  const handleSortColumn = (key: string) => {
+    const k = key as typeof sortBy;
+    if (sortBy === k) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else {
+      setSortBy(k);
+      setSortDir('asc');
+    }
+  };
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,17 +93,18 @@ export default function AdminTenants() {
   };
 
   const columns: Column<TenantRow>[] = [
-    { key: 'name', header: 'Client', render: (r) => (
+    { key: 'first_name', header: 'First name', sortKey: 'first_name', render: (r) => (
       <div>
-        <span className="font-medium text-gray-900 dark:text-white">{r.name}</span>
-        {r.domain && <span className="block text-xs text-gray-400">{r.domain}</span>}
+        <span className="font-medium text-gray-900 dark:text-white">{r.first_name?.trim() ? r.first_name : '—'}</span>
+        {r.domain && <span className="block text-xs text-gray-400 truncate max-w-[12rem]" title={r.domain}>{r.domain}</span>}
       </div>
     )},
-    { key: 'subscription_plan', header: 'Package', render: (r) => <StatusBadge status={getPlanName(r.subscription_plan)} /> },
+    { key: 'last_name', header: 'Last name', sortKey: 'last_name', render: (r) => (
+      <span className="font-medium text-gray-900 dark:text-white">{r.last_name?.trim() ? r.last_name : '—'}</span>
+    )},
+    { key: 'subscription_plan', header: 'Package', sortKey: 'plan_name', render: (r) => <StatusBadge status={getPlanName(r.subscription_plan)} /> },
     { key: 'is_active', header: 'Status', render: (r) => <StatusBadge status={r.is_active ? 'active' : 'inactive'} /> },
-    { key: 'user_count', header: 'Users' },
-    { key: 'calls_this_month', header: 'Calls/Mo' },
-    { key: 'created_at', header: 'Created', render: (r) => r.created_at ? new Date(r.created_at).toLocaleDateString() : '-' },
+    { key: 'created_at', header: 'Created', sortKey: 'created_at', render: (r) => r.created_at ? new Date(r.created_at).toLocaleDateString() : '-' },
     { key: 'actions', header: '', render: (r) => (
       <div className="flex items-center gap-1">
         <button onClick={(e) => { e.stopPropagation(); handleToggleActive(r); }}
@@ -101,6 +117,24 @@ export default function AdminTenants() {
         </button>
       </div>
     )},
+    {
+      key: 'order_view',
+      header: 'Order',
+      render: (r) => (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            navigate(`/admin/orders/${r.id}`);
+          }}
+          className="inline-flex items-center gap-1 rounded-lg border border-amber-200/90 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/30 px-2.5 py-1.5 text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors whitespace-nowrap"
+          title="Subscription order detail (package, client, payment)"
+        >
+          <ShoppingCart className="w-3.5 h-3.5 shrink-0" aria-hidden />
+          Order view
+        </button>
+      ),
+    },
   ];
 
   return (
@@ -139,6 +173,7 @@ export default function AdminTenants() {
             </button>
           ))}
         </div>
+
       </div>
 
       <div className="bg-white dark:bg-gray-800/80 rounded-2xl border border-gray-200/60 dark:border-gray-700/60 shadow-sm">
@@ -148,6 +183,9 @@ export default function AdminTenants() {
           onPageChange={(p) => { setPage(p); fetchTenants(p); }}
           onRowClick={(r) => navigate(`/admin/tenants/${r.id}`)}
           emptyMessage="No clients found"
+          sortBy={sortBy}
+          sortDir={sortDir}
+          onSortColumn={handleSortColumn}
         />
       </div>
     </div>

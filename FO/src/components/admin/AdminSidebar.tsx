@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Building2, DollarSign, Tag,
   Phone, Megaphone, Plug, Database, Bot, Settings, Shield,
   Mail, LogOut, Link2, ChevronDown, ChevronRight, MessageCircle,
-  AlertTriangle, Activity, Layers, ShoppingCart, Package,
+  AlertTriangle, Activity, Layers, ShoppingCart,   Package, Ticket,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useAdminStore } from '../../store/adminStore';
@@ -41,6 +41,7 @@ const navStructure: (NavItem | NavGroup)[] = [
     items: [
       { name: 'Packages', href: '/admin/plans', icon: Package, permission: 'plans' },
       { name: 'Promotions', href: '/admin/promos', icon: Tag, permission: 'promos' },
+      { name: 'Coupon codes', href: '/admin/coupon-codes', icon: Ticket, permission: 'promos' },
     ],
   },
   { name: 'Modules', href: '/admin/modules', icon: Layers, permission: 'tenants' },

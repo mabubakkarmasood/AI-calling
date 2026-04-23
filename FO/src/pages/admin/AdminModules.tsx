@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Layers, RefreshCw, Save, Pencil, Table2 } from 'lucide-react';
+import { Layers, RefreshCw, Save, Pencil, Table2, Zap, CalendarRange, Plus, Trash2 } from 'lucide-react';
 import { adminApi } from '../../services/api';
 import toast from 'react-hot-toast';
 import { labelForBillingUnitContext } from '../../utils/featureModuleUnits';
@@ -12,6 +12,15 @@ import {
   getAllowedPriceUnitsForPersist,
 } from '../../utils/billingOptions';
 import { MAX_PROPERTY_DATA_LIMIT_ABS } from '../../utils/propertyLimits';
+import { sortFeatureCategories, CATEGORY_ICONS } from './AdminPackages';
+
+interface BillingPeriodRow {
+  id: string;
+  months: number;
+  label?: string | null;
+  sort_order: number;
+  is_active: boolean;
+}
 
 interface ModuleProp {
   id: string;
@@ -34,10 +43,16 @@ function normalizeDefaultUnit(allowed: string[], current: string): string {
   return allowed[0] ?? current;
 }
 
+const ADVANCED_CATEGORY = 'Advanced';
+
+/** Under Advanced: property grid vs global billing-period config (separate feature). */
+type AdvancedSubView = 'properties' | 'billing';
+
 export default function AdminModules() {
   const [byCategory, setByCategory] = useState<Record<string, ModuleProp[]>>({});
   const [categories, setCategories] = useState<string[]>([]);
   const [tab, setTab] = useState<string>('');
+  const [advancedSubView, setAdvancedSubView] = useState<AdvancedSubView>('properties');
   const [loading, setLoading] = useState(true);
   const [localRows, setLocalRows] = useState<ModuleProp[]>([]);
   const [savingAll, setSavingAll] = useState(false);
@@ -50,15 +65,35 @@ export default function AdminModules() {
   /** Caps per-line limits in Package Builder for this property (1…5000). */
   const [packageLimitCapInput, setPackageLimitCapInput] = useState(MAX_PROPERTY_DATA_LIMIT_ABS);
 
+  const [billingPeriods, setBillingPeriods] = useState<BillingPeriodRow[]>([]);
+  const [bpLoading, setBpLoading] = useState(false);
+  const [bpModalOpen, setBpModalOpen] = useState(false);
+  const [bpMonths, setBpMonths] = useState(3);
+  const [bpLabel, setBpLabel] = useState('');
+  const [bpSaving, setBpSaving] = useState(false);
+
+  const loadBillingPeriods = useCallback(() => {
+    setBpLoading(true);
+    adminApi
+      .getBillingPeriods()
+      .then(({ data }) => {
+        const rows = Array.isArray(data?.periods) ? data.periods : [];
+        setBillingPeriods(rows as BillingPeriodRow[]);
+      })
+      .catch(() => toast.error('Failed to load billing periods'))
+      .finally(() => setBpLoading(false));
+  }, []);
+
   const load = useCallback(() => {
     setLoading(true);
     adminApi
       .getFeatureModuleProperties()
       .then(({ data }) => {
         setByCategory(data.by_category || {});
-        const cats = data.categories || Object.keys(data.by_category || {});
+        const raw = data.categories || Object.keys(data.by_category || {});
+        const cats = sortFeatureCategories(raw);
         setCategories(cats);
-        setTab((t) => (t || (cats.length ? cats[0] : '')));
+        setTab((t) => (t && cats.includes(t) ? t : cats.length ? cats[0] : ''));
       })
       .catch(() => toast.error('Failed to load modules'))
       .finally(() => setLoading(false));
@@ -67,6 +102,10 @@ export default function AdminModules() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    loadBillingPeriods();
+  }, [loadBillingPeriods]);
 
   useEffect(() => {
     if (!tab) {
@@ -233,6 +272,44 @@ export default function AdminModules() {
     );
   }
 
+  const saveBillingPeriod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const m = Math.floor(Number(bpMonths));
+    if (!Number.isFinite(m) || m < 1 || m > 60) {
+      toast.error('Months must be between 1 and 60');
+      return;
+    }
+    setBpSaving(true);
+    try {
+      await adminApi.createBillingPeriod({
+        months: m,
+        label: bpLabel.trim() || null,
+      });
+      toast.success('Billing period created');
+      setBpModalOpen(false);
+      setBpLabel('');
+      setBpMonths(3);
+      loadBillingPeriods();
+    } catch (err: unknown) {
+      const d = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      toast.error(typeof d === 'string' ? d : 'Could not create billing period');
+    } finally {
+      setBpSaving(false);
+    }
+  };
+
+  const removeBillingPeriod = async (row: BillingPeriodRow) => {
+    if (!confirm(`Remove ${row.months}-month billing period? Packages referencing it may need updating.`)) return;
+    try {
+      await adminApi.deleteBillingPeriod(row.id);
+      toast.success('Billing period removed');
+      loadBillingPeriods();
+    } catch (err: unknown) {
+      const d = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      toast.error(typeof d === 'string' ? d : 'Could not remove');
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -249,7 +326,7 @@ export default function AdminModules() {
           <button type="button" onClick={seed} className="btn-secondary flex items-center gap-2 text-sm">
             <RefreshCw className="w-4 h-4" /> Seed from catalog
           </button>
-          {localRows.length > 0 && (
+          {localRows.length > 0 && !(tab === ADVANCED_CATEGORY && advancedSubView === 'billing') && (
             <button
               type="button"
               onClick={saveAllInTab}
@@ -265,26 +342,134 @@ export default function AdminModules() {
       {categories.length === 0 ? (
         <p className="text-gray-500 text-sm">No properties yet. Click &quot;Seed from catalog&quot; to create rows from the platform feature list.</p>
       ) : (
-        <>
-          <div className="flex flex-wrap gap-x-1 gap-y-2 pb-2 border-b border-gray-200 dark:border-gray-700">
-            {categories.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setTab(c)}
-                className={`px-3 sm:px-4 py-2 rounded-t-lg text-sm font-medium transition-colors ${
-                  tab === c
-                    ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-b-2 border-amber-500 -mb-px'
-                    : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'
-                }`}
-              >
-                {c}
-              </button>
-            ))}
-          </div>
+        <div className="rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden bg-white dark:bg-gray-900/40">
+          <div className="flex flex-col md:flex-row md:min-h-[min(68vh,560px)]">
+            <nav
+              className="flex flex-col gap-1 p-2 md:w-52 lg:w-60 shrink-0 border-b md:border-b-0 md:border-r border-gray-200 dark:border-gray-700 bg-gray-50/90 dark:bg-gray-800/50 max-h-[min(42vh,300px)] md:max-h-none md:overflow-y-auto overflow-y-auto overflow-x-hidden [scrollbar-width:thin]"
+              aria-label="Module categories"
+            >
+              {categories.map((c) => {
+                const Icon = CATEGORY_ICONS[c] || Zap;
+                if (c === ADVANCED_CATEGORY) {
+                  const propsSel = tab === ADVANCED_CATEGORY && advancedSubView === 'properties';
+                  const billingSel = tab === ADVANCED_CATEGORY && advancedSubView === 'billing';
+                  return (
+                    <div key={ADVANCED_CATEGORY} className="flex flex-col gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTab(ADVANCED_CATEGORY);
+                          setAdvancedSubView('properties');
+                        }}
+                        className={`w-full flex items-start gap-2.5 rounded-lg px-2.5 py-2.5 text-left transition-colors ${
+                          propsSel
+                            ? 'bg-amber-500/20 text-amber-900 dark:text-amber-100 ring-1 ring-amber-500/40 shadow-sm'
+                            : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800/80'
+                        }`}
+                      >
+                        <Icon
+                          className={`w-4 h-4 shrink-0 mt-0.5 ${propsSel ? 'text-amber-600 dark:text-amber-400' : 'text-gray-400'}`}
+                        />
+                        <span className="text-[11px] sm:text-xs font-semibold leading-snug">{c}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTab(ADVANCED_CATEGORY);
+                          setAdvancedSubView('billing');
+                        }}
+                        className={`w-full flex items-start gap-2 rounded-lg py-2 pl-7 pr-2.5 text-left transition-colors ${
+                          billingSel
+                            ? 'bg-amber-500/20 text-amber-900 dark:text-amber-100 ring-1 ring-amber-500/40 shadow-sm'
+                            : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800/80'
+                        }`}
+                      >
+                        <CalendarRange
+                          className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${billingSel ? 'text-amber-600 dark:text-amber-400' : 'text-gray-400'}`}
+                        />
+                        <span className="text-[10px] sm:text-[11px] font-semibold leading-snug">Billing periods</span>
+                      </button>
+                    </div>
+                  );
+                }
+                const sel = tab === c;
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => {
+                      setTab(c);
+                      setAdvancedSubView('properties');
+                    }}
+                    className={`w-full flex items-start gap-2.5 rounded-lg px-2.5 py-2.5 text-left transition-colors ${
+                      sel
+                        ? 'bg-amber-500/20 text-amber-900 dark:text-amber-100 ring-1 ring-amber-500/40 shadow-sm'
+                        : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800/80'
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${sel ? 'text-amber-600 dark:text-amber-400' : 'text-gray-400'}`} />
+                    <span className="text-[11px] sm:text-xs font-semibold leading-snug">{c}</span>
+                  </button>
+                );
+              })}
+            </nav>
 
-          <div className="rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden bg-white dark:bg-gray-900/40">
-            <div className="overflow-x-auto max-h-[calc(100vh-14rem)] overflow-y-auto">
+            <div className="flex-1 min-w-0 flex flex-col border-t md:border-t-0 md:border-l border-gray-200 dark:border-gray-700">
+            {tab === ADVANCED_CATEGORY && advancedSubView === 'billing' ? (
+              <div className="p-4 md:p-6 flex-1 overflow-y-auto min-h-0">
+                <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/40 p-4 shadow-sm max-w-3xl">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                        <CalendarRange className="w-4 h-4 text-amber-500" /> Billing periods
+                      </h2>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-2xl">
+                        Defines renewal lengths (1 / 3 / 9 / 12 months, etc.) for Packages, Promotions, and checkout. Add{' '}
+                        <strong className="text-gray-600 dark:text-gray-300">1 month</strong> here if you want it as an
+                        explicit selectable term alongside multi-month options.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setBpModalOpen(true)}
+                      className="btn-primary inline-flex items-center gap-2 text-sm"
+                    >
+                      <Plus className="w-4 h-4" /> Create
+                    </button>
+                  </div>
+                  {bpLoading ? (
+                    <p className="text-xs text-gray-400 mt-3">Loading…</p>
+                  ) : billingPeriods.length === 0 ? (
+                    <p className="text-xs text-gray-500 mt-3">
+                      No extra periods yet — defaults (3 / 9 / 12) apply until you create rows.
+                    </p>
+                  ) : (
+                    <ul className="mt-3 divide-y divide-gray-100 dark:divide-gray-700/80">
+                      {billingPeriods.map((p) => (
+                        <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                          <span className="text-gray-800 dark:text-gray-200">
+                            <span className="font-medium tabular-nums">{p.months}</span> months
+                            {p.label ? <span className="text-gray-500 dark:text-gray-400 ml-2">— {p.label}</span> : null}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeBillingPeriod(p)}
+                            className="inline-flex items-center gap-1 text-xs text-red-600 dark:text-red-400 hover:underline"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Remove
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <p className="text-[10px] text-gray-400 mt-2">
+                    <strong>{billingPeriods.length}</strong> period{billingPeriods.length === 1 ? '' : 's'} in database.
+                  </p>
+                </div>
+              </div>
+            ) : (
+            <>
+            <div className="overflow-x-auto max-h-[calc(100vh-14rem)] overflow-y-auto flex-1 min-h-0">
               <table className="min-w-[640px] w-full border-collapse text-sm">
                 <thead className="sticky top-0 z-20 bg-gray-100 dark:bg-gray-800 shadow-sm">
                   <tr className="text-left text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
@@ -346,11 +531,14 @@ export default function AdminModules() {
                 </tbody>
               </table>
             </div>
-            <p className="text-[10px] text-gray-400 px-3 py-2 border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900/50">
+            <p className="text-[10px] text-gray-400 px-3 py-2 border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900/50 shrink-0">
               Row click or &quot;Edit grid&quot; opens property-level pricing. The radio marks the default mode; Package Builder lists every mode with its price and limit.
             </p>
+            </>
+            )}
+            </div>
           </div>
-        </>
+        </div>
       )}
 
       {pricingModal && pricingDraft && tab && (
@@ -459,6 +647,57 @@ export default function AdminModules() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {bpModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4 bg-black/50"
+          onClick={() => !bpSaving && setBpModalOpen(false)}
+        >
+          <form
+            onSubmit={saveBillingPeriod}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-gray-900 rounded-2xl shadow-xl max-w-md w-full border border-gray-200 dark:border-gray-700"
+          >
+            <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800">
+              <h2 className="font-semibold text-gray-900 dark:text-white">Create billing period</h2>
+              <p className="text-xs text-gray-400 mt-1">
+                Renewal length in months (2–60). The 1-month base rate is always available and is not stored here.
+              </p>
+            </div>
+            <div className="p-5 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Months</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  className="input-field w-full"
+                  value={bpMonths}
+                  onChange={(e) => setBpMonths(+e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Label (optional)</label>
+                <input
+                  className="input-field w-full"
+                  value={bpLabel}
+                  onChange={(e) => setBpLabel(e.target.value)}
+                  placeholder="e.g. 6 months prepaid"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-4 border-t border-gray-100 dark:border-gray-800 flex gap-2 justify-end">
+              <button type="button" className="btn-secondary" disabled={bpSaving} onClick={() => setBpModalOpen(false)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn-primary" disabled={bpSaving}>
+                {bpSaving ? 'Saving…' : 'Create'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

@@ -42,6 +42,7 @@ const AdminModules = lazy(() => import('./pages/admin/AdminModules'));
 const AdminProviders = lazy(() => import('./pages/admin/AdminProviders'));
 const AdminPackages = lazy(() => import('./pages/admin/AdminPackages'));
 const AdminPromos = lazy(() => import('./pages/admin/AdminPromos'));
+const AdminCouponCodes = lazy(() => import('./pages/admin/AdminCouponCodes'));
 const AdminChatbots = lazy(() => import('./pages/admin/AdminChatbots'));
 const AdminAdmins = lazy(() => import('./pages/admin/AdminAdmins'));
 const AdminBillingSubscriptions = lazy(() => import('./pages/admin/AdminBillingSubscriptions'));
@@ -208,6 +209,7 @@ export default function App() {
               <Route path="revenue" element={<AdminPermissionRoute path="revenue"><AdminBillingRevenue /></AdminPermissionRoute>} />
               <Route path="plans" element={<AdminPermissionRoute path="plans"><AdminPackages /></AdminPermissionRoute>} />
               <Route path="promos" element={<AdminPermissionRoute path="promos"><AdminPromos /></AdminPermissionRoute>} />
+              <Route path="coupon-codes" element={<AdminPermissionRoute path="coupon-codes"><AdminCouponCodes /></AdminPermissionRoute>} />
               <Route path="calls" element={<AdminPermissionRoute path="calls"><AdminCalls /></AdminPermissionRoute>} />
               <Route path="campaigns" element={<AdminPermissionRoute path="campaigns"><AdminCampaigns /></AdminPermissionRoute>} />
               <Route path="integrations" element={<AdminPermissionRoute path="integrations"><AdminIntegrations /></AdminPermissionRoute>} />

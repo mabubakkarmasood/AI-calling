@@ -18,13 +18,28 @@ async function fetchPlanFeatures() {
       tenantApi.getCurrent(),
       billingApi.getPlans(),
     ]);
-    const planSlug = tenantRes.data?.subscription_plan || 'free';
-    const snap = tenantRes.data?.subscription_plan_snapshot;
+    const tenantPlan = tenantRes.data?.subscription_plan || 'free';
+    const authPlan = useAuthStore.getState().user?.subscription_plan || 'free';
+    // After checkout, JWT user can reflect the paid plan before /tenants/current catches the webhook.
+    const planSlug =
+      tenantPlan !== 'free' ? tenantPlan : authPlan !== 'free' ? authPlan : 'free';
+    const snap = tenantRes.data?.subscription_plan_snapshot as Record<string, unknown> | null | undefined;
     const plans = plansRes.data?.plans || {};
     let features: string[] = [];
-    if (snap?.features && Array.isArray(snap.features) && snap.features.length > 0) {
+    const snapLines = snap?.builder_line_items;
+    if (Array.isArray(snapLines) && snapLines.length > 0) {
+      const seen = new Set<string>();
+      for (const row of snapLines) {
+        const fk = row && typeof row === 'object' && (row as { feature_key?: string }).feature_key;
+        if (typeof fk === 'string' && fk && !seen.has(fk)) {
+          seen.add(fk);
+          features.push(fk);
+        }
+      }
+    }
+    if (features.length === 0 && snap?.features && Array.isArray(snap.features) && snap.features.length > 0) {
       features = snap.features as string[];
-    } else if (Array.isArray(plans?.[planSlug]?.features)) {
+    } else if (features.length === 0 && Array.isArray(plans?.[planSlug]?.features)) {
       features = plans[planSlug].features as string[];
     }
 
@@ -50,6 +65,7 @@ const ALL_CATALOG_KEYS = FEATURES_CATALOG.map((f) => f.key);
 
 export function usePlanFeatures() {
   const fullPlatformAccess = useAuthStore((s) => !!s.user?.full_platform_access);
+  const subscriptionPlan = useAuthStore((s) => s.user?.subscription_plan);
   const [loading, setLoading] = useState(!fullPlatformAccess);
   const [planSlug, setPlanSlug] = useState(fullPlatformAccess ? 'full_platform' : 'free');
   const [features, setFeatures] = useState<string[]>(fullPlatformAccess ? [...ALL_CATALOG_KEYS] : []);
@@ -60,6 +76,11 @@ export function usePlanFeatures() {
       setFeatures([...ALL_CATALOG_KEYS]);
       setLoading(false);
       return;
+    }
+    const auth = subscriptionPlan ?? 'free';
+    const cached = cachedPlanSlug ?? 'free';
+    if (auth !== cached) {
+      clearPlanFeaturesCache();
     }
     let active = true;
     setLoading(true);
@@ -91,7 +112,7 @@ export function usePlanFeatures() {
     return () => {
       active = false;
     };
-  }, [fullPlatformAccess]);
+  }, [fullPlatformAccess, subscriptionPlan]);
 
   const featureSet = useMemo(() => new Set(features), [features]);
 

@@ -33,6 +33,12 @@ class CompleteRegistrationRequest(BaseModel):
     company_description: Optional[str] = None
     agent_name: Optional[str] = None  # Name AI says when calling: "Hi, this is [agent_name] from [company]"
     subscription_plan: str = "free"  # free, starter, pro, enterprise
+    contact_phone: Optional[str] = None
+    billing_address_line1: Optional[str] = None
+    billing_address_city: Optional[str] = None
+    billing_address_state: Optional[str] = None
+    billing_address_postal_code: Optional[str] = None
+    billing_address_country: Optional[str] = None  # ISO 3166-1 alpha-2
 
 
 class TokenResponse(BaseModel):

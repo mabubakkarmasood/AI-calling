@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { User } from '../types';
 import { clearPlanFeaturesCache } from '../hooks/usePlanFeatures';
+import { clearPendingCheckoutPlanSlug } from '../utils/checkoutPlanMerge';
 
 interface AuthState {
   user: User | null;
@@ -44,6 +45,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     localStorage.removeItem('refresh_token');
     localStorage.removeItem('user');
     clearPlanFeaturesCache();
+    clearPendingCheckoutPlanSlug();
     set({ token: null, refreshToken: null, user: null, isAuthenticated: false });
   },
 

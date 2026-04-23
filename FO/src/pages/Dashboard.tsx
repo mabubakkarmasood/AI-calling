@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -43,6 +43,8 @@ import type {
   PhoneNumberStatus,
   Tenant,
 } from '../types';
+import { useAuthStore } from '../store/authStore';
+import { resolveEffectiveSubscriptionPlanSlug } from '../utils/checkoutPlanMerge';
 
 // ── Integration color map ───────────────────────────────────────────
 const INTEGRATION_COLORS: Record<string, string> = {
@@ -89,6 +91,12 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [phoneStatus, setPhoneStatus] = useState<PhoneNumberStatus | null>(null);
   const [tenant, setTenant] = useState<Tenant | null>(null);
+  const authPlan = useAuthStore((s) => s.user?.subscription_plan);
+  const effectiveSubscriptionPlan = useMemo(
+    () => resolveEffectiveSubscriptionPlanSlug(tenant, authPlan),
+    [tenant, authPlan],
+  );
+  const isFreePlan = !effectiveSubscriptionPlan || effectiveSubscriptionPlan.toLowerCase() === 'free';
 
   // Integration analytics
   const [intSummary, setIntSummary] = useState<IntegrationAnalyticsSummary>({});
@@ -360,7 +368,7 @@ export default function Dashboard() {
                   <p className="text-xs text-amber-600 mt-0.5">
                     {phoneStatus && phoneStatus.status === 'pending' 
                       ? 'Phone number is being provisioned...' 
-                      : tenant && tenant.subscription_plan === 'free'
+                      : isFreePlan
                       ? 'Upgrade to Pro to get a phone number auto-provisioned'
                       : 'Go to Settings to set up a phone number'}
                   </p>
@@ -369,7 +377,7 @@ export default function Dashboard() {
             </div>
           </div>
           <div className="flex items-center gap-3">
-            {tenant && tenant.subscription_plan === 'free' && (
+            {tenant && isFreePlan && (
               <Link
                 to="/billing"
                 className="btn-primary flex items-center gap-2 whitespace-nowrap"

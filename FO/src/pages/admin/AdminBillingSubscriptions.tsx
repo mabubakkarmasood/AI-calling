@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CreditCard, Eye, Search, Filter, ShoppingCart } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, CreditCard, Eye, Search, Filter, ShoppingCart } from 'lucide-react';
 import { adminApi } from '../../services/api';
 import StatusBadge from '../../components/admin/StatusBadge';
 import toast from 'react-hot-toast';
@@ -9,6 +9,9 @@ import { useAdminPlanNames } from '../../hooks/useAdminPlanNames';
 interface Subscription {
   id: string;
   name: string;
+  /** From primary admin user full_name (same tenant) */
+  first_name?: string;
+  last_name?: string;
   subscription_plan: string;
   /** Stripe sub id or tenant id — same as list `order_id` from API */
   order_id?: string;
@@ -47,6 +50,50 @@ function MiniBar({ used, limit }: { used: number; limit: number }) {
 
 export type BillingListVariant = 'subscriptions' | 'orders';
 
+type BillingSortKey = 'first_name' | 'last_name' | 'order_id' | 'plan_name';
+
+function SortHeader({
+  label,
+  sortKey,
+  currentSort,
+  sortDir,
+  onSort,
+  align = 'left',
+}: {
+  label: string;
+  sortKey: BillingSortKey;
+  currentSort: BillingSortKey;
+  sortDir: 'asc' | 'desc';
+  onSort: (k: BillingSortKey) => void;
+  align?: 'left' | 'right' | 'center';
+}) {
+  const active = currentSort === sortKey;
+  const alignCls = align === 'right' ? 'text-right justify-end' : align === 'center' ? 'text-center justify-center' : 'text-left';
+  return (
+    <th className={`py-3 px-4 font-medium text-gray-500 dark:text-gray-400 ${alignCls}`}>
+      <button
+        type="button"
+        className={`inline-flex items-center gap-1.5 max-w-full rounded-lg px-1 -ml-1 hover:bg-gray-100 dark:hover:bg-gray-800/80 hover:text-gray-700 dark:hover:text-gray-200 transition-colors ${alignCls}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSort(sortKey);
+        }}
+      >
+        <span className="truncate">{label}</span>
+        {active ? (
+          sortDir === 'asc' ? (
+            <ArrowUp className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
+          ) : (
+            <ArrowDown className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
+          )
+        ) : (
+          <ArrowUpDown className="w-3.5 h-3.5 shrink-0 opacity-35" aria-hidden />
+        )}
+      </button>
+    </th>
+  );
+}
+
 interface AdminBillingSubscriptionsProps {
   /** `orders` = Sales view (navigates to /admin/orders/:id); `subscriptions` = Catalog view */
   variant?: BillingListVariant;
@@ -59,9 +106,19 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
   const [planFilter, setPlanFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [paymentFilter, setPaymentFilter] = useState('');
+  const [sortBy, setSortBy] = useState<BillingSortKey>('last_name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [loading, setLoading] = useState(true);
   const { getPlanName } = useAdminPlanNames();
   const navigate = useNavigate();
+
+  const handleBillingSort = (key: BillingSortKey) => {
+    if (sortBy === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else {
+      setSortBy(key);
+      setSortDir('asc');
+    }
+  };
 
   useEffect(() => {
     Promise.all([adminApi.getBillingSubscriptions(), adminApi.getPlans()])
@@ -76,17 +133,50 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
   const planMetaMap = new Map(plansMeta.map((p) => [p.slug, p]));
 
   const filtered = subs.filter((s) => {
-    if (search
-      && !s.name.toLowerCase().includes(search.toLowerCase())
-      && !s.subscription_plan.toLowerCase().includes(search.toLowerCase())
-      && !getPlanName(s.subscription_plan).toLowerCase().includes(search.toLowerCase())
-    ) return false;
+    if (search) {
+      const t = search.toLowerCase();
+      const oid = String(s.order_id ?? s.stripe_subscription_id ?? s.id).toLowerCase();
+      const hit =
+        s.name.toLowerCase().includes(t)
+        || (s.first_name || '').toLowerCase().includes(t)
+        || (s.last_name || '').toLowerCase().includes(t)
+        || s.subscription_plan.toLowerCase().includes(t)
+        || getPlanName(s.subscription_plan).toLowerCase().includes(t)
+        || (s.plan_name || '').toLowerCase().includes(t)
+        || oid.includes(t);
+      if (!hit) return false;
+    }
     if (planFilter && s.subscription_plan !== planFilter) return false;
     if (statusFilter === 'active' && !s.is_active) return false;
     if (statusFilter === 'inactive' && s.is_active) return false;
     if (paymentFilter && s.payment_method !== paymentFilter) return false;
     return true;
   });
+
+  const sortedFiltered = useMemo(() => {
+    const arr = [...filtered];
+    const m = sortDir === 'asc' ? 1 : -1;
+    arr.sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === 'first_name') {
+        cmp = (a.first_name || '').localeCompare(b.first_name || '', undefined, { sensitivity: 'base' });
+        if (cmp === 0) cmp = (a.last_name || '').localeCompare(b.last_name || '', undefined, { sensitivity: 'base' });
+      } else if (sortBy === 'last_name') {
+        cmp = (a.last_name || '').localeCompare(b.last_name || '', undefined, { sensitivity: 'base' });
+        if (cmp === 0) cmp = (a.first_name || '').localeCompare(b.first_name || '', undefined, { sensitivity: 'base' });
+      } else if (sortBy === 'order_id') {
+        cmp = String(a.order_id ?? a.stripe_subscription_id ?? a.id).localeCompare(
+          String(b.order_id ?? b.stripe_subscription_id ?? b.id),
+        );
+      } else {
+        const pa = a.plan_name ?? getPlanName(a.subscription_plan);
+        const pb = b.plan_name ?? getPlanName(b.subscription_plan);
+        cmp = pa.localeCompare(pb, undefined, { sensitivity: 'base' });
+      }
+      return cmp * m;
+    });
+    return arr;
+  }, [filtered, sortBy, sortDir, getPlanName]);
 
   const plans = [...new Set(subs.map((s) => s.subscription_plan))].sort();
   const paymentMethods = [...new Set(subs.map((s) => s.payment_method))].sort();
@@ -109,7 +199,7 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
             </p>
           )}
         </div>
-        <span className="text-sm text-gray-500 shrink-0">{filtered.length} of {subs.length}</span>
+        <span className="text-sm text-gray-500 shrink-0">{sortedFiltered.length} of {subs.length}</span>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -152,16 +242,17 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-200 dark:border-gray-700">
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Order ID</th>
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Package name</th>
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Package ID</th>
+                <SortHeader label="First name" sortKey="first_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
+                <SortHeader label="Last name" sortKey="last_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
+                <SortHeader label="Order ID" sortKey="order_id" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
+                <SortHeader label="Package name" sortKey="plan_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
                 <th className="text-right py-3 px-4 font-medium text-gray-500">Price</th>
                 <th className="text-left py-3 px-4 font-medium text-gray-500">Date</th>
                 <th className="text-center py-3 px-4 font-medium text-gray-500 w-24">View</th>
               </tr>
             </thead>
             <tbody>
-              {filtered.map((s) => {
+              {sortedFiltered.map((s) => {
                 const oid = s.order_id ?? s.stripe_subscription_id ?? s.id;
                 const pkgName = s.plan_name ?? getPlanName(s.subscription_plan);
                 return (
@@ -169,13 +260,12 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                     key={s.id}
                     className="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition"
                   >
-                    <td className="py-3 px-4 font-mono text-xs text-gray-700 dark:text-gray-300 max-w-[200px] truncate" title={oid}>
+                    <td className="py-3 px-4 text-gray-900 dark:text-white">{s.first_name || '—'}</td>
+                    <td className="py-3 px-4 text-gray-900 dark:text-white">{s.last_name || '—'}</td>
+                    <td className="py-3 px-4 font-mono text-xs text-gray-700 dark:text-gray-300 max-w-[200px] truncate" title={String(oid)}>
                       {oid}
                     </td>
                     <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">{pkgName}</td>
-                    <td className="py-3 px-4 font-mono text-xs text-gray-600 dark:text-gray-400 max-w-[200px] truncate" title={s.plan_id || ''}>
-                      {s.plan_id || '—'}
-                    </td>
                     <td className="py-3 px-4 text-right font-mono">${Number(s.price).toFixed(2)}</td>
                     <td className="py-3 px-4 text-xs text-gray-500 whitespace-nowrap">
                       {s.created_at ? new Date(s.created_at).toLocaleString() : '—'}
@@ -192,8 +282,8 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                   </tr>
                 );
               })}
-              {filtered.length === 0 && (
-                <tr><td colSpan={6} className="text-center py-8 text-gray-400">No orders found</td></tr>
+              {sortedFiltered.length === 0 && (
+                <tr><td colSpan={7} className="text-center py-8 text-gray-400">No orders found</td></tr>
               )}
             </tbody>
           </table>
@@ -201,8 +291,9 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-200 dark:border-gray-700">
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Tenant</th>
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Current package</th>
+                <SortHeader label="First name" sortKey="first_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
+                <SortHeader label="Last name" sortKey="last_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
+                <SortHeader label="Current package" sortKey="plan_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
                 <th className="text-right py-3 px-4 font-medium text-gray-500">MRR</th>
                 <th className="text-left py-3 px-4 font-medium text-gray-500">Payment</th>
                 <th className="text-left py-3 px-4 font-medium text-gray-500">Features</th>
@@ -214,9 +305,10 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
               </tr>
             </thead>
             <tbody>
-              {filtered.map((s) => (
+              {sortedFiltered.map((s) => (
                 <tr key={s.id} className="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition cursor-pointer" onClick={() => navigate(`${detailBase}/${s.id}`)}>
-                  <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">{s.name}</td>
+                  <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">{s.first_name || '—'}</td>
+                  <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">{s.last_name || '—'}</td>
                   <td className="py-3 px-4"><StatusBadge status={getPlanName(s.subscription_plan)} /></td>
                   <td className="py-3 px-4 text-right font-mono">${s.price}</td>
                   <td className="py-3 px-4">
@@ -260,8 +352,8 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                   </td>
                 </tr>
               ))}
-              {filtered.length === 0 && (
-                <tr><td colSpan={10} className="text-center py-8 text-gray-400">No subscriptions found</td></tr>
+              {sortedFiltered.length === 0 && (
+                <tr><td colSpan={11} className="text-center py-8 text-gray-400">No subscriptions found</td></tr>
               )}
             </tbody>
           </table>

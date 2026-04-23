@@ -1,23 +1,25 @@
-"""Resolve per–billing-period (1, 3, 9, 12) monthly price from optional plan JSON."""
+"""Resolve per–billing-period monthly price from optional plan JSON."""
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
-VALID_MONTHS = (1, 3, 9, 12)
+# Legacy default when callers do not pass explicit months (e.g. unit tests).
+_FALLBACK_VALID_MONTHS = (1, 3, 9, 12)
 
 
 def effective_monthly_for_period(
     base_monthly: float,
     period_months: int,
     pricing: Optional[Dict[str, Any]],
+    valid_months: Tuple[int, ...] = _FALLBACK_VALID_MONTHS,
 ) -> float:
     """
-    `pricing` shape (keys "1","3","9","12"):
+    `pricing` shape (keys match valid_months as strings, e.g. "1","3","9"):
       - {"mode": "price", "price_per_month": 50}
       - {"mode": "discount", "discount_type": "fixed"|"percent", "value": 10}
     Missing key → use base_monthly.
     """
-    if period_months not in VALID_MONTHS:
+    if period_months not in valid_months:
         period_months = 1
     if not pricing:
         return float(base_monthly)
@@ -38,8 +40,12 @@ def effective_monthly_for_period(
     return b
 
 
-def compute_period_prices_snapshot(base_monthly: float, pricing: Optional[Dict[str, Any]]) -> Dict[str, float]:
+def compute_period_prices_snapshot(
+    base_monthly: float,
+    pricing: Optional[Dict[str, Any]],
+    valid_months: Tuple[int, ...] = _FALLBACK_VALID_MONTHS,
+) -> Dict[str, float]:
     out: Dict[str, float] = {}
-    for m in VALID_MONTHS:
-        out[str(m)] = round(effective_monthly_for_period(base_monthly, m, pricing), 2)
+    for m in valid_months:
+        out[str(m)] = round(effective_monthly_for_period(base_monthly, m, pricing, valid_months), 2)
     return out

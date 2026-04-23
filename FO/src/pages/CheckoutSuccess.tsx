@@ -1,8 +1,15 @@
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { CheckCircle, ArrowRight, Package, LayoutDashboard } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import { authApi } from '../services/api';
+import { clearPlanFeaturesCache } from '../hooks/usePlanFeatures';
+import type { User } from '../types';
+import {
+  mergeUserAfterHostedCheckout,
+  setPendingCheckoutPlanSlug,
+  clearPendingCheckoutPlanSlug,
+} from '../utils/checkoutPlanMerge';
 
 export default function CheckoutSuccess() {
   const [searchParams] = useSearchParams();
@@ -11,13 +18,42 @@ export default function CheckoutSuccess() {
   const planName = searchParams.get('name') || 'your package';
   const planSlug = searchParams.get('plan') || '';
 
+  // Before paint / child navigation: persist plan so Layout's getMe() merge always sees it.
+  useLayoutEffect(() => {
+    if (planSlug) setPendingCheckoutPlanSlug(planSlug);
+  }, [planSlug]);
+
   useEffect(() => {
-    if (planSlug) {
-      updateUser({ subscription_plan: planSlug });
-    }
-    authApi.getMe().then(({ data }) => {
-      if (data) updateUser(data);
-    }).catch(() => {});
+    let cancelled = false;
+    const sync = async () => {
+      const maxAttempts = 36;
+      const delayMs = 1200;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (cancelled) return;
+        try {
+          const { data } = await authApi.getMe();
+          if (data) {
+            clearPlanFeaturesCache();
+            const merged = mergeUserAfterHostedCheckout(data as User, planSlug);
+            updateUser(merged);
+            const server = (data.subscription_plan ?? 'free').toLowerCase();
+            const want = (planSlug ?? '').trim().toLowerCase();
+            if (!want) return;
+            if (server === want) {
+              clearPendingCheckoutPlanSlug();
+              return;
+            }
+          }
+        } catch {
+          /* retry — webhook may not have updated the tenant yet */
+        }
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    };
+    void sync();
+    return () => {
+      cancelled = true;
+    };
   }, [planSlug, updateUser]);
 
   return (
@@ -47,7 +83,7 @@ export default function CheckoutSuccess() {
           <ul className="space-y-2.5 text-sm text-gray-600 dark:text-gray-300">
             <li className="flex items-start gap-2">
               <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold">1</span>
-              Your package features are now unlocked and ready to use
+              Your package features are unlocked as soon as payment is confirmed
             </li>
             <li className="flex items-start gap-2">
               <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold">2</span>
@@ -69,7 +105,7 @@ export default function CheckoutSuccess() {
             Go to Dashboard
           </button>
           <button
-            onClick={() => navigate('/billing')}
+            onClick={() => navigate('/billing?success=1')}
             className="flex items-center justify-center gap-2 px-6 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 font-medium text-sm hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
           >
             View Billing

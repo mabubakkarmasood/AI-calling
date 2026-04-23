@@ -35,6 +35,9 @@ export default function Onboarding() {
             name: p.name || slug,
             price: eff,
             listPrice: reg > eff + 0.001 ? reg : undefined,
+            periodPrices: p.period_prices && typeof p.period_prices === 'object' ? p.period_prices : undefined,
+            periodListPrices: p.period_list_prices && typeof p.period_list_prices === 'object' ? p.period_list_prices : undefined,
+            billingPeriodsOffered: Array.isArray(p.billing_periods_offered) ? p.billing_periods_offered : undefined,
             calls: p.max_calls_per_month ?? 0,
             docs: p.max_documents ?? 0,
             features: Array.isArray(p.features) ? p.features : [],
@@ -162,8 +165,12 @@ export default function Onboarding() {
             </div>
           </div>
         ) : plans.length === 0 ? (
-          <div className="py-24 text-center text-slate-500 dark:text-slate-400">
-            <p>No packages available at the moment. Please try again later.</p>
+          <div className="py-24 mx-auto max-w-md text-center text-slate-600 dark:text-slate-400 space-y-2">
+            <p className="font-medium text-slate-800 dark:text-slate-200">No packages to show here</p>
+            <p className="text-sm leading-relaxed">
+              The app only lists packages that are <strong className="font-semibold">active</strong> in Admin → Packages.
+              Inactive or draft packages appear in admin but are hidden from checkout and this page.
+            </p>
           </div>
         ) : (
           <div
@@ -174,7 +181,7 @@ export default function Onboarding() {
                   ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
                   : plans.length === 2
                     ? 'grid-cols-1 sm:grid-cols-2'
-                    : 'mx-auto grid w-full max-w-md grid-cols-1'
+                    : 'mx-auto grid w-full max-w-[720px] grid-cols-1'
             }`}
           >
             {plans.map((plan, i) => (
