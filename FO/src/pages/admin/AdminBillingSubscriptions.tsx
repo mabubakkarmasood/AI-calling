@@ -8,6 +8,8 @@ import { useAdminPlanNames } from '../../hooks/useAdminPlanNames';
 
 interface Subscription {
   id: string;
+  /** Account id — use for order detail navigation when `id` is a Stripe invoice id */
+  tenant_id?: string;
   name: string;
   /** From primary admin user full_name (same tenant) */
   first_name?: string;
@@ -15,6 +17,12 @@ interface Subscription {
   subscription_plan: string;
   /** Stripe sub id or tenant id — same as list `order_id` from API */
   order_id?: string;
+  stripe_invoice_id?: string | null;
+  invoice_number?: string | null;
+  /** Stripe invoice lifecycle (e.g. paid, open, void) when loaded from /admin/billing/orders */
+  invoice_status?: string | null;
+  /** Normalized label (Paid, UnPaid, Pending, Cancelled, …) */
+  payment_status?: string | null;
   plan_id?: string | null;
   plan_name?: string;
   price: number;
@@ -29,6 +37,20 @@ interface Subscription {
   tokens_used: number;
   created_at: string | null;
 }
+
+/** Orders list: prefer `payment_status`; fall back to `invoice_status` so the pill is never empty. */
+function ordersPaymentStatusLabel(s: Subscription): string {
+  const ps = (s.payment_status || '').trim();
+  if (ps) return ps;
+  const inv = (s.invoice_status || '').trim().toLowerCase();
+  if (inv === 'paid') return 'Paid';
+  if (inv === 'open') return 'UnPaid';
+  if (inv === 'void' || inv === 'uncollectible') return 'Cancelled';
+  if (inv === 'draft') return 'UnPaid';
+  if (inv) return inv.charAt(0).toUpperCase() + inv.slice(1);
+  return 'UnPaid';
+}
+
 interface PlanMeta {
   slug: string;
   name: string;
@@ -50,7 +72,7 @@ function MiniBar({ used, limit }: { used: number; limit: number }) {
 
 export type BillingListVariant = 'subscriptions' | 'orders';
 
-type BillingSortKey = 'first_name' | 'last_name' | 'order_id' | 'plan_name';
+type BillingSortKey = 'first_name' | 'last_name' | 'order_id' | 'plan_name' | 'date';
 
 function SortHeader({
   label,
@@ -106,8 +128,9 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
   const [planFilter, setPlanFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [paymentFilter, setPaymentFilter] = useState('');
-  const [sortBy, setSortBy] = useState<BillingSortKey>('last_name');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  /** Orders: newest row first (by account / list date). Subscriptions: alphabetical by last name. */
+  const [sortBy, setSortBy] = useState<BillingSortKey>(() => (variant === 'orders' ? 'date' : 'last_name'));
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(() => (variant === 'orders' ? 'desc' : 'asc'));
   const [loading, setLoading] = useState(true);
   const { getPlanName } = useAdminPlanNames();
   const navigate = useNavigate();
@@ -116,19 +139,21 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
     if (sortBy === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
     else {
       setSortBy(key);
-      setSortDir('asc');
+      setSortDir(key === 'date' ? 'desc' : 'asc');
     }
   };
 
   useEffect(() => {
-    Promise.all([adminApi.getBillingSubscriptions(), adminApi.getPlans()])
+    setLoading(true);
+    const billingReq = variant === 'orders' ? adminApi.getBillingOrders() : adminApi.getBillingSubscriptions();
+    Promise.all([billingReq, adminApi.getPlans()])
       .then(([subsRes, plansRes]) => {
         setSubs(subsRes.data || []);
         setPlansMeta(plansRes.data || []);
       })
       .catch(() => toast.error(variant === 'orders' ? 'Failed to load orders' : 'Failed to load subscriptions'))
       .finally(() => setLoading(false));
-  }, []);
+  }, [variant]);
 
   const planMetaMap = new Map(plansMeta.map((p) => [p.slug, p]));
 
@@ -143,13 +168,16 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
         || s.subscription_plan.toLowerCase().includes(t)
         || getPlanName(s.subscription_plan).toLowerCase().includes(t)
         || (s.plan_name || '').toLowerCase().includes(t)
-        || oid.includes(t);
+        || oid.includes(t)
+        || (s.stripe_invoice_id && String(s.stripe_invoice_id).toLowerCase().includes(t));
       if (!hit) return false;
     }
     if (planFilter && s.subscription_plan !== planFilter) return false;
-    if (statusFilter === 'active' && !s.is_active) return false;
-    if (statusFilter === 'inactive' && s.is_active) return false;
-    if (paymentFilter && s.payment_method !== paymentFilter) return false;
+    if (variant !== 'orders') {
+      if (statusFilter === 'active' && !s.is_active) return false;
+      if (statusFilter === 'inactive' && s.is_active) return false;
+      if (paymentFilter && s.payment_method !== paymentFilter) return false;
+    }
     return true;
   });
 
@@ -168,6 +196,15 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
         cmp = String(a.order_id ?? a.stripe_subscription_id ?? a.id).localeCompare(
           String(b.order_id ?? b.stripe_subscription_id ?? b.id),
         );
+      } else if (sortBy === 'date') {
+        const ta = a.created_at ? Date.parse(a.created_at) : 0;
+        const tb = b.created_at ? Date.parse(b.created_at) : 0;
+        cmp = ta - tb;
+        if (cmp === 0) {
+          cmp = String(a.order_id ?? a.stripe_subscription_id ?? a.id).localeCompare(
+            String(b.order_id ?? b.stripe_subscription_id ?? b.id),
+          );
+        }
       } else {
         const pa = a.plan_name ?? getPlanName(a.subscription_plan);
         const pb = b.plan_name ?? getPlanName(b.subscription_plan);
@@ -195,7 +232,9 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
           </h1>
           {isOrders && (
             <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 max-w-3xl">
-              Each row is a client subscription order. Open a row for package details, Stripe IDs, payment summary, usage, and history.
+              Each row is one <strong className="font-medium text-gray-600 dark:text-gray-300">Stripe invoice</strong> for
+              that customer — paid, pending collection, voided, or cancelled — so you can reconcile every checkout outcome.
+              View opens the client&apos;s subscription detail.
             </p>
           )}
         </div>
@@ -216,20 +255,24 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
             <option value="">All Packages</option>
             {plans.map((p) => <option key={p} value={p}>{getPlanName(p)}</option>)}
           </select>
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-sm outline-none">
-            <option value="">All Status</option>
-            <option value="active">Active</option>
-            <option value="inactive">Inactive</option>
-          </select>
-          <select value={paymentFilter} onChange={(e) => setPaymentFilter(e.target.value)}
-            className="px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-sm outline-none">
-            <option value="">All Payments</option>
-            {paymentMethods.map((m) => <option key={m} value={m}>{m === 'none' ? 'Free / No payment' : m.charAt(0).toUpperCase() + m.slice(1)}</option>)}
-          </select>
+          {!isOrders && (
+            <>
+              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-sm outline-none">
+                <option value="">All Status</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+              <select value={paymentFilter} onChange={(e) => setPaymentFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-sm outline-none">
+                <option value="">All Payments</option>
+                {paymentMethods.map((m) => <option key={m} value={m}>{m === 'none' ? 'Free / No payment' : m.charAt(0).toUpperCase() + m.slice(1)}</option>)}
+              </select>
+            </>
+          )}
         </div>
 
-        {(planFilter || statusFilter || paymentFilter || search) && (
+        {(planFilter || (!isOrders && (statusFilter || paymentFilter)) || search) && (
           <button onClick={() => { setSearch(''); setPlanFilter(''); setStatusFilter(''); setPaymentFilter(''); }}
             className="text-xs text-amber-600 hover:text-amber-700 font-medium">Clear filters</button>
         )}
@@ -246,8 +289,9 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                 <SortHeader label="Last name" sortKey="last_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
                 <SortHeader label="Order ID" sortKey="order_id" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
                 <SortHeader label="Package name" sortKey="plan_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
+                <th className="text-left py-3 px-4 font-medium text-gray-500">Status</th>
                 <th className="text-right py-3 px-4 font-medium text-gray-500">Price</th>
-                <th className="text-left py-3 px-4 font-medium text-gray-500">Date</th>
+                <SortHeader label="Date" sortKey="date" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
                 <th className="text-center py-3 px-4 font-medium text-gray-500 w-24">View</th>
               </tr>
             </thead>
@@ -255,9 +299,11 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
               {sortedFiltered.map((s) => {
                 const oid = s.order_id ?? s.stripe_subscription_id ?? s.id;
                 const pkgName = s.plan_name ?? getPlanName(s.subscription_plan);
+                const rowKey = s.stripe_invoice_id || s.id;
+                const detailTenantId = s.tenant_id ?? s.id;
                 return (
                   <tr
-                    key={s.id}
+                    key={rowKey}
                     className="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition"
                   >
                     <td className="py-3 px-4 text-gray-900 dark:text-white">{s.first_name || '—'}</td>
@@ -266,6 +312,9 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                       {oid}
                     </td>
                     <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">{pkgName}</td>
+                    <td className="py-3 px-4">
+                      <StatusBadge status={ordersPaymentStatusLabel(s)} />
+                    </td>
                     <td className="py-3 px-4 text-right font-mono">${Number(s.price).toFixed(2)}</td>
                     <td className="py-3 px-4 text-xs text-gray-500 whitespace-nowrap">
                       {s.created_at ? new Date(s.created_at).toLocaleString() : '—'}
@@ -274,7 +323,7 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                       <button
                         type="button"
                         className="text-xs font-medium text-amber-600 hover:text-amber-700 dark:text-amber-400 px-3 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 hover:bg-amber-50 dark:hover:bg-amber-950/30 inline-flex items-center gap-1"
-                        onClick={() => navigate(`${detailBase}/${s.id}`)}
+                        onClick={() => navigate(`${detailBase}/${detailTenantId}`)}
                       >
                         <Eye className="w-3.5 h-3.5" /> View
                       </button>
@@ -283,7 +332,7 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                 );
               })}
               {sortedFiltered.length === 0 && (
-                <tr><td colSpan={7} className="text-center py-8 text-gray-400">No orders found</td></tr>
+                <tr><td colSpan={8} className="text-center py-8 text-gray-400">No orders found</td></tr>
               )}
             </tbody>
           </table>

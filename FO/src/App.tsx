@@ -59,7 +59,7 @@ const AdminSubscriptionDetail = lazy(() => import('./pages/admin/AdminSubscripti
 const AdminIntegrationDetail = lazy(() => import('./pages/admin/AdminIntegrationDetail'));
 const AdminAPICosts = lazy(() => import('./pages/admin/AdminAPICosts'));
 const AdminErrors = lazy(() => import('./pages/admin/AdminErrors'));
-
+const AdminPaymentLogs = lazy(() => import('./pages/admin/AdminPaymentLogs'));
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -106,6 +106,7 @@ const ROUTE_PERMISSIONS: Record<string, string | null> = {
   'chatbots': 'users',
   'subscriptions': 'billing',
   'orders': 'billing',
+  'payments': 'billing',
   'revenue': 'billing',
   'plans': 'plans',
   'promos': 'promos',
@@ -206,6 +207,9 @@ export default function App() {
               <Route path="subscriptions/:id" element={<AdminPermissionRoute path="subscriptions"><AdminSubscriptionDetail /></AdminPermissionRoute>} />
               <Route path="orders" element={<AdminPermissionRoute path="orders"><AdminBillingSubscriptions variant="orders" /></AdminPermissionRoute>} />
               <Route path="orders/:id" element={<AdminPermissionRoute path="orders"><AdminSubscriptionDetail /></AdminPermissionRoute>} />
+              <Route path="payments" element={<Navigate to="/admin/payments/logs" replace />} />
+              <Route path="payments/logs" element={<AdminPermissionRoute path="payments"><AdminPaymentLogs /></AdminPermissionRoute>} />
+              <Route path="payments/transactions" element={<Navigate to="/admin/payments/logs" replace />} />
               <Route path="revenue" element={<AdminPermissionRoute path="revenue"><AdminBillingRevenue /></AdminPermissionRoute>} />
               <Route path="plans" element={<AdminPermissionRoute path="plans"><AdminPackages /></AdminPermissionRoute>} />
               <Route path="promos" element={<AdminPermissionRoute path="promos"><AdminPromos /></AdminPermissionRoute>} />

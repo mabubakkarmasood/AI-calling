@@ -1,21 +1,27 @@
 import type { Tenant, User } from '../types';
 
-/** Survives redirect to `/` so Layout's getMe() can apply the same merge as CheckoutSuccess. */
+/**
+ * SECURITY NOTE
+ * -----------------------------------------------------------------------------
+ * This module used to merge the ``?plan=…`` query string from /checkout/success
+ * into the cached User so that the React app could enter the dashboard *before*
+ * the Stripe webhook confirmed the payment. That allowed a bypass: anyone could
+ * paste an old Stripe ``session_id`` (or none at all) and gain access without
+ * paying.
+ *
+ * The fix is to never trust the URL or sessionStorage for plan information.
+ * /checkout/success now calls ``POST /billing/verify-checkout-session`` which
+ * authoritatively asks Stripe whether the session is paid and belongs to the
+ * caller. Only the server's response (and the regular ``/auth/me`` payload)
+ * are allowed to upgrade the cached user.
+ *
+ * The helpers below remain only as no-ops so existing imports keep compiling.
+ */
+
 export const POST_CHECKOUT_PLAN_KEY = 'post_checkout_plan_slug';
 
-/**
- * Stripe webhook may lag behind GET /auth/me. If the server still has subscription_plan "free"
- * but we know the hosted-checkout intent (URL param or sessionStorage), keep that plan on the user.
- */
-export function mergeUserAfterHostedCheckout(me: User, planSlug: string | null | undefined): User {
-  const server = (me.subscription_plan ?? 'free').toLowerCase();
-  if (server && server !== 'free') {
-    return me;
-  }
-  const intent = (planSlug ?? '').trim().toLowerCase();
-  if (intent && intent !== 'free') {
-    return { ...me, subscription_plan: (planSlug || '').trim() };
-  }
+/** No-op: always returns the server-provided user as-is. */
+export function mergeUserAfterHostedCheckout(me: User, _planSlug: string | null | undefined): User {
   return me;
 }
 
@@ -27,12 +33,9 @@ export function clearPendingCheckoutPlanSlug(): void {
   }
 }
 
-export function setPendingCheckoutPlanSlug(slug: string): void {
-  try {
-    if (slug.trim()) sessionStorage.setItem(POST_CHECKOUT_PLAN_KEY, slug.trim());
-  } catch {
-    /* ignore */
-  }
+/** No-op: never persist a slug to sessionStorage; verify-checkout-session is the source of truth. */
+export function setPendingCheckoutPlanSlug(_slug: string): void {
+  /* intentionally no-op; see SECURITY NOTE above */
 }
 
 /** Case-insensitive match for catalog plan slugs (e.g. `st` vs `ST`). */
@@ -43,9 +46,8 @@ export function planSlugsEqual(a: string | null | undefined, b: string | null | 
 }
 
 /**
- * Best-effort plan slug for UI: tenant row, then auth (may be merged ahead of webhook), then
- * pending checkout slug, then subscription snapshot — so Billing / Dashboard show "current" not "upgrade"
- * when the customer already paid but DB briefly still says `free`.
+ * Display-only resolver: tenant row first, then auth's subscription_plan, then snapshot.
+ * Never falls back to URL params or sessionStorage to avoid the historical bypass.
  */
 export function resolveEffectiveSubscriptionPlanSlug(
   tenant: Tenant | null | undefined,
@@ -59,18 +61,6 @@ export function resolveEffectiveSubscriptionPlanSlug(
   const authRaw = (authSubscriptionPlan ?? '').trim();
   if (authRaw && authRaw.toLowerCase() !== 'free') {
     return authRaw;
-  }
-
-  let pending: string | null = null;
-  try {
-    pending = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(POST_CHECKOUT_PLAN_KEY) : null;
-  } catch {
-    pending = null;
-  }
-  const merged = mergeUserAfterHostedCheckout({ subscription_plan: 'free' } as User, pending);
-  const fromPending = (merged.subscription_plan ?? '').trim();
-  if (fromPending && fromPending.toLowerCase() !== 'free') {
-    return fromPending;
   }
 
   const snap = tenant?.subscription_plan_snapshot;

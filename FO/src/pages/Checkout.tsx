@@ -322,6 +322,12 @@ function CheckoutForm({
         } else {
           toast.error(m);
         }
+        logCheckoutJourney({
+          step: 'subscribe_failed',
+          plan_slug: plan.id,
+          billing_period_months: billingPeriod,
+          note: m.slice(0, 400),
+        });
         setProcessing(false);
         return;
       }
@@ -353,9 +359,21 @@ function CheckoutForm({
         updateUser({ subscription_plan: plan.id });
         navigate(`/checkout/success?plan=${encodeURIComponent(plan.id)}&name=${encodeURIComponent(plan.name)}`);
       } else if (subData.status === 'requires_action' && subData.client_secret) {
+        logCheckoutJourney({
+          step: 'subscribe_requires_action',
+          plan_slug: plan.id,
+          billing_period_months: billingPeriod,
+        });
         const { error: confirmError } = await stripe!.confirmCardPayment(subData.client_secret);
         if (confirmError) {
-          toast.error(confirmError.message || 'Payment authentication failed');
+          const m = confirmError.message || 'Payment authentication failed';
+          toast.error(m);
+          logCheckoutJourney({
+            step: 'subscribe_failed',
+            plan_slug: plan.id,
+            billing_period_months: billingPeriod,
+            note: `3DS / SCA confirm failed: ${m.slice(0, 300)}`,
+          });
         } else {
           updateUser({ subscription_plan: plan.id });
           navigate(`/checkout/success?plan=${encodeURIComponent(plan.id)}&name=${encodeURIComponent(plan.name)}`);
@@ -366,7 +384,14 @@ function CheckoutForm({
         navigate('/billing');
       }
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || err.message || 'Checkout failed');
+      const m = err?.response?.data?.detail || err?.message || 'Checkout failed';
+      toast.error(m);
+      logCheckoutJourney({
+        step: 'subscribe_failed',
+        plan_slug: plan.id,
+        billing_period_months: billingPeriod,
+        note: String(m).slice(0, 400),
+      });
     } finally {
       setProcessing(false);
     }
@@ -1611,11 +1636,18 @@ export default function CheckoutPage() {
   const [loading, setLoading] = useState(true);
 
   const checkoutCancelled = searchParams.get('cancelled');
+  const cancelLoggedRef = useRef(false);
   useEffect(() => {
-    if (checkoutCancelled === '1') {
-      toast('Checkout was cancelled. You can try again when you are ready.');
-    }
-  }, [checkoutCancelled]);
+    if (checkoutCancelled !== '1') return;
+    toast('Checkout was cancelled. You can try again when you are ready.');
+    if (cancelLoggedRef.current) return;
+    cancelLoggedRef.current = true;
+    logCheckoutJourney({
+      step: 'stripe_returned_cancel',
+      plan_slug: planSlug || undefined,
+      note: 'User returned from Stripe via cancel_url without paying.',
+    });
+  }, [checkoutCancelled, planSlug]);
 
   useEffect(() => {
     (async () => {

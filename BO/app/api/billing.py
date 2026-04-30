@@ -815,7 +815,12 @@ async def create_checkout_session(
             record_billing_api_activity(
                 tenant.id,
                 http_path="/billing/create-checkout",
-                request_body=safe_checkout_log,
+                request_body={
+                    **safe_checkout_log,
+                    "stripe_api": "stripe.checkout.Session.create",
+                    "stripe_api_path": "POST https://api.stripe.com/v1/checkout/sessions",
+                    "our_api_path": "POST /billing/create-checkout",
+                },
                 response_body={"stripe_error": str(msg)[:2000]},
                 http_status=400,
                 error_message=str(msg)[:8000],
@@ -836,21 +841,327 @@ async def create_checkout_session(
         record_billing_api_activity(
             tenant.id,
             http_path="/billing/create-checkout",
-            request_body=safe_checkout_log,
-            response_body={"checkout_url": session.url[:500] + ("…" if len(session.url) > 500 else "")},
+            log_kind="checkout_journey",
+            request_body={
+                **safe_checkout_log,
+                "stripe_api": "stripe.checkout.Session.create",
+                "stripe_api_path": "POST https://api.stripe.com/v1/checkout/sessions",
+                "our_api_path": "POST /billing/create-checkout",
+                "stripe_request": {
+                    "customer": tenant.stripe_customer_id,
+                    "mode": "subscription",
+                    "metadata": md,
+                    "unit_amount_cents": int(round(cycle_total_checkout * 100)),
+                    "interval_count": int(interval_count),
+                },
+            },
+            response_body={
+                "stripe_session_id": session.id,
+                "stripe_customer_id": tenant.stripe_customer_id,
+                "subscription": session.get("subscription") if isinstance(session, dict) else getattr(session, "subscription", None),
+                "checkout_url": session.url[:500] + ("…" if len(session.url) > 500 else ""),
+                "expires_at": session.get("expires_at") if isinstance(session, dict) else getattr(session, "expires_at", None),
+                "payment_status": session.get("payment_status") if isinstance(session, dict) else getattr(session, "payment_status", None),
+                "status": session.get("status") if isinstance(session, dict) else getattr(session, "status", None),
+                "amount_total": session.get("amount_total") if isinstance(session, dict) else getattr(session, "amount_total", None),
+                "currency": session.get("currency") if isinstance(session, dict) else getattr(session, "currency", None),
+            },
             http_status=200,
-            summary="GET /billing/create-checkout — session created",
+            summary="POST /billing/create-checkout — Stripe session created",
             audience_title="Customer was sent to Stripe’s payment page",
             audience_description=(
-                f"A secure Stripe Checkout session was created for {plan_data.get('name') or plan}. "
-                f"They pay every {interval_count} month(s) on the invoice. "
-                "They should complete card entry on Stripe’s site next."
+                f"A secure Stripe Checkout session was created for {plan_data.get('name') or plan} "
+                f"(session id {session.id}). They pay every {interval_count} month(s) on the invoice. "
+                "Card entry happens on Stripe; on return our backend will verify the session before "
+                "granting dashboard access."
             ),
         )
     except Exception:
         pass
 
-    return {"checkout_url": session.url}
+    return {
+        "checkout_url": session.url,
+        "stripe_session_id": session.id,
+        "stripe_customer_id": tenant.stripe_customer_id,
+    }
+
+
+@router.post("/verify-checkout-session")
+async def verify_checkout_session(
+    session_id: str = Query(..., min_length=4, max_length=200, description="Stripe Checkout Session id (cs_...)"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Authoritative success-page check.
+
+    The frontend MUST call this after returning from Stripe Checkout instead of trusting
+    the URL ``?plan=...`` parameter. It:
+
+    1. Retrieves the Checkout Session from Stripe.
+    2. Confirms it belongs to the **calling tenant's** Stripe customer (and the metadata
+       tenant_id matches), so a different account cannot replay someone else's session id.
+    3. Confirms ``payment_status == "paid"`` AND ``status == "complete"``.
+    4. If the webhook hasn't yet upgraded this tenant for the same Stripe subscription id,
+       applies the snapshot here so the user can enter the dashboard immediately.
+    5. Records a per-tenant order-log row for both success and failure cases (so admins
+       can see in the order history what we received from Stripe and what we did with it).
+
+    Returns 4xx for sessions that are not paid / not yours / expired — the frontend will
+    show an error rather than letting the user into the app.
+    """
+    from app.services.payment_activity_log import record_billing_api_activity
+    from app.services.plan_snapshot import apply_subscription_snapshot
+    from app.models.plan import Plan as PlanModel
+    from app.models.package_promotion import PackagePromotion
+    from app.models.promo_code import PromoCode
+
+    sid = (session_id or "").strip()
+    if not sid.startswith("cs_"):
+        raise HTTPException(status_code=400, detail="Invalid session id format")
+
+    if not settings.STRIPE_SECRET_KEY:
+        raise HTTPException(status_code=500, detail="Stripe not configured")
+
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    import stripe
+    stripe.api_key = settings.STRIPE_SECRET_KEY
+
+    safe_req: Dict[str, Any] = {
+        "stripe_session_id": sid,
+        "tenant_id": str(tenant.id),
+        "stripe_customer_id": tenant.stripe_customer_id,
+    }
+
+    try:
+        session = stripe.checkout.Session.retrieve(sid)
+    except Exception as exc:
+        try:
+            record_billing_api_activity(
+                tenant.id,
+                http_path="/billing/verify-checkout-session",
+                log_kind="checkout_journey",
+                request_body={
+                    **safe_req,
+                    "stripe_api": "stripe.checkout.Session.retrieve",
+                    "stripe_api_path": "GET https://api.stripe.com/v1/checkout/sessions/:id",
+                    "our_api_path": "POST /billing/verify-checkout-session",
+                },
+                response_body={"stripe_error": str(exc)[:2000]},
+                http_status=404,
+                error_message=str(exc)[:2000],
+                summary="POST /billing/verify-checkout-session — Stripe lookup failed",
+                audience_title="Could not verify Stripe checkout session",
+                audience_description=(
+                    "We tried to confirm a Stripe Checkout session that the customer returned with on the success page, "
+                    "but Stripe could not find it. The session id may be made-up, expired, or belong to a different "
+                    "Stripe account. No subscription was activated."
+                ),
+            )
+        except Exception:
+            pass
+        raise HTTPException(status_code=404, detail="Checkout session not found") from exc
+
+    sess_d: Dict[str, Any] = session.to_dict() if hasattr(session, "to_dict") else dict(session)
+    sess_cust_raw = sess_d.get("customer")
+    sess_cust = (
+        sess_cust_raw if isinstance(sess_cust_raw, str)
+        else (sess_cust_raw.get("id") if isinstance(sess_cust_raw, dict) else None)
+    )
+    sess_meta = sess_d.get("metadata") or {}
+    if not isinstance(sess_meta, dict):
+        sess_meta = {}
+    sess_status = (sess_d.get("status") or "").lower()
+    sess_payment_status = (sess_d.get("payment_status") or "").lower()
+    meta_tenant_id = (sess_meta.get("tenant_id") or "").strip()
+    meta_plan = (sess_meta.get("plan") or "").strip()
+
+    response_summary: Dict[str, Any] = {
+        "stripe_session_id": sess_d.get("id"),
+        "stripe_customer_id": sess_cust,
+        "subscription_id": sess_d.get("subscription"),
+        "status": sess_status,
+        "payment_status": sess_payment_status,
+        "metadata": sess_meta,
+        "amount_total": sess_d.get("amount_total"),
+        "currency": (sess_d.get("currency") or "").upper() or None,
+    }
+
+    def _log_failure(http_status: int, why: str, reason: str, extra: str = "") -> None:
+        try:
+            tail = f" {extra}" if extra else ""
+            record_billing_api_activity(
+                tenant.id,
+                http_path="/billing/verify-checkout-session",
+                log_kind="checkout_journey",
+                request_body={
+                    **safe_req,
+                    "stripe_api": "stripe.checkout.Session.retrieve",
+                    "stripe_api_path": "GET https://api.stripe.com/v1/checkout/sessions/:id",
+                    "our_api_path": "POST /billing/verify-checkout-session",
+                },
+                response_body={**response_summary, "rejected_reason": reason},
+                http_status=http_status,
+                error_message=reason,
+                summary=f"POST /billing/verify-checkout-session — rejected ({reason})",
+                audience_title=why,
+                audience_description=(
+                    f"The customer hit the success page with session id {sid}, but the verify check rejected it: "
+                    f"{reason}. The subscription was NOT activated; the user is still on the previous plan."
+                    f"{tail}"
+                ),
+            )
+        except Exception:
+            pass
+
+    # Bind to caller's customer so a stolen / replayed session id can't grant access.
+    if not sess_cust or not tenant.stripe_customer_id or sess_cust != tenant.stripe_customer_id:
+        _log_failure(
+            403,
+            "Replayed checkout session blocked",
+            "Stripe customer on the session does not match the logged-in tenant",
+        )
+        raise HTTPException(status_code=403, detail="This Stripe checkout session does not belong to your account.")
+
+    if meta_tenant_id and meta_tenant_id != str(tenant.id):
+        _log_failure(
+            403,
+            "Replayed checkout session blocked",
+            "metadata.tenant_id on the session does not match the logged-in tenant",
+        )
+        raise HTTPException(status_code=403, detail="This Stripe checkout session does not belong to your account.")
+
+    if sess_status == "expired":
+        _log_failure(410, "Stripe checkout session expired", "Session expired before payment")
+        raise HTTPException(status_code=410, detail="Checkout session expired. Please start a new checkout.")
+
+    if sess_status != "complete" or sess_payment_status != "paid":
+        _log_failure(
+            402,
+            "Customer landed on success page but Stripe says unpaid",
+            f"status={sess_status or 'unknown'}, payment_status={sess_payment_status or 'unknown'}",
+            (
+                " Note: Stripe often redirects to your success URL before the Checkout Session is fully "
+                "`complete`/`paid` in the API. If this is a timing race, the customer can use Retry on the "
+                "success page, or wait a few seconds for webhooks to finish."
+            ),
+        )
+        raise HTTPException(status_code=402, detail="Stripe has not confirmed this payment yet.")
+
+    if meta_plan:
+        if not db.query(PlanModel).filter(PlanModel.slug == meta_plan).first():
+            _log_failure(400, "Plan slug from Stripe is unknown to admin", f"Unknown plan slug: {meta_plan}")
+            raise HTTPException(status_code=400, detail="The package on this session is not configured.")
+
+    new_sub_id = sess_d.get("subscription")
+    already_applied = bool(
+        new_sub_id
+        and tenant.stripe_subscription_id == new_sub_id
+        and (tenant.subscription_plan or "free") == (meta_plan or tenant.subscription_plan)
+        and isinstance(tenant.subscription_plan_snapshot, dict)
+    )
+
+    if not already_applied and meta_plan:
+        eff_s = sess_meta.get("price_monthly_effective")
+        lst_s = sess_meta.get("list_price_monthly")
+        bpm_s = sess_meta.get("billing_period_months")
+        try:
+            eff_f = float(eff_s) if eff_s is not None else None
+        except (TypeError, ValueError):
+            eff_f = None
+        try:
+            lst_f = float(lst_s) if lst_s is not None else None
+        except (TypeError, ValueError):
+            lst_f = None
+        try:
+            bpm_i = int(bpm_s) if bpm_s is not None else None
+        except (TypeError, ValueError):
+            bpm_i = None
+
+        co_entered = (sess_meta.get("promo_code_entered") or "").strip() or None
+        promo_id_str = (sess_meta.get("promotion_id") or "").strip()
+        coupon_id_str = (sess_meta.get("coupon_id") or "").strip()
+        co_ccode = None
+        co_pname = None
+        if coupon_id_str:
+            try:
+                pc0 = db.query(PromoCode).filter(PromoCode.id == UUID(coupon_id_str)).first()
+                if pc0:
+                    co_ccode = pc0.code
+            except Exception:
+                pass
+        if promo_id_str:
+            try:
+                pr0 = (
+                    db.query(PackagePromotion)
+                    .filter(PackagePromotion.id == UUID(promo_id_str))
+                    .first()
+                )
+                if pr0:
+                    co_pname = pr0.name
+            except Exception:
+                pass
+
+        apply_subscription_snapshot(
+            db,
+            tenant,
+            meta_plan,
+            price_monthly_effective=eff_f,
+            list_price_monthly=lst_f,
+            billing_period_months=bpm_i,
+            checkout_promo_code_entered=co_entered,
+            checkout_coupon_id=coupon_id_str or None,
+            checkout_coupon_code=co_ccode,
+            checkout_package_promotion_id=promo_id_str or None,
+            checkout_package_promotion_name=co_pname,
+        )
+        if isinstance(new_sub_id, str) and new_sub_id.startswith("sub_"):
+            tenant.stripe_subscription_id = new_sub_id
+        if isinstance(sess_cust, str) and sess_cust.startswith("cus_"):
+            tenant.stripe_customer_id = sess_cust
+        db.commit()
+        logger.info(
+            "verify-checkout-session: tenant %s upgraded to %s (session %s) ahead of webhook",
+            tenant.id,
+            meta_plan,
+            sess_d.get("id"),
+        )
+
+    try:
+        record_billing_api_activity(
+            tenant.id,
+            http_path="/billing/verify-checkout-session",
+            log_kind="checkout_journey",
+            request_body={
+                **safe_req,
+                "stripe_api": "stripe.checkout.Session.retrieve",
+                "stripe_api_path": "GET https://api.stripe.com/v1/checkout/sessions/:id",
+                "our_api_path": "POST /billing/verify-checkout-session",
+            },
+            response_body={**response_summary, "already_applied": already_applied},
+            http_status=200,
+            summary="POST /billing/verify-checkout-session — paid and verified",
+            audience_title="Customer payment confirmed by Stripe",
+            audience_description=(
+                f"Stripe confirmed this checkout session is paid and belongs to the customer's account. "
+                f"Plan {meta_plan or '(from webhook)'} is now active "
+                f"({'already applied via webhook' if already_applied else 'applied during verification'}). "
+                "The customer is allowed into the dashboard."
+            ),
+        )
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "plan": meta_plan or tenant.subscription_plan,
+        "billing_period_months": int(sess_meta.get("billing_period_months") or 0) or None,
+        "subscription_id": new_sub_id,
+        "already_applied": already_applied,
+    }
 
 
 _STRIPE_PK_RE = re.compile(r"^pk_(test|live)_[a-zA-Z0-9]+$")
@@ -1109,6 +1420,9 @@ async def create_subscription(
         "promo_code": (promo_code[:120] if promo_code else None),
         "package_promotion_id": (body_package_promotion_id[:80] if body_package_promotion_id else None),
         "payment_method_present": bool(payment_method_id),
+        "stripe_api": "stripe.Subscription.create",
+        "stripe_api_path": "POST https://api.stripe.com/v1/subscriptions",
+        "our_api_path": "POST /billing/subscribe",
     }
 
     try:
@@ -1351,11 +1665,14 @@ async def validate_promo_code(
                 current_user.tenant_id,
                 http_path="/billing/validate-promo",
                 log_kind="checkout_journey",
-                request_body={
-                    "plan": plan_slug,
-                    "billing_period_months": billing_period,
-                    "promo_kind": "admin_coupon",
-                },
+                    request_body={
+                        "plan": plan_slug,
+                        "billing_period_months": billing_period,
+                        "promo_kind": "admin_coupon",
+                        "stripe_api": "none (internal DB lookup)",
+                        "stripe_api_path": "none",
+                        "our_api_path": "POST /billing/validate-promo",
+                    },
                 response_body={"valid": True, "coupon_code": (coupon.code or "")[:80]},
                 http_status=200,
                 summary="POST /billing/validate-promo — admin coupon accepted",
@@ -1413,6 +1730,9 @@ async def validate_promo_code(
                         "plan": plan_slug,
                         "billing_period_months": billing_period,
                         "promo_kind": "package_promotion",
+                        "stripe_api": "none (internal DB lookup)",
+                        "stripe_api_path": "none",
+                        "our_api_path": "POST /billing/validate-promo",
                     },
                     response_body={"valid": True, "promotion_name": (pr.name or "")[:200]},
                     http_status=200,
@@ -1452,6 +1772,20 @@ async def checkout_journey_event(
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
 
+    _STEP_STRIPE_API_MAP = {
+        "checkout_opened":         ("none (page view)",                                    "none",                                                    "POST /billing/checkout-journey"),
+        "going_to_stripe":         ("stripe.checkout.Session (redirect to Stripe)",        "GET https://checkout.stripe.com/pay/:session_id",         "POST /billing/checkout-journey"),
+        "stripe_returned_success": ("none (URL return, pending verify)",                   "none",                                                    "POST /billing/checkout-journey"),
+        "stripe_returned_cancel":  ("none (URL return, cancelled)",                        "none",                                                    "POST /billing/checkout-journey"),
+        "billing_period_changed":  ("none (UI change)",                                    "none",                                                    "POST /billing/checkout-journey"),
+        "promo_applied":           ("none (UI promo entry)",                               "none",                                                    "POST /billing/checkout-journey"),
+        "promo_invalid":           ("none (UI promo entry)",                               "none",                                                    "POST /billing/checkout-journey"),
+        "checkout_abandoned_hint": ("none (page leave)",                                   "none",                                                    "POST /billing/checkout-journey"),
+        "subscribe_started":       ("stripe.PaymentMethod + stripe.Subscription.create",   "POST https://api.stripe.com/v1/subscriptions",            "POST /billing/subscribe"),
+        "subscribe_failed":        ("stripe.Subscription.create (declined)",               "POST https://api.stripe.com/v1/subscriptions",            "POST /billing/subscribe"),
+        "subscribe_requires_action": ("stripe.PaymentIntent (requires_action / 3DS)",      "GET https://api.stripe.com/v1/payment_intents/:id",       "POST /billing/subscribe"),
+    }
+    _step_entry = _STEP_STRIPE_API_MAP.get(step, ("none (client journey step)", "none", "POST /billing/checkout-journey"))
     safe = {
         "step": step,
         "plan_slug": (str(body.get("plan_slug") or body.get("plan") or "").strip()[:120] or None),
@@ -1459,6 +1793,9 @@ async def checkout_journey_event(
         "promo_code_preview": (str(body.get("promo_code_preview") or "").strip()[:80] or None),
         "package_promotion_id": (str(body.get("package_promotion_id") or "").strip()[:80] or None),
         "note": (str(body.get("note") or "").strip()[:500] or None),
+        "stripe_api": _step_entry[0],
+        "stripe_api_path": _step_entry[1],
+        "our_api_path": _step_entry[2],
     }
     from app.services.payment_activity_log import narrate_checkout_journey_step, record_billing_api_activity
 
@@ -1818,6 +2155,35 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
             logger.warning(f"Payment failed for tenant {tenant.id}, subscription {subscription['id']}")
             # Optionally: Send email notification (use Stripe's built-in emails)
 
+    elif event["type"] == "charge.refunded":
+        charge = event["data"]["object"]
+        if isinstance(charge, dict):
+            cus = charge.get("customer")
+            if isinstance(cus, dict):
+                cus = cus.get("id")
+            if isinstance(cus, str) and cus.startswith("cus_"):
+                t = db.query(Tenant).filter(Tenant.stripe_customer_id == cus).first()
+                if t:
+                    webhook_tenant_hint = t.id
+
+    elif event["type"] == "refund.created":
+        ref0 = event["data"]["object"]
+        if isinstance(ref0, dict):
+            ch0 = ref0.get("charge")
+            ch_id = ch0 if isinstance(ch0, str) else (ch0.get("id") if isinstance(ch0, dict) else None)
+            if isinstance(ch_id, str) and ch_id.startswith("ch_") and settings.STRIPE_SECRET_KEY:
+                try:
+                    ch_obj = stripe.Charge.retrieve(ch_id)
+                    cus = ch_obj.get("customer") if isinstance(ch_obj, dict) else getattr(ch_obj, "customer", None)
+                    if isinstance(cus, dict):
+                        cus = cus.get("id")
+                    if isinstance(cus, str) and cus.startswith("cus_"):
+                        t = db.query(Tenant).filter(Tenant.stripe_customer_id == cus).first()
+                        if t:
+                            webhook_tenant_hint = t.id
+                except Exception as ex:
+                    logger.debug("refund.created: could not resolve tenant via Charge.retrieve: %s", ex)
+
     # Persist webhook payload + handler outcome for admin order logs (own DB session).
     try:
         from app.services.payment_activity_log import record_stripe_webhook_event
@@ -1832,11 +2198,18 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
             except Exception:
                 return {"_repr": str(ev)[:8000]}
 
+        ev_dict = _event_to_dict(event)
         record_stripe_webhook_event(
-            _event_to_dict(event),
+            ev_dict,
             handler_result={"source": "billing.stripe_webhook", "status": "ok"},
             tenant_id_hint=webhook_tenant_hint,
         )
+        try:
+            from app.services.order_status_history import sync_refund_order_status_from_stripe_event
+
+            sync_refund_order_status_from_stripe_event(ev_dict, tenant_id_hint=webhook_tenant_hint)
+        except Exception as refund_hist_exc:
+            logger.warning("Stripe webhook order status history (refund) skipped: %s", refund_hist_exc)
     except Exception as log_exc:
         logger.warning("Stripe webhook activity log skipped: %s", log_exc)
 

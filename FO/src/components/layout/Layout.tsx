@@ -8,11 +8,7 @@ import { useAuthStore } from '../../store/authStore';
 import { authApi } from '../../services/api';
 import { clearPlanFeaturesCache } from '../../hooks/usePlanFeatures';
 import type { User } from '../../types';
-import {
-  mergeUserAfterHostedCheckout,
-  POST_CHECKOUT_PLAN_KEY,
-  clearPendingCheckoutPlanSlug,
-} from '../../utils/checkoutPlanMerge';
+import { clearPendingCheckoutPlanSlug } from '../../utils/checkoutPlanMerge';
 
 export default function Layout() {
   const location = useLocation();
@@ -20,30 +16,18 @@ export default function Layout() {
   const closeMobileNav = useCallback(() => setMobileNavOpen(false), []);
   const openMobileNav = useCallback(() => setMobileNavOpen(true), []);
 
-  // Refresh profile on app load. Must merge pending checkout plan — raw getMe() can still be "free"
-  // before the Stripe webhook, and would otherwise overwrite CheckoutSuccess and send users to onboarding.
+  // Refresh profile from the server — the only authoritative source of subscription_plan.
+  // The previous URL-merge fallback was removed because it allowed a checkout bypass via ?plan=
+  // (see utils/checkoutPlanMerge.ts SECURITY NOTE).
   useEffect(() => {
     if (!useAuthStore.getState().isAuthenticated) return;
     authApi
       .getMe()
       .then(({ data }) => {
         if (!data) return;
-        let pending: string | null = null;
-        try {
-          pending = sessionStorage.getItem(POST_CHECKOUT_PLAN_KEY);
-        } catch {
-          pending = null;
-        }
-        const merged = mergeUserAfterHostedCheckout(data as User, pending);
-        useAuthStore.getState().updateUser(merged);
+        useAuthStore.getState().updateUser(data as User);
         clearPlanFeaturesCache();
-        const server = (data.subscription_plan ?? 'free').toLowerCase();
-        const want = (pending ?? '').trim().toLowerCase();
-        if (server !== 'free') {
-          clearPendingCheckoutPlanSlug();
-        } else if (want && server === want) {
-          clearPendingCheckoutPlanSlug();
-        }
+        clearPendingCheckoutPlanSlug();
       })
       .catch(() => {});
   }, []);

@@ -392,6 +392,20 @@ export const billingApi = {
   },
   /** Plain-language checkout funnel steps for admin order Log/history (authenticated). */
   checkoutJourney: (data: Record<string, unknown>) => api.post('/billing/checkout-journey', data),
+  /**
+   * Authoritative success-page check. The frontend MUST call this on /checkout/success
+   * with the Stripe ``session_id`` from the URL — never trust ``?plan=`` for upgrading
+   * the user. The backend confirms with Stripe that the session is paid and belongs to
+   * this tenant before letting them in.
+   */
+  verifyCheckoutSession: (sessionId: string) =>
+    api.post<{
+      ok: boolean;
+      plan: string;
+      billing_period_months: number | null;
+      subscription_id: string | null;
+      already_applied: boolean;
+    }>('/billing/verify-checkout-session', null, { params: { session_id: sessionId } }),
 };
 
 // Admin API - uses admin_token, separate from tenant user auth
@@ -459,8 +473,13 @@ export const adminApi = {
 
   // Billing
   getBillingSubscriptions: () => adminApiClient.get('/admin/billing/subscriptions'),
+  /** One row per paid Stripe invoice (repeat purchases / renewals); falls back like subscriptions without Stripe. */
+  getBillingOrders: () => adminApiClient.get('/admin/billing/orders', { timeout: 120000 }),
   getBillingRevenue: () => adminApiClient.get('/admin/billing/revenue'),
-  getSubscriptionDetail: (tenantId: string) => adminApiClient.get(`/admin/billing/subscriptions/${tenantId}`),
+  getSubscriptionDetail: (tenantId: string) =>
+    adminApiClient.get(`/admin/billing/subscriptions/${tenantId}`, { timeout: 120000 }),
+  addSubscriptionOrderStatusHistory: (tenantId: string, data: { payment_status: string; comment?: string }) =>
+    adminApiClient.post(`/admin/billing/subscriptions/${tenantId}/order-status-history`, data),
   forcePlanChange: (data: { tenant_id: string; new_plan: string }) =>
     adminApiClient.post('/admin/billing/force-plan-change', data),
 
@@ -609,6 +628,12 @@ export const adminApi = {
 
   // Email Monitor
   getEmailStats: () => adminApiClient.get('/admin/email/stats'),
+
+  // Payments — Sales → Payments → Payment logs (Payment + Refund tabs)
+  listPayments: (params?: { status?: string; search?: string; page?: number; page_size?: number }) =>
+    adminApiClient.get('/admin/payments/payments', { params, timeout: 120000 }),
+  listRefunds: (params?: { status?: string; refund_type?: string; search?: string; page?: number; page_size?: number }) =>
+    adminApiClient.get('/admin/payments/refunds', { params, timeout: 120000 }),
 };
 
 // Products API (tenant-authenticated)

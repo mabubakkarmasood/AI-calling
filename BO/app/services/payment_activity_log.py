@@ -47,6 +47,101 @@ def _truncate_json(data: Any) -> Any:
     return {"_truncated": True, "preview": raw[: _MAX_JSON_CHARS - 200] + "…"}
 
 
+def _stripe_amount_dollars(obj: Dict[str, Any], *keys: str) -> Optional[float]:
+    """Return the first non-null amount field as USD dollars (Stripe stores cents)."""
+    for k in keys:
+        v = obj.get(k)
+        if isinstance(v, (int, float)):
+            try:
+                return float(v) / 100.0
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _stripe_currency(obj: Dict[str, Any]) -> str:
+    cur = (obj.get("currency") or "usd")
+    return str(cur).upper()
+
+
+def _stripe_card_label(obj: Dict[str, Any]) -> Optional[str]:
+    """Try to read brand/last4 from a Charge or PaymentIntent payload."""
+    pmd = obj.get("payment_method_details") or {}
+    if isinstance(pmd, dict):
+        card = pmd.get("card") if isinstance(pmd.get("card"), dict) else None
+        if card:
+            brand = (card.get("brand") or "").strip().title()
+            last4 = (card.get("last4") or "").strip()
+            if brand and last4:
+                return f"{brand} •••• {last4}"
+            if last4:
+                return f"Card •••• {last4}"
+    charges = ((obj.get("charges") or {}).get("data") or [])
+    if charges and isinstance(charges[0], dict):
+        return _stripe_card_label(charges[0])
+    return None
+
+
+def _stripe_period_label(line: Dict[str, Any]) -> Optional[str]:
+    """`YYYY-MM-DD → YYYY-MM-DD` from a Stripe invoice line item period."""
+    if not isinstance(line, dict):
+        return None
+    p = line.get("period") if isinstance(line.get("period"), dict) else None
+    if not p:
+        return None
+    try:
+        s_ts = int(p.get("start") or 0)
+        e_ts = int(p.get("end") or 0)
+    except (TypeError, ValueError):
+        return None
+    if s_ts <= 0 or e_ts <= 0:
+        return None
+    from datetime import datetime, timezone
+
+    try:
+        s = datetime.fromtimestamp(s_ts, tz=timezone.utc).strftime("%b %d, %Y")
+        e = datetime.fromtimestamp(e_ts, tz=timezone.utc).strftime("%b %d, %Y")
+        return f"{s} – {e}"
+    except Exception:
+        return None
+
+
+def _stripe_invoice_billing_reason(obj: Dict[str, Any]) -> Optional[str]:
+    """Return human label for invoice.billing_reason."""
+    br = (obj.get("billing_reason") or "").strip().lower()
+    mapping = {
+        "subscription_create": "first payment for this subscription",
+        "subscription_cycle": "automatic renewal of this subscription",
+        "subscription_update": "subscription change (upgrade / downgrade)",
+        "subscription_threshold": "usage-threshold invoice",
+        "manual": "manual invoice from Stripe Dashboard",
+        "upcoming": "upcoming renewal preview",
+        "subscription": "subscription invoice",
+    }
+    return mapping.get(br) if br in mapping else (br or None)
+
+
+def _stripe_decline_reason(obj: Dict[str, Any]) -> Optional[str]:
+    """Best human-readable decline message from Charge / PaymentIntent webhooks."""
+    out = (obj.get("failure_message") or "").strip()
+    if out:
+        return out
+    outcome = obj.get("outcome") if isinstance(obj.get("outcome"), dict) else None
+    if outcome:
+        sm = (outcome.get("seller_message") or "").strip()
+        if sm:
+            return sm
+    lpe = obj.get("last_payment_error") if isinstance(obj.get("last_payment_error"), dict) else None
+    if lpe:
+        msg = (lpe.get("message") or "").strip()
+        if msg:
+            return msg
+        code = (lpe.get("decline_code") or lpe.get("code") or "").strip()
+        if code:
+            return f"Stripe decline code: {code}"
+    return None
+
+
 def build_stripe_event_audience(event: Dict[str, Any]) -> tuple[str, str]:
     """Plain-language title + description for admin order Log/history."""
     et = str(event.get("type") or "unknown")
@@ -58,38 +153,164 @@ def build_stripe_event_audience(event: Dict[str, Any]) -> tuple[str, str]:
     bpm = meta.get("billing_period_months")
 
     if et == "checkout.session.completed":
-        title = "Customer finished paying on Stripe"
-        parts_plain = [
-            f"They completed checkout for {plan}.",
-        ]
+        title = "Customer finished paying on Stripe — money collected"
+        bits = [f"They completed checkout for {plan}."]
         if bpm:
-            parts_plain.append(f"Billing length: {bpm} month(s) per invoice.")
+            bits.append(f"Billing length: {bpm} month(s) per invoice.")
+        amt_total = _stripe_amount_dollars(obj, "amount_total", "amount_subtotal")
+        cur = _stripe_currency(obj)
+        ps = (obj.get("payment_status") or "").strip().lower()
+        if amt_total is not None:
+            if ps in ("paid", "no_payment_required"):
+                bits.append(f"Money received by Stripe: {cur} ${amt_total:.2f} (will settle to your Stripe balance).")
+            elif ps == "unpaid":
+                bits.append(f"Stripe accepted the checkout but no payment of {cur} ${amt_total:.2f} has cleared yet.")
+            else:
+                bits.append(f"Total on this checkout: {cur} ${amt_total:.2f} (status: {ps or 'unknown'}).")
         if meta.get("promotion_id"):
-            parts_plain.append("A package promotion was attached to this purchase (see Discounts on the order).")
+            bits.append("A package promotion was attached to this purchase (see Discounts on the order).")
         if meta.get("coupon_id"):
-            parts_plain.append("An admin coupon was applied (see Discounts on the order).")
+            bits.append("An admin coupon was applied (see Discounts on the order).")
         sub = obj.get("subscription")
         if sub:
-            parts_plain.append(f"Stripe subscription reference: {sub}.")
-        return title, " ".join(parts_plain)
+            bits.append(f"Stripe subscription reference: {sub}.")
+        return title, " ".join(bits)
 
     if et == "invoice.payment_succeeded":
-        title = "Stripe collected a subscription payment"
-        amt = obj.get("amount_paid")
-        cur = (obj.get("currency") or "usd").upper()
-        try:
-            if amt is not None:
-                dollars = float(amt) / 100.0
-                desc = f"An invoice was paid successfully for {cur} ${dollars:.2f} (renewal or first charge)."
-            else:
-                desc = "An invoice was paid successfully."
-        except Exception:
-            desc = "An invoice was paid successfully."
-        return title, desc
+        title = "Money received — invoice paid"
+        amt_paid = _stripe_amount_dollars(obj, "amount_paid")
+        amt_due = _stripe_amount_dollars(obj, "amount_due", "total")
+        cur = _stripe_currency(obj)
+        reason = _stripe_invoice_billing_reason(obj)
+        inv_no = (obj.get("number") or "").strip()
+        hosted = (obj.get("hosted_invoice_url") or "").strip()
+        receipt = (obj.get("receipt_url") or "").strip()
+        lines = ((obj.get("lines") or {}).get("data") or [])
+        period = _stripe_period_label(lines[0]) if lines else None
+        bits = []
+        if amt_paid is not None:
+            bits.append(f"Money received: {cur} ${amt_paid:.2f}.")
+        elif amt_due is not None:
+            bits.append(f"Invoice paid for {cur} ${amt_due:.2f}.")
+        else:
+            bits.append("An invoice was paid successfully.")
+        if reason:
+            bits.append(f"This was the {reason}.")
+        if period:
+            bits.append(f"Service period: {period}.")
+        if inv_no:
+            bits.append(f"Invoice number: {inv_no}.")
+        if hosted:
+            bits.append(f"Hosted invoice: {hosted}")
+        if receipt and receipt != hosted:
+            bits.append(f"Customer receipt: {receipt}")
+        bits.append("Funds will appear in your Stripe balance and pay out on your next schedule (Stripe → Payouts).")
+        return title, " ".join(bits)
 
     if et == "invoice.payment_failed":
         title = "A subscription payment did not go through"
-        return title, "Stripe could not charge the card for an invoice. Stripe may retry; check the customer's card in Stripe."
+        amt = _stripe_amount_dollars(obj, "amount_due", "amount_remaining")
+        cur = _stripe_currency(obj)
+        reason = _stripe_decline_reason(obj)
+        bits = ["Stripe could not charge the card for an invoice."]
+        if amt is not None:
+            bits.append(f"Invoice amount: {cur} ${amt:.2f}.")
+        if reason:
+            bits.append(f"Stripe reason: {reason}")
+        bits.append("Stripe may retry automatically over the next few days; ask the customer to update their card on the billing portal.")
+        return title, " ".join(bits)
+
+    if et == "invoice.payment_action_required":
+        title = "Card needs extra verification (3DS / SCA)"
+        return title, (
+            "Stripe is asking the customer to confirm this payment with their bank (3D Secure / SCA). "
+            "Until they approve it the invoice stays unpaid."
+        )
+
+    if et == "charge.failed":
+        title = "Card was declined"
+        cur = _stripe_currency(obj)
+        amt = _stripe_amount_dollars(obj, "amount")
+        card = _stripe_card_label(obj)
+        reason = _stripe_decline_reason(obj)
+        bits = []
+        if amt is not None:
+            bits.append(f"Stripe attempted a {cur} ${amt:.2f} charge")
+        else:
+            bits.append("Stripe attempted a charge")
+        if card:
+            bits.append(f"on {card}")
+        bits.append("but the issuing bank declined it.")
+        if reason:
+            bits.append(f"Stripe reason: {reason}")
+        bits.append("No money moved. Ask the customer to retry with a different card or update billing details.")
+        return title, " ".join(bits)
+
+    if et == "charge.succeeded":
+        title = "Money received — card charged"
+        amt = _stripe_amount_dollars(obj, "amount_captured", "amount")
+        cur = _stripe_currency(obj)
+        card = _stripe_card_label(obj)
+        receipt = (obj.get("receipt_url") or "").strip()
+        bits = []
+        if amt is not None:
+            bits.append(f"Stripe captured {cur} ${amt:.2f}")
+        else:
+            bits.append("Stripe successfully captured a card charge")
+        if card:
+            bits.append(f"on {card}.")
+        else:
+            bits.append("for this customer.")
+        if receipt:
+            bits.append(f"Receipt: {receipt}")
+        bits.append("These funds are now in your Stripe balance.")
+        return title, " ".join(bits)
+
+    if et == "charge.refunded":
+        title = "Refund issued in Stripe"
+        amt = _stripe_amount_dollars(obj, "amount_refunded")
+        cur = _stripe_currency(obj)
+        if amt is not None:
+            return title, f"Stripe refunded {cur} ${amt:.2f} for this customer’s charge."
+        return title, "Stripe refunded an earlier charge for this customer."
+
+    if et == "charge.dispute.created":
+        title = "Customer disputed a charge"
+        amt = _stripe_amount_dollars(obj, "amount")
+        cur = _stripe_currency(obj)
+        bits = ["Stripe received a chargeback / dispute on this account."]
+        if amt is not None:
+            bits.append(f"Disputed amount: {cur} ${amt:.2f}.")
+        bits.append("Respond from Stripe Dashboard before the deadline or the funds will be reversed.")
+        return title, " ".join(bits)
+
+    if et == "checkout.session.async_payment_failed":
+        title = "Bank payment for this checkout did not clear"
+        return title, (
+            "Stripe started this checkout with a delayed payment (e.g. bank debit). "
+            "The bank later rejected it, so the subscription was not activated."
+        )
+
+    if et == "checkout.session.async_payment_succeeded":
+        title = "Bank payment for this checkout cleared"
+        return title, "A delayed payment for the Stripe checkout (e.g. bank debit) finally cleared and the subscription is now active."
+
+    if et == "customer.subscription.created":
+        st = (obj.get("status") or "").strip() or "unknown"
+        title = "Subscription created in Stripe"
+        return title, f"Stripe created a new subscription for this customer; current status: “{st}”."
+
+    if et == "customer.subscription.trial_will_end":
+        title = "Free trial is ending soon"
+        return title, "Stripe will stop the free trial within ~3 days and start charging the customer’s card on file."
+
+    if et == "setup_intent.setup_failed":
+        title = "Card could not be saved"
+        reason = _stripe_decline_reason(obj)
+        bits = ["The customer tried to save a payment method, but Stripe rejected it."]
+        if reason:
+            bits.append(f"Stripe reason: {reason}")
+        return title, " ".join(bits)
 
     if et == "customer.subscription.updated":
         st = (obj.get("status") or "").strip() or "unknown"
@@ -114,15 +335,148 @@ def build_stripe_event_audience(event: Dict[str, Any]) -> tuple[str, str]:
 
     if et == "checkout.session.expired":
         title = "Checkout session expired"
-        return title, "The customer opened Stripe Checkout but did not pay before the session timed out."
+        return title, "The customer opened Stripe Checkout but did not pay before the session timed out, so the subscription was not created."
 
     if et == "payment_intent.succeeded":
         title = "Card payment succeeded"
+        amt = _stripe_amount_dollars(obj, "amount_received", "amount")
+        cur = _stripe_currency(obj)
+        if amt is not None:
+            return title, f"Stripe confirmed a {cur} ${amt:.2f} card payment for this customer."
         return title, "Stripe confirmed the card payment for this payment intent."
 
     if et == "payment_intent.payment_failed":
         title = "Card payment failed"
-        return title, "The card was declined or the payment could not be completed."
+        reason = _stripe_decline_reason(obj)
+        amt = _stripe_amount_dollars(obj, "amount")
+        cur = _stripe_currency(obj)
+        bits = []
+        if amt is not None:
+            bits.append(f"Stripe tried a {cur} ${amt:.2f} card payment")
+        else:
+            bits.append("Stripe tried to take a card payment")
+        bits.append("but it did not go through.")
+        if reason:
+            bits.append(f"Stripe reason: {reason}")
+        bits.append("No subscription change. The customer can retry from billing.")
+        return title, " ".join(bits)
+
+    if et == "invoice.created":
+        title = "New invoice created in Stripe"
+        amt = _stripe_amount_dollars(obj, "amount_due", "total")
+        cur = _stripe_currency(obj)
+        reason = _stripe_invoice_billing_reason(obj)
+        bits = ["Stripe drafted a new invoice for this subscription"]
+        if reason:
+            bits.append(f"({reason})")
+        bits.append(".")
+        if amt is not None:
+            bits.append(f"Amount due: {cur} ${amt:.2f}.")
+        bits.append("Payment will be attempted automatically once Stripe finalises the invoice.")
+        return title, " ".join(bits)
+
+    if et == "invoice.finalized":
+        title = "Invoice finalised — payment will be attempted"
+        amt = _stripe_amount_dollars(obj, "amount_due", "total")
+        cur = _stripe_currency(obj)
+        hosted = (obj.get("hosted_invoice_url") or "").strip()
+        bits = ["Stripe locked in the invoice and will charge the saved card next."]
+        if amt is not None:
+            bits.append(f"Amount: {cur} ${amt:.2f}.")
+        if hosted:
+            bits.append(f"Hosted invoice: {hosted}")
+        return title, " ".join(bits)
+
+    if et == "invoice.upcoming":
+        title = "Renewal invoice preview"
+        amt = _stripe_amount_dollars(obj, "amount_due", "total")
+        cur = _stripe_currency(obj)
+        bits = ["Stripe sent the upcoming-renewal preview for this subscription (charge has NOT happened yet)."]
+        if amt is not None:
+            bits.append(f"Estimated charge: {cur} ${amt:.2f}.")
+        return title, " ".join(bits)
+
+    if et == "invoice.voided":
+        title = "Invoice voided in Stripe"
+        return title, "An invoice was voided. No money is owed for it; if it was already paid, look for a separate refund event."
+
+    if et == "invoice.marked_uncollectible":
+        title = "Invoice marked uncollectible"
+        return (
+            title,
+            "Stripe gave up trying to collect this invoice (after retries) and marked it as a write-off. "
+            "Customer access usually moves to the free plan unless you reinstate manually.",
+        )
+
+    if et == "payment_method.attached":
+        title = "Customer added a card to their account"
+        card = _stripe_card_label(obj) or "a new payment method"
+        return title, f"Stripe saved {card} for this customer. They can use it on the next renewal or self-service billing portal."
+
+    if et == "payment_method.detached":
+        title = "Customer removed a saved card"
+        card = _stripe_card_label(obj) or "a saved payment method"
+        return title, f"Stripe removed {card} from this customer. If it was the only card, future renewals may fail until they add a new one."
+
+    if et == "payment_method.updated":
+        title = "Saved card details were updated"
+        return title, "Stripe updated the saved payment method (e.g. expiry refresh from card networks)."
+
+    if et == "customer.created":
+        title = "Customer record created in Stripe"
+        return title, "Stripe created a new customer record (cus_…) for this tenant — required before any subscription or charge."
+
+    if et == "customer.updated":
+        title = "Customer billing info updated in Stripe"
+        return title, "Billing email, name, address, default payment method, or tax info changed on this Stripe customer."
+
+    if et == "customer.deleted":
+        title = "Customer record deleted in Stripe"
+        return title, "Stripe removed the customer record. Any active subscription is also gone; the tenant can no longer be billed without re-creating the customer."
+
+    if et == "customer.subscription.paused":
+        title = "Subscription paused in Stripe"
+        return title, "Billing is paused. Stripe will not charge for the current period; access depends on your app rules."
+
+    if et == "customer.subscription.resumed":
+        title = "Subscription resumed in Stripe"
+        return title, "Billing resumed. Stripe will charge again on the next cycle."
+
+    if et == "customer.subscription.pending_update_applied":
+        title = "Pending subscription change took effect"
+        return title, "A scheduled subscription change (e.g. plan switch at period end) is now active."
+
+    if et == "customer.subscription.pending_update_expired":
+        title = "Pending subscription change expired"
+        return title, "A scheduled subscription change did not get applied in time and was dropped."
+
+    if et == "radar.early_fraud_warning.created":
+        title = "Early fraud warning from card network"
+        return (
+            title,
+            "The card network warned Stripe that this charge may be fraudulent (likely chargeback incoming). "
+            "Review the order and consider refunding before a dispute hits the account.",
+        )
+
+    if et == "review.opened":
+        title = "Stripe Radar opened a review"
+        return title, "A high-risk charge was flagged for manual review. Funds may be on hold; check Stripe → Radar → Reviews."
+
+    if et == "review.closed":
+        title = "Stripe Radar closed a review"
+        return title, "Stripe finished reviewing a flagged charge. Check Stripe → Radar for the outcome (approved / refunded)."
+
+    if et == "payout.paid":
+        title = "Stripe paid out funds to your bank"
+        amt = _stripe_amount_dollars(obj, "amount")
+        cur = _stripe_currency(obj)
+        if amt is not None:
+            return title, f"Stripe transferred {cur} ${amt:.2f} from your Stripe balance to your bank. This batch may include this customer’s charge."
+        return title, "Stripe transferred funds from your Stripe balance to your bank account."
+
+    if et == "payout.failed":
+        title = "Stripe payout to bank failed"
+        return title, "Stripe could not deposit funds to your bank account. Fix the bank details in Stripe → Settings → Payouts."
 
     title = f"Stripe event: {et}"
     return title, "Technical notification from Stripe. Expand “Technical details” below if support needs the raw data."
@@ -164,6 +518,35 @@ def narrate_checkout_journey_step(step: str, payload: Dict[str, Any]) -> tuple[s
         if bp:
             body += f" {bp} month(s) per invoice."
         return "Customer paid with card on your site", body
+    if step == "subscribe_failed":
+        body = (
+            f"Card details for {plan} were submitted on the embedded form but Stripe rejected the attempt."
+            " Nothing was charged and the subscription was not activated."
+        )
+        if note:
+            body += f" Reason from Stripe: {note}"
+        return "Card submission failed on your site", body
+    if step == "subscribe_requires_action":
+        body = (
+            f"The customer’s bank asked for extra verification (3D Secure / SCA) on the {plan} payment."
+            " They need to approve the payment in the popup before it can complete."
+        )
+        return "Bank wants extra verification (3DS)", body
+    if step == "stripe_returned_cancel":
+        body = (
+            f"They opened Stripe’s hosted payment page for {plan} but came back to your site without paying."
+            " The Stripe checkout session was cancelled (or the tab was closed and they returned via the cancel URL). No money moved."
+        )
+        if bp:
+            body += f" Selected billing length: {bp} month(s) per invoice."
+        return "Customer left Stripe without paying", body
+    if step == "stripe_returned_success":
+        return (
+            "Customer opened your success page (return URL)",
+            f"They were redirected to your site’s checkout success URL for {plan}. "
+            "That only means Stripe sent them back here — it does not mean payment is confirmed yet. "
+            "The session can still be open/unpaid until Stripe finishes processing; the next verify or webhook row shows the real outcome.",
+        )
     if step == "checkout_abandoned_hint":
         return (
             "Customer may have left checkout",
@@ -172,10 +555,15 @@ def narrate_checkout_journey_step(step: str, payload: Dict[str, Any]) -> tuple[s
     return (f"Checkout activity: {step}", note or "Step recorded for this order timeline.")
 
 
-def classify_stripe_log_kind(event_type: str) -> str:
+def classify_stripe_log_kind(event_type: str, stripe_object: Optional[Dict[str, Any]] = None) -> str:
     et = (event_type or "").strip()
+    if et == "checkout.session.completed" and isinstance(stripe_object, dict):
+        ps = (stripe_object.get("payment_status") or "").strip().lower()
+        if ps in ("paid", "no_payment_required"):
+            return "payment_success"
+        # unpaid / async still collecting — do not label as successful payment
+        return "payment_gateway"
     if et in (
-        "checkout.session.completed",
         "invoice.payment_succeeded",
         "payment_intent.succeeded",
         "charge.succeeded",
@@ -186,28 +574,53 @@ def classify_stripe_log_kind(event_type: str) -> str:
         "invoice.payment_failed",
         "invoice.payment_action_required",
         "payment_intent.payment_failed",
+        "payment_intent.requires_action",
         "charge.failed",
         "checkout.session.async_payment_failed",
         "customer.subscription.payment_failed",
+        "setup_intent.setup_failed",
+        "charge.dispute.created",
     ):
         return "payment_declined"
     if et in (
         "customer.subscription.deleted",
+        "customer.subscription.paused",
         "checkout.session.expired",
+        "charge.refunded",
+        "invoice.voided",
+        "invoice.marked_uncollectible",
+        "payment_method.detached",
+        "payout.failed",
+        "customer.deleted",
+        "radar.early_fraud_warning.created",
+        "review.opened",
     ):
         return "payment_leave"
-    if et.startswith("customer.subscription.") or et.startswith("invoice.") or et.startswith("payment_intent.") or et.startswith("charge."):
+    if et in (
+        "payout.paid",
+        "customer.subscription.resumed",
+    ):
+        return "payment_success"
+    if et.startswith("customer.subscription.") or et.startswith("invoice.") or et.startswith("payment_intent.") or et.startswith("charge.") or et.startswith("payment_method.") or et.startswith("payout.") or et.startswith("customer.") or et.startswith("review."):
         return "payment_gateway"
     return "payment_gateway"
 
 
 def _stripe_customer_id_from_object(obj: Dict[str, Any]) -> Optional[str]:
-    """Stripe may send customer as cus_xxx string or as an expanded {id: cus_xxx} object."""
+    """Stripe may send customer as cus_xxx string or as an expanded {id: cus_xxx} object.
+
+    For `customer.*` events the object itself IS the customer, so its `id`
+    is the cus_… we want.
+    """
     c = obj.get("customer")
     if isinstance(c, str) and c.startswith("cus_"):
         return c
     if isinstance(c, dict):
         cid = c.get("id")
+        if isinstance(cid, str) and cid.startswith("cus_"):
+            return cid
+    if obj.get("object") == "customer":
+        cid = obj.get("id")
         if isinstance(cid, str) and cid.startswith("cus_"):
             return cid
     return None
@@ -266,7 +679,9 @@ def record_stripe_webhook_event(
     try:
         et = str(event.get("type") or "")
         eid = event.get("id")
-        kind = classify_stripe_log_kind(et)
+        obj0 = (event.get("data") or {}).get("object") or {}
+        obj0 = obj0 if isinstance(obj0, dict) else {}
+        kind = classify_stripe_log_kind(et, obj0)
         tenant_id = resolve_tenant_id_from_stripe_event(db, event)
         if not tenant_id and tenant_id_hint:
             tenant_id = tenant_id_hint

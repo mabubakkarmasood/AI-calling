@@ -20,6 +20,7 @@ from app.models.system_config import SystemConfig
 from app.models.product import Product
 from app.models.billing_period import BillingPeriod
 from app.models.tenant_payment_activity_log import TenantPaymentActivityLog
+from app.models.tenant_order_status_history import TenantOrderStatusHistory
 
 __all__ = [
     "Tenant", "User", "Lead", "Campaign", "Call", "Document",
@@ -27,4 +28,5 @@ __all__ = [
     "AdminUser", "Plan", "Addon", "PromoCode", "PackagePromotion", "PhoneNumber", "AuditLog", "SystemConfig",
     "Product", "FeatureModuleProperty", "ServiceProvider", "BillingPeriod",
     "TenantPaymentActivityLog",
+    "TenantOrderStatusHistory",
 ]

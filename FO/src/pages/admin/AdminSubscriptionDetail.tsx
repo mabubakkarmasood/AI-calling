@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useParams, Link, useLocation } from 'react-router-dom';
 import {
   ArrowLeft, CreditCard, Phone,
   PhoneIncoming, CheckCircle, Package,
   MapPin, User, Mail, BadgeCheck, ReceiptText, ExternalLink, Users,
-  Calculator, Tag, ScrollText, Eye, X, Wallet, Building2,
+  Calculator, Tag, Eye, X, Wallet, Building2,
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { adminApi } from '../../services/api';
@@ -26,6 +26,12 @@ import {
   sortFeatureCategories,
 } from './AdminPackages';
 import { getCountryDisplayName } from '../../utils/countryOptions';
+
+/** Same set as admin Payment list / AdminPaymentLogs filters. */
+const ORDER_PAYMENT_STATUS_OPTIONS = [
+  'Paid', 'UnPaid', 'Pending', 'Authorized', 'Refunded',
+  'Paid Manually', 'Cancelled', 'Cash Refund', 'Partial Refund',
+] as const;
 
 interface SubDetail {
   tenant: { id: string; name: string; domain: string | null; is_active: boolean; created_at: string | null };
@@ -70,6 +76,8 @@ interface SubDetail {
       amount_paid: number;
       currency: string;
       status: string | null;
+      /** Admin-facing payment label (includes refund detection). */
+      payment_status?: string | null;
       created: number | null;
       hosted_invoice_url: string | null;
       discount_total?: number | null;
@@ -100,6 +108,8 @@ interface SubDetail {
       last_invoice_amount?: number | null;
       last_invoice_currency?: string | null;
       last_invoice_status?: string | null;
+      /** Normalised label (Paid / Refunded / …) when server computed from refunds. */
+      last_invoice_payment_status?: string | null;
       last_invoice_date?: number | null;
       last_invoice_url?: string | null;
     };
@@ -225,8 +235,15 @@ interface SubDetail {
       documents: { category: string; title: string; message: string; created_at: string | null }[];
       integrations: { category: string; title: string; message: string; created_at: string | null }[];
     };
-    note?: string;
   };
+  /** Admin-entered order payment status log (separate from Stripe activity table). */
+  order_status_history?: {
+    id: string;
+    date_added: string | null;
+    payment_status: string;
+    comment: string;
+    admin_email?: string | null;
+  }[];
   /** Stripe subscription period + active coupon (when linked). */
   stripe_subscription?: {
     status: string | null;
@@ -241,6 +258,422 @@ interface SubDetail {
       currency?: string;
     } | null;
   } | null;
+}
+
+/** One row for the subscription detail Log/history table (admin wireframe). */
+export type LogHistoryTableRow = {
+  id: string;
+  orderId: string;
+  packageName: string;
+  totalAmount: string;
+  capturedAmount: string;
+  status: string;
+  billingMode: string;
+  stripeApi: string;
+  stripeApiPath: string;
+  ourApiPath: string;
+  dateLabel: string;
+  requestPreview: string;
+  responsePreview: string;
+  actualLog: string;
+  requestFull: string;
+  responseFull: string;
+};
+
+type PaymentActivityLogRow = NonNullable<NonNullable<SubDetail['order_logs']>['payment_activity_logs']>[number];
+
+function jsonPreview(value: unknown, max: number): string {
+  if (value == null) return '—';
+  try {
+    const s = typeof value === 'string' ? value : JSON.stringify(value);
+    if (s.length <= max) return s;
+    return `${s.slice(0, max - 1)}…`;
+  } catch {
+    return String(value).slice(0, max);
+  }
+}
+
+function jsonFull(value: unknown): string {
+  if (value == null) return '';
+  try {
+    return typeof value === 'string' ? value : JSON.stringify(value, null, 0);
+  } catch {
+    return String(value);
+  }
+}
+
+/** Stripe webhook envelope: `{ type, data: { object } }`. */
+function stripeWebhookObject(body: unknown): Record<string, unknown> | null {
+  if (!body || typeof body !== 'object') return null;
+  const b = body as Record<string, unknown>;
+  if (typeof b.type !== 'string') return null;
+  const data = b.data;
+  if (!data || typeof data !== 'object') return null;
+  const obj = (data as Record<string, unknown>).object;
+  if (obj && typeof obj === 'object') return obj as Record<string, unknown>;
+  return null;
+}
+
+function currencyFromObject(obj: Record<string, unknown>): string {
+  const c = obj.currency;
+  return typeof c === 'string' && c.length ? c.toUpperCase() : 'USD';
+}
+
+/** Read Stripe-style amounts in minor units (cents) → major. */
+function amountsFromStripeObject(obj: Record<string, unknown>): { total: number | null; captured: number | null; cur: string } {
+  const cur = currencyFromObject(obj);
+  const cents = (k: string): number | undefined => {
+    const v = obj[k];
+    return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+  };
+  let total: number | null = null;
+  const tCandidates = ['amount_total', 'total', 'amount_due', 'amount'];
+  for (const k of tCandidates) {
+    const c = cents(k);
+    if (c != null && c > 0) {
+      total = c / 100;
+      break;
+    }
+  }
+  let captured: number | null = null;
+  for (const k of ['amount_paid', 'amount_received', 'amount_captured']) {
+    const c = cents(k);
+    if (c != null && c >= 0) {
+      captured = c / 100;
+      break;
+    }
+  }
+  return { total, captured, cur: cur };
+}
+
+function amountsFromPlainPayload(body: unknown): { total: number | null; captured: number | null; cur: string } {
+  if (!body || typeof body !== 'object') return { total: null, captured: null, cur: 'USD' };
+  const o = body as Record<string, unknown>;
+  const cur = typeof o.currency === 'string' ? o.currency.toUpperCase() : 'USD';
+  const pick = (k: string): number | null => {
+    const v = o[k];
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    return null;
+  };
+  const total = pick('amount_total') ?? pick('amount') ?? pick('total');
+  const captured = pick('amount_paid') ?? pick('amount_received');
+  return { total, captured, cur };
+}
+
+/**
+ * Stripe Checkout Session (or our verify/create echo) uses minor units for amount_* when currency is present.
+ */
+function amountsFromStripeSessionLike(body: unknown): { total: number | null; captured: number | null; cur: string } | null {
+  if (!body || typeof body !== 'object') return null;
+  const o = body as Record<string, unknown>;
+  const hasStripeMoney =
+    typeof o.amount_total === 'number'
+    || typeof o.amount_subtotal === 'number'
+    || typeof o.amount_paid === 'number';
+  if (!hasStripeMoney) return null;
+  const cur = typeof o.currency === 'string' && o.currency.length ? o.currency.toUpperCase() : 'USD';
+  const minor = (k: string): number | undefined => {
+    const v = o[k];
+    return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+  };
+  const at = minor('amount_total') ?? minor('amount_subtotal');
+  const ap = minor('amount_paid');
+  const total = at != null && at > 0 ? at / 100 : null;
+  let captured: number | null = ap != null && ap >= 0 ? ap / 100 : null;
+  if (captured == null && total != null) {
+    const ps = String(o.payment_status || '').toLowerCase();
+    if (ps === 'paid' || ps === 'no_payment_required') captured = total;
+  }
+  if (total == null && captured == null) return null;
+  return { total, captured, cur };
+}
+
+/** POST /billing/create-checkout logs `stripe_request.unit_amount_cents` (cycle total, USD). */
+function amountsFromCreateCheckoutRequest(body: unknown): { total: number | null; captured: number | null; cur: string } | null {
+  if (!body || typeof body !== 'object') return null;
+  const sr = (body as Record<string, unknown>).stripe_request;
+  if (!sr || typeof sr !== 'object') return null;
+  const cents = (sr as Record<string, unknown>).unit_amount_cents;
+  if (typeof cents !== 'number' || !Number.isFinite(cents) || cents <= 0) return null;
+  return { total: cents / 100, captured: null, cur: 'USD' };
+}
+
+function amountsForActivityLog(row: PaymentActivityLogRow): { total: number | null; captured: number | null; cur: string } {
+  const nested = stripeWebhookObject(row.request_body);
+  if (nested) {
+    const m = amountsFromStripeObject(nested);
+    return { total: m.total, captured: m.captured, cur: m.cur };
+  }
+  const res = row.response_body;
+  const req = row.request_body;
+  const fromSessionRes = amountsFromStripeSessionLike(res);
+  if (fromSessionRes && (fromSessionRes.total != null || fromSessionRes.captured != null)) {
+    return fromSessionRes;
+  }
+  const fromSessionReq = amountsFromStripeSessionLike(req);
+  if (fromSessionReq && (fromSessionReq.total != null || fromSessionReq.captured != null)) {
+    return fromSessionReq;
+  }
+  const fromCreate = amountsFromCreateCheckoutRequest(req);
+  if (fromCreate && fromCreate.total != null) {
+    const again = amountsFromStripeSessionLike(res);
+    const cap = again?.captured ?? again?.total ?? fromCreate.captured;
+    return { total: fromCreate.total, captured: cap, cur: fromCreate.cur };
+  }
+  const moneyPlain = amountsFromPlainPayload(req);
+  const moneyPlainResp = amountsFromPlainPayload(res);
+  const cur =
+    moneyPlain.total != null || moneyPlain.captured != null ? moneyPlain.cur : moneyPlainResp.cur;
+  return {
+    total: moneyPlain.total ?? moneyPlainResp.total,
+    captured: moneyPlain.captured ?? moneyPlainResp.captured,
+    cur,
+  };
+}
+
+/** Stripe / journey payloads often carry `plan: free` after cancel or for unrelated events — hide it in admin log UI. */
+function sanitizePackageLabel(raw: string): string | null {
+  const t = raw.trim();
+  if (!t) return null;
+  if (t.toLowerCase() === 'free') return null;
+  return t;
+}
+
+function firstNonFreePackageLabel(...candidates: (string | undefined | null)[]): string {
+  for (const c of candidates) {
+    const s = sanitizePackageLabel(String(c ?? ''));
+    if (s) return s;
+  }
+  return '—';
+}
+
+function packageNameFromLog(row: PaymentActivityLogRow, fallback: string): string {
+  const nested = stripeWebhookObject(row.request_body);
+  if (nested) {
+    const meta = nested.metadata;
+    if (meta && typeof meta === 'object') {
+      const m = meta as Record<string, unknown>;
+      const plan = sanitizePackageLabel(String(m.plan || m.plan_slug || ''));
+      if (plan) return plan;
+    }
+    const lineItems = (nested.lines as { data?: unknown[] } | undefined)?.data;
+    if (Array.isArray(lineItems) && lineItems[0] && typeof lineItems[0] === 'object') {
+      const li = lineItems[0] as Record<string, unknown>;
+      const desc = li.description;
+      if (typeof desc === 'string' && desc.trim()) {
+        const d = sanitizePackageLabel(desc.trim());
+        if (d) return d.slice(0, 120);
+      }
+    }
+  }
+  const req = row.request_body;
+  if (req && typeof req === 'object') {
+    const r = req as Record<string, unknown>;
+    const slug = sanitizePackageLabel(String(r.plan_slug || r.plan || ''));
+    if (slug) return slug;
+  }
+  return sanitizePackageLabel(fallback) || '—';
+}
+
+function orderIdFromLog(row: PaymentActivityLogRow, defaultOrderId: string): string {
+  const nested = stripeWebhookObject(row.request_body);
+  if (nested) {
+    for (const k of ['id', 'subscription', 'invoice']) {
+      const v = nested[k];
+      if (typeof v === 'string' && v.length > 4) return v;
+    }
+  }
+  const req = row.request_body;
+  if (req && typeof req === 'object') {
+    const r = req as Record<string, unknown>;
+    if (typeof r.session_id === 'string') return r.session_id;
+  }
+  return defaultOrderId || '—';
+}
+
+function statusLabelFromLog(row: PaymentActivityLogRow): string {
+  if (row.error_message) return 'Error';
+  if (row.http_status != null && row.http_status >= 400) return 'Failed';
+  const et = (row.stripe_event_type || '').toLowerCase();
+  const hp = (row.http_path || '').toLowerCase();
+
+  if (et === 'payment_intent.processing') return 'Processing';
+  if (et === 'payment_intent.requires_action') return 'Action required';
+  if (et === 'payment_intent.amount_capturable_updated') return 'Authorizing';
+  if (et === 'charge.pending') return 'Pending (charge)';
+  if (et === 'checkout.session.async_payment_processing') return 'Processing (async)';
+  if (et === 'checkout.session.async_payment_succeeded') return 'Paid (async)';
+  if (et === 'checkout.session.async_payment_failed') return 'Failed (async)';
+
+  if (et === 'checkout.session.completed') {
+    const obj = stripeWebhookObject(row.request_body);
+    const ps = String(obj?.payment_status || '').toLowerCase();
+    if (ps === 'unpaid') return 'Unpaid';
+    if (ps === 'paid' || ps === 'no_payment_required') return 'Paid';
+  }
+  if (et === 'refund.created' || et === 'charge.refunded') return 'Refunded';
+  if (et.includes('succeeded') || et.includes('async_payment_succeeded')) return 'Paid';
+  if (et.includes('failed') || et.includes('payment_failed') || et.includes('async_payment_failed')) return 'Failed';
+  if (et.includes('expired')) return 'Expired';
+  if (et.includes('deleted') || et.includes('canceled') || et.includes('voided')) return 'Cancelled';
+  if (et.includes('requires_action') || et.includes('action_required')) return 'Action required';
+  if (et.includes('processing')) return 'Processing';
+
+  if (row.log_kind === 'checkout_journey') {
+    if (hp.includes('verify-checkout-session')) {
+      const rb = row.response_body;
+      if (rb && typeof rb === 'object') {
+        const r = rb as Record<string, unknown>;
+        const ps = String(r.payment_status || '').toLowerCase();
+        const st = String(r.status || '').toLowerCase();
+        if (row.http_status != null && row.http_status >= 400) return 'Rejected';
+        if (ps === 'paid' && st === 'complete') return 'Paid';
+        if (ps === 'unpaid' && st === 'open') return 'Awaiting payment';
+        if (st === 'expired') return 'Expired';
+        if (ps === 'no_payment_required') return 'Paid';
+      }
+      return 'Verified';
+    }
+    if (hp.includes('create-checkout')) {
+      const rb = row.response_body;
+      if (rb && typeof rb === 'object') {
+        const r = rb as Record<string, unknown>;
+        const ps = String(r.payment_status || '').toLowerCase();
+        const st = String(r.status || '').toLowerCase();
+        if (ps === 'unpaid' && (st === 'open' || st === '')) return 'Awaiting payment';
+        if (ps === 'paid') return 'Paid';
+      }
+      return 'Session created';
+    }
+    const req = row.request_body;
+    if (req && typeof req === 'object') {
+      const step = String((req as Record<string, unknown>).step || '').toLowerCase();
+      if (step === 'checkout_opened') return 'Checkout opened';
+      if (step === 'going_to_stripe') return 'Paying on Stripe';
+      if (step === 'stripe_returned_success') return 'Success URL (pending)';
+      if (step === 'stripe_returned_cancel') return 'Returned (canceled)';
+      if (step === 'billing_period_changed') return 'Billing changed';
+      if (step === 'promo_applied') return 'Promo applied';
+      if (step === 'checkout_abandoned_hint') return 'Left checkout?';
+      if (step === 'subscribe_started') return 'Card submitted';
+      if (step === 'subscribe_failed') return 'Card declined';
+      if (step === 'subscribe_requires_action') return '3DS required';
+    }
+    return 'Checkout';
+  }
+  if (row.log_kind === 'payment_leave') return 'Closed';
+  if (row.log_kind === 'payment_declined') return 'Declined';
+  if (row.log_kind === 'payment_success') return 'Paid';
+  return 'OK';
+}
+
+function billingModeFromLog(row: PaymentActivityLogRow): string {
+  if (row.stripe_event_type) return 'Stripe webhook';
+  const hp = (row.http_path || '').toLowerCase();
+  if (hp.includes('checkout-journey')) return 'Stripe (checkout)';
+  if (hp.includes('webhook')) return 'Stripe webhook';
+  if (row.log_kind === 'billing_api') return 'Stripe (API)';
+  return 'Stripe';
+}
+
+type StripeApiInfo = { api: string; stripePath: string; ourPath: string };
+
+function stripeApiFromLog(row: PaymentActivityLogRow): StripeApiInfo {
+  // 1. Webhook events
+  if (row.stripe_event_type) {
+    return {
+      api: `webhook: ${row.stripe_event_type}`,
+      stripePath: 'POST /billing/webhook (received from Stripe)',
+      ourPath: 'POST /billing/webhook',
+    };
+  }
+
+  // 2. Fields embedded in request_body by backend
+  const rb = row.request_body;
+  if (rb && typeof rb === 'object') {
+    const r = rb as Record<string, unknown>;
+    const api = typeof r.stripe_api === 'string' ? r.stripe_api.trim() : '';
+    const stripePath = typeof r.stripe_api_path === 'string' ? r.stripe_api_path.trim() : '';
+    const ourPath = typeof r.our_api_path === 'string' ? r.our_api_path.trim() : '';
+    if (api) return { api, stripePath: stripePath || 'none', ourPath: ourPath || (row.http_path || '—') };
+  }
+
+  // 3. Fallback: derive from http_path
+  const hp = (row.http_path || '').toLowerCase();
+  if (hp.includes('create-checkout'))  return { api: 'stripe.checkout.Session.create',        stripePath: 'POST https://api.stripe.com/v1/checkout/sessions',        ourPath: 'POST /billing/create-checkout' };
+  if (hp.includes('verify-checkout'))  return { api: 'stripe.checkout.Session.retrieve',       stripePath: 'GET https://api.stripe.com/v1/checkout/sessions/:id',      ourPath: 'POST /billing/verify-checkout-session' };
+  if (hp.includes('/subscribe'))       return { api: 'stripe.Subscription.create',             stripePath: 'POST https://api.stripe.com/v1/subscriptions',             ourPath: 'POST /billing/subscribe' };
+  if (hp.includes('setup-intent'))     return { api: 'stripe.SetupIntent.create',              stripePath: 'POST https://api.stripe.com/v1/setup_intents',             ourPath: 'POST /billing/setup-intent' };
+  if (hp.includes('portal'))           return { api: 'stripe.billing_portal.Session.create',   stripePath: 'POST https://api.stripe.com/v1/billing_portal/sessions',   ourPath: 'POST /billing/portal' };
+  if (hp.includes('auto-renewal'))     return { api: 'stripe.Subscription.modify',             stripePath: 'POST https://api.stripe.com/v1/subscriptions/:id',         ourPath: 'POST /billing/auto-renewal' };
+  if (hp.includes('validate-promo'))   return { api: 'none (internal DB lookup)',               stripePath: 'none',                                                     ourPath: 'POST /billing/validate-promo' };
+  if (hp.includes('checkout-journey')) return { api: 'none (client journey step)',              stripePath: 'none',                                                     ourPath: 'POST /billing/checkout-journey' };
+  return { api: '—', stripePath: '—', ourPath: row.http_path || '—' };
+}
+
+function actualLogCell(row: PaymentActivityLogRow): string {
+  const parts = [row.audience_title, row.audience_description, row.summary].filter((x): x is string => !!x && String(x).trim().length > 0);
+  if (parts.length) return parts.join(' — ');
+  return row.stripe_event_type || row.http_path || '—';
+}
+
+function buildLogHistoryRowFromActivity(
+  row: PaymentActivityLogRow,
+  defaultOrderId: string,
+  packageFallback: string,
+): LogHistoryTableRow {
+  const money = amountsForActivityLog(row);
+  const cur = money.cur;
+  const totalVal = money.total;
+  const capVal = money.captured;
+  const fmt = (n: number | null) => (n == null || Number.isNaN(n) ? '—' : `${cur} ${n.toFixed(2)}`);
+
+  const reqFull = jsonFull(row.request_body);
+  const resFull = jsonFull(row.response_body);
+
+  return {
+    id: row.id,
+    orderId: orderIdFromLog(row, defaultOrderId),
+    packageName: packageNameFromLog(row, packageFallback),
+    totalAmount: fmt(totalVal),
+    capturedAmount: fmt(capVal),
+    status: statusLabelFromLog(row),
+    billingMode: billingModeFromLog(row),
+    stripeApi: stripeApiFromLog(row).api,
+    stripeApiPath: stripeApiFromLog(row).stripePath,
+    ourApiPath: stripeApiFromLog(row).ourPath,
+    dateLabel: row.created_at ? new Date(row.created_at).toLocaleString() : '—',
+    requestPreview: jsonPreview(row.request_body, 100),
+    responsePreview: jsonPreview(row.response_body, 100),
+    actualLog: actualLogCell(row),
+    requestFull: reqFull,
+    responseFull: resFull,
+  };
+}
+
+function buildLogHistoryRowsFromGateway(
+  rows: NonNullable<NonNullable<SubDetail['order_logs']>['gateway_order_logs']>,
+  defaultOrderId: string,
+): LogHistoryTableRow[] {
+  if (!rows?.length) return [];
+  return rows.map((g) => ({
+    id: g.log_id,
+    orderId: g.order_id || defaultOrderId,
+    packageName: '—',
+    totalAmount: '—',
+    capturedAmount: '—',
+    status: g.method || '—',
+    billingMode: (g.scope || '').toLowerCase().includes('webhook') ? 'Stripe webhook' : 'Stripe (gateway)',
+    stripeApi: (g.scope || '').toLowerCase().includes('webhook') ? `webhook: ${g.method || ''}` : (g.method || '—'),
+    stripeApiPath: (g.scope || '').toLowerCase().includes('webhook') ? 'POST /billing/webhook (received from Stripe)' : (g.url || '—'),
+    ourApiPath: g.url || '—',
+    dateLabel: g.date_added ? new Date(g.date_added).toLocaleString() : '—',
+    requestPreview: jsonPreview(g.request_data, 100),
+    responsePreview: jsonPreview(g.response_data, 100),
+    actualLog: [g.scope, g.method, g.url].filter(Boolean).join(' · ') || '—',
+    requestFull: String(g.request_data || ''),
+    responseFull: String(g.response_data || ''),
+  }));
 }
 
 type MainTab = 'order' | 'package' | 'client' | 'payment' | 'discount' | 'totals' | 'logs';
@@ -553,12 +986,14 @@ function PaymentDetailSection({ payment }: { payment: SubDetail['payment'] }) {
   const lastInvDate = sd.last_invoice_date
     ? new Date(sd.last_invoice_date * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' })
     : null;
+  const lastInvStatusLabel = (sd.last_invoice_payment_status || sd.last_invoice_status || '').trim();
   const cvcOk = sd.card_checks?.cvc_check === 'pass';
   const hasLastInvoice =
     sd.last_invoice_amount != null
     || Boolean(sd.last_invoice_url)
     || (typeof sd.last_invoice_date === 'number' && sd.last_invoice_date > 0)
-    || Boolean(sd.last_invoice_status);
+    || Boolean(sd.last_invoice_status)
+    || Boolean(sd.last_invoice_payment_status);
 
   const PayRow = ({ icon, label, value, mono = false }: { icon: React.ReactNode; label: string; value: React.ReactNode; mono?: boolean }) => (
     <div className="flex items-start gap-2 sm:gap-2.5 px-5 py-1.5">
@@ -653,12 +1088,7 @@ function PaymentDetailSection({ payment }: { payment: SubDetail['payment'] }) {
             value={
               hasLastInvoice ? (
                 <span className="flex flex-wrap items-center gap-2">
-                  {sd.last_invoice_status && (
-                    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                      sd.last_invoice_status === 'paid' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
-                      : 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
-                    }`}>{sd.last_invoice_status}</span>
-                  )}
+                  {lastInvStatusLabel ? <StatusBadge status={lastInvStatusLabel} className="!px-2 !py-0.5 !text-[10px]" /> : null}
                   {sd.last_invoice_amount != null && (
                     <span className="font-semibold">{sd.last_invoice_currency ?? 'USD'} {sd.last_invoice_amount.toFixed(2)}</span>
                   )}
@@ -712,12 +1142,7 @@ function PaymentDetailSection({ payment }: { payment: SubDetail['payment'] }) {
                 {hasLastInvoice ? (
                   <div className="flex flex-col gap-2 text-sm text-gray-900 dark:text-gray-100">
                     <div className="flex flex-wrap items-center gap-2">
-                      {sd.last_invoice_status && (
-                        <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          sd.last_invoice_status === 'paid' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
-                          : 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
-                        }`}>{sd.last_invoice_status}</span>
-                      )}
+                      {lastInvStatusLabel ? <StatusBadge status={lastInvStatusLabel} className="!px-2 !py-0.5 !text-[10px]" /> : null}
                       {sd.last_invoice_amount != null && (
                         <span className="font-semibold">{sd.last_invoice_currency ?? 'USD'} {sd.last_invoice_amount.toFixed(2)}</span>
                       )}
@@ -779,20 +1204,37 @@ export default function AdminSubscriptionDetail() {
   const [mainTab, setMainTab] = useState<MainTab>('order');
   const [orderCategory, setOrderCategory] = useState<string>('');
   const [packageViewOpen, setPackageViewOpen] = useState(false);
+  const [historyPaymentStatus, setHistoryPaymentStatus] = useState<string>(ORDER_PAYMENT_STATUS_OPTIONS[0]);
+  const [historyComment, setHistoryComment] = useState('');
+  const [historySubmitting, setHistorySubmitting] = useState(false);
 
-  useEffect(() => {
-    if (!id) return;
-    setLoadError(null);
-    setLoading(true);
-    adminApi.getSubscriptionDetail(id)
+  const fetchSubscriptionDetail = useCallback((opts?: { background?: boolean }) => {
+    if (!id) return Promise.resolve();
+    const bg = Boolean(opts?.background);
+    if (!bg) {
+      setLoadError(null);
+      setLoading(true);
+    }
+    return adminApi
+      .getSubscriptionDetail(id)
       .then(({ data: d }) => setData(d))
       .catch((err: { response?: { data?: { detail?: string } } }) => {
         const msg = typeof err?.response?.data?.detail === 'string' ? err.response.data.detail : 'Failed to load subscription detail';
-        setLoadError(msg);
-        toast.error('Failed to load subscription detail');
+        if (bg) {
+          toast.error(msg);
+        } else {
+          setLoadError(msg);
+          toast.error('Failed to load subscription detail');
+        }
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!bg) setLoading(false);
+      });
   }, [id]);
+
+  useEffect(() => {
+    void fetchSubscriptionDetail();
+  }, [fetchSubscriptionDetail]);
 
   const purchasedLinesMerged = useMemo(() => {
     if (!data) return [];
@@ -832,38 +1274,33 @@ export default function AdminSubscriptionDetail() {
     setOrderCategory((prev) => (prev && sortedCategories.includes(prev) ? prev : sortedCategories[0]));
   }, [sortedCategories]);
 
-  /** Payment/API activity + tenant-side errors in one time-ordered list for Log/history. */
-  const mergedOrderActivityFeed = useMemo(() => {
-    const ol = data?.order_logs;
-    type PayRow = NonNullable<NonNullable<SubDetail['order_logs']>['payment_activity_logs']>[number];
-    type ErrRow = { title: string; message: string; created_at: string | null };
-    type Merged =
-      | { kind: 'payment'; sortAt: number; key: string; row: PayRow }
-      | { kind: 'tenant_error'; sortAt: number; key: string; category: 'calls' | 'documents' | 'integrations'; item: ErrRow };
-    const out: Merged[] = [];
-    if (!ol) return out;
-    for (const row of ol.payment_activity_logs || []) {
-      const sortAt = row.created_at ? new Date(row.created_at).getTime() : 0;
-      out.push({ kind: 'payment', sortAt, key: `pay-${row.id}`, row });
+  const logHistoryRows = useMemo((): LogHistoryTableRow[] => {
+    if (!data?.order_logs) return [];
+    const defaultOrderId = data.order?.order_id || String(data.tenant.id);
+    const snap = data.purchased?.snapshot;
+    const snapPlanName =
+      snap && typeof snap === 'object' ? String((snap as { plan_name?: string }).plan_name || '').trim() : '';
+    const pkgFallback = firstNonFreePackageLabel(
+      snapPlanName,
+      data.order?.package_name,
+      data.plan.slug,
+      data.plan.name,
+    );
+    const activity = data.order_logs.payment_activity_logs;
+    if (activity?.length) {
+      return [...activity]
+        .sort((a, b) => {
+          const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+          const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+          return tb - ta;
+        })
+        .map((row) => buildLogHistoryRowFromActivity(row, defaultOrderId, pkgFallback));
     }
-    const errs = ol.errors;
-    if (errs) {
-      (['calls', 'documents', 'integrations'] as const).forEach((cat) => {
-        const arr = errs[cat] || [];
-        arr.forEach((item, i) => {
-          const sortAt = item.created_at ? new Date(item.created_at).getTime() : 0;
-          out.push({
-            kind: 'tenant_error',
-            sortAt,
-            key: `err-${cat}-${i}-${item.created_at || i}`,
-            category: cat,
-            item,
-          });
-        });
-      });
+    const gw = data.order_logs.gateway_order_logs;
+    if (gw?.length) {
+      return buildLogHistoryRowsFromGateway(gw, defaultOrderId);
     }
-    out.sort((a, b) => b.sortAt - a.sortAt);
-    return out;
+    return [];
   }, [data]);
 
   if (loading) {
@@ -894,7 +1331,6 @@ export default function AdminSubscriptionDetail() {
     client,
     totals,
     purchase_discounts,
-    order_logs,
     stripe_subscription,
   } = data;
   const planCap = { max_calls_per_month: plan.max_calls_per_month, max_documents: plan.max_documents };
@@ -1186,276 +1622,42 @@ export default function AdminSubscriptionDetail() {
       {mainTab === 'logs' && (
         <div className="space-y-6">
           <div className="rounded-2xl border border-gray-200/80 dark:border-gray-700/80 bg-white dark:bg-gray-800/50 shadow-md overflow-hidden">
-            <div className="border-b border-gray-100 dark:border-gray-700/80 px-6 py-4 bg-slate-50/50 dark:bg-gray-900/30 flex items-center gap-2">
-              <ScrollText className="w-4 h-4 text-violet-600" />
-              <div>
-                <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Order activity timeline</h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                  What happened on the path to purchase: checkout steps, promo checks, Stripe notifications, and billing actions — written in plain language. Use the Stripe gateway log table below if support needs raw request/response data.
-                </p>
-              </div>
-            </div>
-            <div className="p-4 max-h-[36rem] overflow-y-auto space-y-3">
-              {mergedOrderActivityFeed.length === 0 ? (
-                <div className="text-sm text-gray-500 py-6 text-center space-y-2 px-2">
-                  <p>Nothing in this feed yet.</p>
-                  <p className="text-xs text-gray-400 leading-relaxed">
-                    <strong className="font-medium text-gray-500">Timeline rows</strong> appear after{' '}
-                    <code className="text-[11px] bg-gray-100 dark:bg-gray-800 px-1 rounded">alembic upgrade head</code> (adds plain-language columns) and when customers use checkout, validate a code, or Stripe sends webhooks.
-                  </p>
-                  <p className="text-xs text-gray-400 leading-relaxed">
-                    <strong className="font-medium text-gray-500">Tenant errors</strong> (calls, documents, integrations) appear here automatically when failures exist — there are none for this tenant right now.
-                  </p>
-                </div>
-              ) : (
-                mergedOrderActivityFeed.map((entry) => {
-                  if (entry.kind === 'tenant_error') {
-                    const catLabel =
-                      entry.category === 'calls' ? 'Call failure' : entry.category === 'documents' ? 'Document failure' : 'Integration failure';
-                    return (
-                      <div
-                        key={entry.key}
-                        className="rounded-xl border border-red-200/80 dark:border-red-900/40 bg-red-50/35 dark:bg-red-950/20 p-3 text-sm"
-                      >
-                        <span className="inline-block rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-200">
-                          {catLabel}
-                        </span>
-                        <p className="mt-1 font-semibold text-red-900 dark:text-red-200">{entry.item.title}</p>
-                        <p className="text-red-800/90 dark:text-red-300/90 mt-0.5 text-xs break-words">{entry.item.message}</p>
-                        <p className="text-[11px] text-gray-500 mt-1.5">
-                          {entry.item.created_at ? new Date(entry.item.created_at).toLocaleString() : '—'}
-                        </p>
-                      </div>
-                    );
-                  }
-                  const row = entry.row;
-                  const kind = row.log_kind;
-                  const apiErr = kind === 'billing_api' && row.http_status != null && row.http_status >= 400;
-                  const badge = apiErr
-                    ? 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200'
-                    : kind === 'checkout_journey'
-                      ? 'bg-violet-100 text-violet-900 dark:bg-violet-900/40 dark:text-violet-200'
-                      : kind === 'payment_success'
-                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
-                        : kind === 'payment_declined'
-                          ? 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200'
-                          : kind === 'payment_leave'
-                            ? 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200'
-                            : kind === 'billing_api'
-                              ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200'
-                              : 'bg-gray-100 text-gray-700 dark:bg-gray-700/50 dark:text-gray-200';
-                  const kindLabel = apiErr
-                    ? 'Billing API error'
-                    : kind === 'checkout_journey'
-                      ? 'Checkout step'
-                      : kind === 'payment_success'
-                        ? 'Payment success'
-                        : kind === 'payment_declined'
-                          ? 'Payment declined'
-                          : kind === 'payment_leave'
-                            ? 'Payment leave / end'
-                            : kind === 'billing_api'
-                              ? 'Billing & Stripe setup'
-                              : 'Stripe notification';
-                  const friendlyTitle = (row.audience_title || '').trim();
-                  const friendlyDesc = (row.audience_description || '').trim();
-                  return (
-                    <div
-                      key={entry.key}
-                      className="rounded-xl border border-gray-100 dark:border-gray-700/80 bg-gray-50/40 dark:bg-gray-900/30 p-3 text-sm"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${badge}`}>
-                            {kindLabel}
-                          </span>
-                          {friendlyTitle ? (
-                            <p className="mt-2 text-base font-semibold text-gray-900 dark:text-white leading-snug">{friendlyTitle}</p>
-                          ) : null}
-                          {friendlyDesc ? (
-                            <p className={`${friendlyTitle ? 'mt-1' : 'mt-2'} text-sm text-gray-700 dark:text-gray-200 leading-relaxed`}>{friendlyDesc}</p>
-                          ) : null}
-                          <p className={`text-[11px] text-gray-500 ${friendlyTitle || friendlyDesc ? 'mt-2' : 'mt-1'} border-t border-dashed border-gray-200/80 dark:border-gray-600/60 pt-2`}>
-                            <span className="font-medium text-gray-600 dark:text-gray-400">Technical label:</span>{' '}
-                            {row.summary || row.stripe_event_type || row.http_path || '—'}
-                          </p>
-                          <p className="text-[11px] text-gray-500 mt-0.5">
-                            {row.created_at ? new Date(row.created_at).toLocaleString() : '—'}
-                            {row.http_path ? ` · ${row.http_path}` : ''}
-                            {row.http_status != null ? ` · HTTP ${row.http_status}` : ''}
-                          </p>
-                        </div>
-                      </div>
-                      {row.error_message && (
-                        <p className="mt-2 text-xs text-red-700 dark:text-red-300 whitespace-pre-wrap break-words">{row.error_message}</p>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-gray-200/80 dark:border-gray-700/80 bg-white dark:bg-gray-800/50 shadow-md overflow-hidden">
-            <div className="border-b border-gray-100 dark:border-gray-700/80 px-6 py-4 bg-slate-50/50 dark:bg-gray-900/30 flex items-center gap-2">
-              <Wallet className="w-4 h-4 text-emerald-600" />
-              <div>
-                <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Stripe gateway log</h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                  Technical grid of Stripe webhooks, billing API calls, and checkout steps. Full payloads are truncated here; use your SQL client on the{' '}
-                  <span className="font-mono">order_logs</span> view or expand the timeline row above for JSON.
-                </p>
-              </div>
-            </div>
-            <div className="p-4 space-y-3">
-              {order_logs?.gateway_table_legend && (
-                <details className="rounded-lg border border-gray-100 dark:border-gray-700/80 bg-gray-50/50 dark:bg-gray-900/30 px-3 py-2 text-xs text-gray-700 dark:text-gray-300">
-                  <summary className="cursor-pointer font-semibold text-gray-800 dark:text-gray-200">
-                    What each column means + how Stripe checkout shows up in logs
-                  </summary>
-                  <ul className="mt-2 space-y-1 list-disc pl-4 text-[11px] leading-relaxed">
-                    {order_logs.gateway_table_legend.columns.map((c) => (
-                      <li key={c.name}>
-                        <span className="font-mono text-amber-700 dark:text-amber-400">{c.name}</span> — {c.description}
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="mt-3 space-y-2 border-t border-gray-200/80 dark:border-gray-700/60 pt-2">
-                    {(order_logs.gateway_table_legend.stripe_checkout_phases || []).map((row) => (
-                      <div key={row.title} className="rounded-md bg-white/70 dark:bg-gray-800/50 px-2 py-1.5 text-[11px]">
-                        <p className="font-semibold text-gray-900 dark:text-white">{row.title}</p>
-                        <p className="text-gray-500 dark:text-gray-500 mt-0.5">
-                          <span className="font-medium text-gray-600 dark:text-gray-400">Stripe:</span> {row.stripe}
-                        </p>
-                        <p className="text-gray-500 dark:text-gray-500 mt-0.5">
-                          <span className="font-medium text-gray-600 dark:text-gray-400">Logged as:</span> {row.logged_as}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              )}
-              {!order_logs?.gateway_order_logs?.length ? (
-                <p className="text-sm text-gray-500 py-4 text-center">No gateway rows yet for this tenant.</p>
-              ) : (
-                <div className="overflow-x-auto rounded-lg border border-gray-100 dark:border-gray-700/60">
-                  <table className="w-full text-left text-[10px] min-w-[920px]">
-                    <thead>
-                      <tr className="text-[9px] font-bold uppercase tracking-wide text-gray-400 border-b border-gray-100 dark:border-gray-700/60 bg-gray-50/80 dark:bg-gray-900/40">
-                        {(
-                          [
-                            'log_id',
-                            'order_id',
-                            'customer_id',
-                            'category',
-                            'scope',
-                            'method',
-                            'url',
-                            'headers',
-                            'request_data',
-                            'response_data',
-                            'date_added',
-                            'date_modified',
-                          ] as const
-                        ).map((col) => (
-                          <th key={col} className="py-2 px-1.5 whitespace-nowrap font-mono">
-                            {col}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-gray-700/50 font-mono text-[10px]">
-                      {order_logs.gateway_order_logs.map((g) => {
-                        const clip = (s: string, n: number) => {
-                          const t = (s || '').trim();
-                          if (t.length <= n) return t;
-                          return `${t.slice(0, n)}…`;
-                        };
-                        return (
-                          <tr key={g.log_id} className="hover:bg-amber-50/30 dark:hover:bg-amber-950/10 align-top">
-                            <td className="py-1.5 px-1.5 max-w-[7rem] truncate" title={g.log_id}>
-                              {clip(g.log_id, 14)}
-                            </td>
-                            <td className="py-1.5 px-1.5 max-w-[8rem] truncate" title={g.order_id}>
-                              {clip(g.order_id, 18)}
-                            </td>
-                            <td className="py-1.5 px-1.5 max-w-[7rem] truncate" title={g.customer_id}>
-                              {clip(g.customer_id, 12)}
-                            </td>
-                            <td className="py-1.5 px-1.5 text-gray-400">{g.category || '—'}</td>
-                            <td className="py-1.5 px-1.5 max-w-[6rem] truncate" title={g.scope}>
-                              {clip(g.scope, 16)}
-                            </td>
-                            <td className="py-1.5 px-1.5 max-w-[10rem] truncate text-gray-800 dark:text-gray-200" title={g.method}>
-                              {clip(g.method, 28)}
-                            </td>
-                            <td className="py-1.5 px-1.5 max-w-[12rem] truncate" title={g.url}>
-                              {clip(g.url, 36)}
-                            </td>
-                            <td className="py-1.5 px-1.5 text-gray-400">{g.headers || '—'}</td>
-                            <td className="py-1.5 px-1.5 max-w-[10rem] truncate" title={g.request_data}>
-                              {clip(g.request_data, 40)}
-                            </td>
-                            <td className="py-1.5 px-1.5 max-w-[10rem] truncate" title={g.response_data}>
-                              {clip(g.response_data, 40)}
-                            </td>
-                            <td className="py-1.5 px-1.5 whitespace-nowrap text-gray-600 dark:text-gray-400">
-                              {g.date_added ? new Date(g.date_added).toLocaleString() : '—'}
-                            </td>
-                            <td className="py-1.5 px-1.5 whitespace-nowrap text-gray-600 dark:text-gray-400">
-                              {g.date_modified ? new Date(g.date_modified).toLocaleString() : '—'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-gray-200/80 dark:border-gray-700/80 bg-white dark:bg-gray-800/50 shadow-md overflow-hidden">
-            <div className="border-b border-gray-100 dark:border-gray-700/80 px-6 py-4 bg-slate-50/50 dark:bg-gray-900/30 flex items-center gap-2">
-              <ReceiptText className="w-4 h-4 text-indigo-600" />
-              <div>
-                <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Stripe invoices</h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Recent invoices for this customer</p>
-              </div>
+            <div className="border-b border-gray-100 dark:border-gray-700/80 px-6 py-4 bg-slate-50/50 dark:bg-gray-900/30">
+              <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Order status</h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                Manual payment status notes. Newest first.
+              </p>
             </div>
             <div className="p-4 overflow-x-auto">
-              {!order_logs?.stripe_payment_events?.length ? (
-                <p className="text-sm text-gray-500 px-2 py-6 text-center">No Stripe invoice history (no customer id or no invoices).</p>
+              {!data.order_status_history?.length ? (
+                <p className="text-sm text-gray-500 py-6 text-center">No order status history yet.</p>
               ) : (
-                <table className="w-full text-sm">
+                <table className="w-full text-left text-sm border-collapse min-w-[520px]">
                   <thead>
-                    <tr className="text-left text-[10px] font-semibold uppercase text-gray-400 border-b border-gray-100 dark:border-gray-700/60">
-                      <th className="py-2 pl-2 pr-2">Date</th>
-                      <th className="py-2 pr-2">Invoice</th>
-                      <th className="py-2 pr-2">Status</th>
-                      <th className="py-2 pr-2 text-right">Amount</th>
-                      <th className="py-2 pr-2 w-12" />
+                    <tr className="text-[10px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-900/40">
+                      <th className="py-2.5 px-3 whitespace-nowrap">Date added</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Payment status</th>
+                      <th className="py-2.5 px-3">Comment</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Recorded by</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-100 dark:divide-gray-700/60">
-                    {order_logs.stripe_payment_events.map((inv) => {
-                      const d = inv.created ? new Date(inv.created * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '—';
-                      return (
-                        <tr key={inv.id || inv.number || String(inv.created)}>
-                          <td className="py-2 pl-2 pr-2 whitespace-nowrap text-gray-700 dark:text-gray-300">{d}</td>
-                          <td className="py-2 pr-2 font-mono text-xs">{inv.number || inv.id || '—'}</td>
-                          <td className="py-2 pr-2 text-xs">{inv.status || '—'}</td>
-                          <td className="py-2 pr-2 text-right font-mono tabular-nums">{inv.currency} {inv.amount_paid.toFixed(2)}</td>
-                          <td className="py-2 pr-2 text-right">
-                            {inv.hosted_invoice_url && (
-                              <a href={inv.hosted_invoice_url} target="_blank" rel="noreferrer" className="text-indigo-500 text-xs inline-flex">
-                                <ExternalLink className="w-3.5 h-3.5" />
-                              </a>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                  <tbody className="divide-y divide-gray-100 dark:divide-gray-700/80 text-gray-800 dark:text-gray-200">
+                    {data.order_status_history.map((row) => (
+                      <tr key={row.id} className="align-top hover:bg-amber-50/40 dark:hover:bg-amber-950/15">
+                        <td className="py-2.5 px-3 whitespace-nowrap text-gray-600 dark:text-gray-400 text-xs">
+                          {row.date_added ? new Date(row.date_added).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—'}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <StatusBadge status={row.payment_status} />
+                        </td>
+                        <td className="py-2.5 px-3 text-xs leading-relaxed whitespace-pre-wrap break-words max-w-xl">
+                          {row.comment?.trim() ? row.comment : '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-gray-600 dark:text-gray-400 whitespace-nowrap">
+                          {row.admin_email || '—'}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               )}
@@ -1463,38 +1665,143 @@ export default function AdminSubscriptionDetail() {
           </div>
 
           <div className="rounded-2xl border border-gray-200/80 dark:border-gray-700/80 bg-white dark:bg-gray-800/50 shadow-md overflow-hidden">
-            <div className="border-b border-gray-100 dark:border-gray-700/80 px-6 py-4 bg-slate-50/50 dark:bg-gray-900/30 flex items-center gap-2">
-              <ScrollText className="w-4 h-4 text-gray-600" />
-              <div>
-                <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Admin / DB audit</h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Actions in the admin panel targeting this tenant</p>
-              </div>
+            <div className="border-b border-gray-100 dark:border-gray-700/80 px-6 py-4 bg-slate-50/50 dark:bg-gray-900/30">
+              <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Amend status</h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                Add a row to Order status above.
+              </p>
             </div>
-            <div className="p-4 max-h-80 overflow-y-auto">
-              {!order_logs?.audit_log?.length ? (
-                <p className="text-sm text-gray-500 py-6 text-center">No audit rows for this tenant yet.</p>
-              ) : (
-                <ul className="space-y-2 text-sm">
-                  {order_logs.audit_log.map((row) => (
-                    <li key={row.id} className="rounded-lg border border-gray-100 dark:border-gray-700/80 px-3 py-2">
-                      <div className="flex flex-wrap justify-between gap-2">
-                        <span className="font-medium text-gray-900 dark:text-white">{row.action}</span>
-                        <span className="text-xs text-gray-400">{row.created_at ? new Date(row.created_at).toLocaleString() : '—'}</span>
-                      </div>
-                      <p className="text-xs text-gray-500 mt-0.5">{row.admin_email || '—'}</p>
-                      {row.details != null && (
-                        <pre className="mt-1 text-[10px] text-gray-600 dark:text-gray-400 overflow-x-auto max-h-24 whitespace-pre-wrap break-all">
-                          {typeof row.details === 'string' ? row.details : JSON.stringify(row.details, null, 0)}
-                        </pre>
-                      )}
-                    </li>
+            <form
+              className="p-6 space-y-4 max-w-xl"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!id || historySubmitting) return;
+                setHistorySubmitting(true);
+                adminApi
+                  .addSubscriptionOrderStatusHistory(id, {
+                    payment_status: historyPaymentStatus,
+                    comment: historyComment,
+                  })
+                  .then(() => {
+                    toast.success('History added');
+                    setHistoryComment('');
+                    void fetchSubscriptionDetail({ background: true });
+                  })
+                  .catch((err: { response?: { data?: { detail?: string } } }) => {
+                    const msg = typeof err?.response?.data?.detail === 'string' ? err.response.data.detail : 'Failed to add history';
+                    toast.error(msg);
+                  })
+                  .finally(() => setHistorySubmitting(false));
+              }}
+            >
+              <div>
+                <label htmlFor="order-payment-status" className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
+                  Order payment status
+                </label>
+                <select
+                  id="order-payment-status"
+                  value={historyPaymentStatus}
+                  onChange={(e) => setHistoryPaymentStatus(e.target.value)}
+                  className="w-full rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-white text-sm px-3 py-2"
+                >
+                  {ORDER_PAYMENT_STATUS_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
                   ))}
-                </ul>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="order-status-comment" className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
+                  Comment
+                </label>
+                <textarea
+                  id="order-status-comment"
+                  value={historyComment}
+                  onChange={(e) => setHistoryComment(e.target.value)}
+                  rows={4}
+                  placeholder="Notes for this status change…"
+                  className="w-full rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-white text-sm px-3 py-2 resize-y min-h-[5rem]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={historySubmitting}
+                className="inline-flex items-center justify-center rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-sm font-medium px-4 py-2.5 transition"
+              >
+                {historySubmitting ? 'Saving…' : 'Add history'}
+              </button>
+            </form>
+          </div>
+
+          <div className="rounded-2xl border border-gray-200/80 dark:border-gray-700/80 bg-white dark:bg-gray-800/50 shadow-md overflow-hidden">
+            <div className="border-b border-gray-100 dark:border-gray-700/80 px-6 py-4 bg-slate-50/50 dark:bg-gray-900/30">
+              <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Billing &amp; Stripe events</h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                Payment and checkout events for this order (Stripe webhooks, billing API, checkout steps). Amounts come from Stripe payloads when present.
+              </p>
+            </div>
+            <div className="p-4 overflow-x-auto">
+              {logHistoryRows.length === 0 ? (
+                <p className="text-sm text-gray-500 py-10 text-center">No log rows for this tenant yet.</p>
+              ) : (
+                <table className="w-full text-left text-xs min-w-[1100px] border-collapse">
+                  <thead>
+                    <tr className="text-[10px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-900/40">
+                      <th className="py-2.5 px-2 whitespace-nowrap">Order id</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap">Package name</th>
+                      <th className="py-2.5 px-2 text-right whitespace-nowrap">Total amount</th>
+                      <th className="py-2.5 px-2 text-right whitespace-nowrap">Captured amount</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap">Status</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap">Billing mode</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap min-w-[14rem]">Stripe API called</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap min-w-[18rem]">API path</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap min-w-[14rem]">Our endpoint</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap">Date</th>
+                      <th className="py-2.5 px-2 min-w-[7rem] max-w-[10rem]">Request data</th>
+                      <th className="py-2.5 px-2 min-w-[7rem] max-w-[10rem]">Response data</th>
+                      <th className="py-2.5 px-2 min-w-[12rem]">Actual log</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-gray-700/80 text-gray-800 dark:text-gray-200">
+                    {logHistoryRows.map((r) => (
+                      <tr key={r.id} className="align-top hover:bg-amber-50/40 dark:hover:bg-amber-950/15">
+                        <td className="py-2 px-2 font-mono text-[10px] max-w-[9rem] truncate" title={r.orderId}>
+                          {r.orderId}
+                        </td>
+                        <td className="py-2 px-2 max-w-[8rem] truncate" title={r.packageName}>
+                          {r.packageName}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">{r.totalAmount}</td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">{r.capturedAmount}</td>
+                        <td className="py-2 px-2 whitespace-nowrap">
+                          <span className="inline-flex rounded-full bg-gray-100 dark:bg-gray-700/80 px-2 py-0.5 text-[10px] font-semibold text-gray-700 dark:text-gray-200">
+                            {r.status}
+                          </span>
+                        </td>
+                        <td className="py-2 px-2 text-gray-600 dark:text-gray-300 whitespace-nowrap">{r.billingMode}</td>
+                        <td className="py-2 px-2 font-mono text-[10px] text-indigo-700 dark:text-indigo-300 whitespace-nowrap max-w-[16rem] truncate" title={r.stripeApi}>
+                          {r.stripeApi}
+                        </td>
+                        <td className="py-2 px-2 font-mono text-[10px] text-emerald-700 dark:text-emerald-300 whitespace-nowrap max-w-[20rem] truncate" title={r.stripeApiPath}>
+                          {r.stripeApiPath !== 'none' && r.stripeApiPath !== '—' ? r.stripeApiPath : <span className="text-gray-400 dark:text-gray-500">—</span>}
+                        </td>
+                        <td className="py-2 px-2 font-mono text-[10px] text-amber-700 dark:text-amber-300 whitespace-nowrap max-w-[16rem] truncate" title={r.ourApiPath}>
+                          {r.ourApiPath !== '—' ? r.ourApiPath : <span className="text-gray-400 dark:text-gray-500">—</span>}
+                        </td>
+                        <td className="py-2 px-2 whitespace-nowrap text-gray-600 dark:text-gray-400">{r.dateLabel}</td>
+                        <td className="py-2 px-2 font-mono text-[10px] text-gray-600 dark:text-gray-400 max-w-[10rem] break-all" title={r.requestFull}>
+                          {r.requestPreview}
+                        </td>
+                        <td className="py-2 px-2 font-mono text-[10px] text-gray-600 dark:text-gray-400 max-w-[10rem] break-all" title={r.responseFull}>
+                          {r.responsePreview}
+                        </td>
+                        <td className="py-2 px-2 text-[11px] leading-snug text-gray-700 dark:text-gray-300 max-w-[18rem]">{r.actualLog}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               )}
             </div>
           </div>
-
-          {order_logs?.note && <p className="text-xs text-gray-500 px-1">{order_logs.note}</p>}
         </div>
       )}
 

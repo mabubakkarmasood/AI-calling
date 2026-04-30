@@ -22,6 +22,7 @@ from app.api.admin.api_costs import router as api_costs_router
 from app.api.admin.feature_modules import router as feature_modules_router
 from app.api.admin.service_providers import router as service_providers_router
 from app.api.admin.billing_periods import router as billing_periods_router
+from app.api.admin.payments import router as payments_router
 
 router = APIRouter()
 
@@ -47,3 +48,4 @@ router.include_router(api_costs_router, prefix="/api-costs", tags=["Admin API Co
 router.include_router(feature_modules_router, prefix="/feature-modules", tags=["Admin Feature Modules"])
 router.include_router(service_providers_router, prefix="/service-providers", tags=["Admin Service Providers"])
 router.include_router(billing_periods_router, prefix="/billing-periods", tags=["Admin Billing Periods"])
+router.include_router(payments_router, prefix="/payments", tags=["Admin Payments"])

@@ -1,8 +1,9 @@
 """Admin billing & revenue endpoints."""
 import json
 import logging
+import re
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel
@@ -22,6 +23,7 @@ from app.models.integration_activity import IntegrationActivity
 from app.models.package_promotion import PackagePromotion
 from app.models.promo_code import PromoCode
 from app.models.tenant_payment_activity_log import TenantPaymentActivityLog
+from app.models.tenant_order_status_history import TenantOrderStatusHistory
 from app.utils.package_promotions import (
     compute_effective_prices_for_list_price,
     infer_package_promotion_for_target_monthly,
@@ -38,6 +40,21 @@ settings = get_settings()
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Same labels as admin Payment list filters (AdminPaymentLogs PAYMENT_STATUS_OPTIONS).
+_ORDER_PAYMENT_STATUS_LABELS = frozenset(
+    (
+        "Paid",
+        "UnPaid",
+        "Pending",
+        "Authorized",
+        "Refunded",
+        "Paid Manually",
+        "Cancelled",
+        "Cash Refund",
+        "Partial Refund",
+    )
+)
 
 # Legend for the admin "Stripe gateway log" table (order_logs-style columns; Stripe-only stack).
 _GATEWAY_TABLE_LEGEND = {
@@ -395,11 +412,19 @@ def _fetch_stripe_invoice_history(stripe_customer_id: Optional[str], limit: int 
     if not stripe_customer_id or not settings.STRIPE_SECRET_KEY:
         return []
     try:
+        from app.api.admin.payments import (
+            _build_charge_refund_totals,
+            _normalise_invoice_status,
+            _stripe_obj_to_dict,
+        )
+
         import stripe as stripe_lib
         stripe_lib.api_key = settings.STRIPE_SECRET_KEY
+        refund_by_charge = _build_charge_refund_totals(stripe_lib)
         invoices = stripe_lib.Invoice.list(customer=stripe_customer_id, limit=limit)
         out = []
-        for inv in invoices.get("data", []) or []:
+        for inv_obj in invoices.get("data", []) or []:
+            inv = inv_obj if isinstance(inv_obj, dict) else _stripe_obj_to_dict(inv_obj)
             tda = inv.get("total_discount_amounts") or []
             disc_cents = 0
             if isinstance(tda, list):
@@ -407,12 +432,14 @@ def _fetch_stripe_invoice_history(stripe_customer_id: Optional[str], limit: int 
                     if isinstance(row, dict):
                         disc_cents += int(row.get("amount") or 0)
             discount_total = round(disc_cents / 100.0, 2) if disc_cents else None
+            pay_label = (_normalise_invoice_status(inv, refund_by_charge) or "UnPaid").strip() or "UnPaid"
             out.append({
                 "id": inv.get("id"),
                 "number": inv.get("number"),
                 "amount_paid": (inv.get("amount_paid") or 0) / 100.0,
                 "currency": (inv.get("currency") or "usd").upper(),
                 "status": inv.get("status"),
+                "payment_status": pay_label,
                 "created": inv.get("created"),
                 "hosted_invoice_url": inv.get("hosted_invoice_url"),
                 "discount_total": discount_total,
@@ -524,11 +551,8 @@ def plan_purchased_usage_for_tenant(db: Session, tenant: Tenant) -> dict:
     }
 
 
-@router.get("/subscriptions")
-def list_subscriptions(
-    admin: AdminUser = Depends(require_permission("billing")),
-    db: Session = Depends(get_db),
-):
+def _subscription_list_rows(db: Session) -> List[Dict[str, Any]]:
+    """One row per tenant — current subscription snapshot (admin Subscriptions tab)."""
     tenants = db.query(Tenant).order_by(Tenant.created_at.desc()).all()
     plans = {p.slug: p for p in db.query(Plan).all()}
     now = datetime.utcnow()
@@ -547,7 +571,7 @@ def list_subscriptions(
             if u.tenant_id not in primary_raw:
                 primary_raw[u.tenant_id] = u.full_name
 
-    result = []
+    result: List[Dict[str, Any]] = []
     for t in tenants:
         plan = plans.get(t.subscription_plan)
         usage = db.query(TenantUsage).filter(
@@ -583,9 +607,17 @@ def list_subscriptions(
             list_price = snap_price
         else:
             list_price = 0.0
+        tid = str(t.id)
+        if t.stripe_subscription_id and (t.subscription_plan or "").strip() not in ("", "free"):
+            pay_st, inv_st = "Paid", "paid"
+        elif (t.subscription_plan or "").strip() not in ("", "free"):
+            pay_st, inv_st = "UnPaid", "open"
+        else:
+            pay_st, inv_st = "UnPaid", "draft"
         result.append({
-            "id": str(t.id),
-            "order_id": t.stripe_subscription_id or str(t.id),
+            "id": tid,
+            "tenant_id": tid,
+            "order_id": t.stripe_subscription_id or tid,
             "plan_id": pid,
             "name": t.name,
             "first_name": first_name,
@@ -597,6 +629,8 @@ def list_subscriptions(
             "stripe_subscription_id": t.stripe_subscription_id,
             "payment_method": payment_method,
             "is_active": t.is_active,
+            "invoice_status": inv_st,
+            "payment_status": pay_st,
             "calls_used": usage.calls_count if usage else 0,
             "calls_limit": plan.max_calls_per_month if plan else 0,
             "docs_used": usage.documents_count if usage else 0,
@@ -604,6 +638,205 @@ def list_subscriptions(
             "tokens_used": usage.tokens_used if usage else 0,
             "created_at": t.created_at.isoformat() if t.created_at else None,
         })
+    return result
+
+
+# Stripe subscription invoice lines often look like:
+# "1 × AI Caller - st (at $242.95 / every 3 months)" — admin Orders only needs the product title.
+_STRIPE_LINE_QTY_PREFIX = re.compile(r"^\s*\d+\s*[×x]\s*", re.IGNORECASE)
+_STRIPE_LINE_AT_SUFFIX = re.compile(r"\s*\(\s*at\s+\$[^)]+\)\s*$", re.IGNORECASE)
+
+
+def _simplify_stripe_invoice_line_description(text: str) -> str:
+    if not text or not str(text).strip():
+        return ""
+    t = str(text).strip()
+    t = _STRIPE_LINE_AT_SUFFIX.sub("", t).strip()
+    t = _STRIPE_LINE_QTY_PREFIX.sub("", t).strip()
+    return t
+
+
+def _invoice_lines_package_label(inv: Dict[str, Any]) -> str:
+    lines = inv.get("lines")
+    if not isinstance(lines, dict):
+        return "—"
+    data = lines.get("data") or []
+    parts: List[str] = []
+    for line in data[:12]:
+        if not isinstance(line, dict):
+            continue
+        d = (line.get("description") or "").strip()
+        if not d:
+            continue
+        simp = _simplify_stripe_invoice_line_description(d)
+        if simp:
+            parts.append(simp)
+    # De-duplicate identical lines (e.g. proration + main line sharing same title after simplify)
+    seen = set()
+    uniq: List[str] = []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            uniq.append(p)
+    return " · ".join(uniq) if uniq else "—"
+
+
+def _invoice_plan_slug_guess(inv: Dict[str, Any], tenant_plan: str) -> str:
+    """Use Price metadata when present so package filter matches historical lines."""
+    lines = inv.get("lines")
+    data = (lines.get("data") or []) if isinstance(lines, dict) else []
+    for line in data:
+        if not isinstance(line, dict):
+            continue
+        price = line.get("price")
+        if isinstance(price, dict):
+            meta = price.get("metadata") or {}
+            if isinstance(meta, dict):
+                slug = (meta.get("plan_slug") or meta.get("slug") or "").strip()
+                if slug:
+                    return slug
+    return (tenant_plan or "").strip() or "free"
+
+
+def _invoice_subscription_id(inv: Dict[str, Any]) -> Optional[str]:
+    sub = inv.get("subscription")
+    if isinstance(sub, dict):
+        return sub.get("id")
+    if isinstance(sub, str):
+        return sub
+    return None
+
+
+@router.get("/subscriptions")
+def list_subscriptions(
+    admin: AdminUser = Depends(require_permission("billing")),
+    db: Session = Depends(get_db),
+):
+    return _subscription_list_rows(db)
+
+
+@router.get("/orders")
+def list_orders(
+    admin: AdminUser = Depends(require_permission("billing")),
+    db: Session = Depends(get_db),
+):
+    """
+    Sales **Orders** list: one row per Stripe invoice tied to a platform tenant (paid, open,
+    void, etc.), so renewals, pending collection, and voided/cancelled invoices can be audited.
+    Without Stripe, falls back to the same one-row-per-tenant shape as /subscriptions.
+    """
+    from app.api.admin.payments import (
+        _build_charge_refund_totals,
+        _build_tenant_index,
+        collect_invoices_all_tenants,
+        _normalise_invoice_status,
+        _stripe_obj_to_dict,
+        _to_iso_from_unix,
+    )
+
+    if not settings.STRIPE_SECRET_KEY:
+        return _subscription_list_rows(db)
+
+    tenant_idx = _build_tenant_index(db)
+    if not tenant_idx:
+        return _subscription_list_rows(db)
+
+    plans = {p.slug: p for p in db.query(Plan).all()}
+    tenants_by_id = {str(t.id): t for t in db.query(Tenant).all()}
+
+    try:
+        import stripe as stripe_lib
+        stripe_lib.api_key = settings.STRIPE_SECRET_KEY
+    except Exception as exc:
+        logger.warning("stripe import failed for list_orders: %s", exc)
+        return _subscription_list_rows(db)
+
+    raw: List[Dict[str, Any]] = []
+    refund_by_charge: Dict[str, int] = {}
+    try:
+        refund_by_charge = _build_charge_refund_totals(stripe_lib)
+        raw = collect_invoices_all_tenants(
+            stripe_lib,
+            list(tenant_idx.keys()),
+            limit=100,
+            max_pages=20,
+        )
+    except Exception as exc:
+        logger.warning("Stripe Invoice.list (orders) failed: %s", exc)
+        return _subscription_list_rows(db)
+
+    result: List[Dict[str, Any]] = []
+    for inv in raw:
+        cust_id = inv.get("customer")
+        if isinstance(cust_id, dict):
+            cust_id = cust_id.get("id")
+        tinfo = tenant_idx.get(cust_id) if cust_id else None
+        if not tinfo:
+            continue
+
+        status = (inv.get("status") or "").lower()
+        amount_paid = int(inv.get("amount_paid") or 0)
+        total_cents = int(inv.get("total") or 0)
+        amt_due = int(inv.get("amount_due") or 0)
+        status_label = ((_normalise_invoice_status(inv, refund_by_charge) or "UnPaid").strip() or "UnPaid")
+        display_cents = amount_paid if (status == "paid" and amount_paid > 0) else max(total_cents, amt_due)
+
+        tenant_id = tinfo["tenant_id"]
+        trow = tenants_by_id.get(tenant_id)
+        tenant_plan = (trow.subscription_plan if trow else "") or (tinfo.get("subscription_plan") or "") or "free"
+        plan_slug = _invoice_plan_slug_guess(inv, tenant_plan)
+        pl = plans.get(plan_slug)
+        snap_name = None
+        if trow and isinstance(trow.subscription_plan_snapshot, dict):
+            snap_name = (trow.subscription_plan_snapshot.get("plan_name") or "").strip() or None
+        line_label = _invoice_lines_package_label(inv)
+        if line_label != "—":
+            display_plan = line_label
+        elif pl:
+            display_plan = pl.name
+        elif snap_name:
+            display_plan = snap_name
+        else:
+            display_plan = plan_slug or "—"
+
+        st = inv.get("status_transitions") or {}
+        paid_at = st.get("paid_at") if isinstance(st, dict) else None
+        created_iso = _to_iso_from_unix(paid_at) if (paid_at and status == "paid") else _to_iso_from_unix(inv.get("created"))
+
+        price = round(display_cents / 100.0, 2)
+        inv_id = inv.get("id") or ""
+        inv_num = inv.get("number")
+        order_id_display = str(inv_num).strip() if inv_num else inv_id
+        sub_from_inv = _invoice_subscription_id(inv)
+
+        result.append({
+            "id": inv_id,
+            "tenant_id": tenant_id,
+            "order_id": order_id_display,
+            "stripe_invoice_id": inv_id,
+            "invoice_number": inv_num,
+            "plan_id": str(pl.id) if pl else None,
+            "name": tinfo["name"],
+            "first_name": tinfo.get("first_name"),
+            "last_name": tinfo.get("last_name"),
+            "subscription_plan": plan_slug,
+            "plan_name": display_plan,
+            "price": price,
+            "stripe_customer_id": cust_id,
+            "stripe_subscription_id": sub_from_inv or tinfo.get("stripe_subscription_id"),
+            "payment_method": "stripe",
+            "is_active": status == "paid" and amount_paid > 0,
+            "invoice_status": status,
+            "payment_status": status_label,
+            "calls_used": 0,
+            "calls_limit": 0,
+            "docs_used": 0,
+            "docs_limit": 0,
+            "tokens_used": 0,
+            "created_at": created_iso,
+        })
+
+    result.sort(key=lambda r: (r.get("created_at") or ""), reverse=True)
     return result
 
 
@@ -1145,8 +1378,43 @@ def subscription_detail(
             "documents": err_docs,
             "integrations": err_int,
         },
-        "note": "This timeline is written for support and billing staff: each row starts with a short plain-English summary. Raw JSON for each step lives in the database and in the Stripe gateway log table below (not shown inline on the timeline). Checkout steps and successful promo checks appear when customers use the site after the latest backend migration. Rows labeled “read from Stripe” appear when Stripe has a canceled subscription for this customer but no matching webhook was stored (check that POST /api/billing/webhook reaches this server in Docker logs). The “Stripe gateway log” table uses export-style columns (log_id, order_id, customer_id, …). The PostgreSQL view is named order_logs for SQL clients.",
     }
+
+    # Fire-and-forget: sync any missed Stripe refund rows without blocking the response.
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        from app.services.order_status_history import ensure_refund_order_status_rows_for_tenant
+
+        class _TenantProxy:
+            def __init__(self, tid, cid):
+                self.id = tid
+                self.stripe_customer_id = cid
+
+        _proxy = _TenantProxy(tenant.id, tenant.stripe_customer_id)
+
+        ThreadPoolExecutor(max_workers=1).submit(
+            ensure_refund_order_status_rows_for_tenant, None, _proxy
+        )
+    except Exception as ex:
+        logger.warning("refund order status backfill (bg): %s", ex)
+
+    hist_rows = (
+        db.query(TenantOrderStatusHistory)
+        .filter(TenantOrderStatusHistory.tenant_id == tenant.id)
+        .order_by(TenantOrderStatusHistory.created_at.desc())
+        .limit(200)
+        .all()
+    )
+    order_status_history = [
+        {
+            "id": str(r.id),
+            "date_added": r.created_at.isoformat() + "Z" if r.created_at else None,
+            "payment_status": r.payment_status,
+            "comment": (r.comment or "")[:8000],
+            "admin_email": r.admin_email,
+        }
+        for r in hist_rows
+    ]
 
     return {
         "tenant": {
@@ -1203,6 +1471,64 @@ def subscription_detail(
         "totals": totals,
         "purchase_discounts": purchase_discounts,
         "order_logs": order_logs,
+        "order_status_history": order_status_history,
+    }
+
+
+class AddOrderStatusHistoryBody(BaseModel):
+    payment_status: str
+    comment: str = ""
+
+
+@router.post("/subscriptions/{tenant_id}/order-status-history")
+def add_subscription_order_status_history(
+    tenant_id: str,
+    body: AddOrderStatusHistoryBody,
+    request: Request,
+    admin: AdminUser = Depends(require_permission("billing")),
+    db: Session = Depends(get_db),
+):
+    try:
+        tid = UUID(tenant_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid tenant id")
+    ps = (body.payment_status or "").strip()
+    if ps not in _ORDER_PAYMENT_STATUS_LABELS:
+        raise HTTPException(status_code=400, detail="Invalid payment_status")
+    comment = (body.comment or "").strip()
+    if len(comment) > 8000:
+        raise HTTPException(status_code=400, detail="Comment too long (max 8000 characters)")
+
+    tenant = db.query(Tenant).filter(Tenant.id == tid).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    row = TenantOrderStatusHistory(
+        tenant_id=tenant.id,
+        payment_status=ps,
+        comment=comment or None,
+        admin_user_id=admin.id,
+        admin_email=(admin.email or "")[:255] or None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    log_admin_action(
+        db,
+        admin.id,
+        admin.email,
+        "billing.order_status_history_add",
+        "tenant",
+        str(tenant.id),
+        {"payment_status": ps, "order_status_history_id": str(row.id)},
+        request.client.host if request.client else None,
+    )
+    return {
+        "id": str(row.id),
+        "date_added": row.created_at.isoformat() + "Z" if row.created_at else None,
+        "payment_status": row.payment_status,
+        "comment": row.comment or "",
+        "admin_email": row.admin_email,
     }
 
 
