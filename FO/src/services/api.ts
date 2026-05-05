@@ -359,7 +359,11 @@ export const billingApi = {
     promoCode?: string,
     packagePromotionId?: string,
   ) =>
-    api.post<{ checkout_url: string }>('/billing/create-checkout', null, {
+    api.post<{
+      checkout_url: string;
+      stripe_session_id?: string;
+      stripe_customer_id?: string;
+    }>('/billing/create-checkout', null, {
       params: {
         plan,
         ...(billingPeriodMonths != null ? { billing_period_months: billingPeriodMonths } : {}),
@@ -373,11 +377,9 @@ export const billingApi = {
   getStripeKey: () =>
     api.get('/billing/stripe-key', { params: { _t: Date.now() }, headers: { 'Cache-Control': 'no-cache' } }),
   getCheckoutBypassEligible: () => api.get<{ eligible: boolean }>('/billing/checkout-bypass-eligible'),
-  createSetupIntent: () => api.post('/billing/setup-intent'),
   subscribe: (data: {
     plan: string;
     billing_period_months: number;
-    payment_method_id?: string;
     promo_code?: string;
     package_promotion_id?: string;
   }) => api.post('/billing/subscribe', data),

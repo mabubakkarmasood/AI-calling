@@ -912,6 +912,7 @@ async def verify_checkout_session(
     """
     from app.services.payment_activity_log import record_billing_api_activity
     from app.services.plan_snapshot import apply_subscription_snapshot
+    from app.services.checkout_promo_redemption import consume_promo_redemptions_if_first_for_session
     from app.models.plan import Plan as PlanModel
     from app.models.package_promotion import PackagePromotion
     from app.models.promo_code import PromoCode
@@ -1064,6 +1065,10 @@ async def verify_checkout_session(
         and isinstance(tenant.subscription_plan_snapshot, dict)
     )
 
+    checkout_sid_for_redemption = str(sess_d.get("id") or sid).strip()
+    promotion_id_for_redemption = (sess_meta.get("promotion_id") or "").strip()
+    coupon_id_for_redemption = (sess_meta.get("coupon_id") or "").strip()
+
     if not already_applied and meta_plan:
         eff_s = sess_meta.get("price_monthly_effective")
         lst_s = sess_meta.get("list_price_monthly")
@@ -1122,6 +1127,12 @@ async def verify_checkout_session(
             tenant.stripe_subscription_id = new_sub_id
         if isinstance(sess_cust, str) and sess_cust.startswith("cus_"):
             tenant.stripe_customer_id = sess_cust
+        consume_promo_redemptions_if_first_for_session(
+            db,
+            checkout_sid_for_redemption,
+            promotion_id_for_redemption,
+            coupon_id_for_redemption,
+        )
         db.commit()
         logger.info(
             "verify-checkout-session: tenant %s upgraded to %s (session %s) ahead of webhook",
@@ -1129,6 +1140,15 @@ async def verify_checkout_session(
             meta_plan,
             sess_d.get("id"),
         )
+    else:
+        # Webhook may have applied the tenant first; still record promo/coupon usage once per session.
+        consume_promo_redemptions_if_first_for_session(
+            db,
+            checkout_sid_for_redemption,
+            promotion_id_for_redemption,
+            coupon_id_for_redemption,
+        )
+        db.commit()
 
     try:
         record_billing_api_activity(
@@ -1196,40 +1216,6 @@ def get_stripe_publishable_key():
     )
 
 
-@router.post("/setup-intent")
-async def create_setup_intent(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Create a Stripe SetupIntent so the frontend can collect card details via Elements."""
-    if not settings.STRIPE_SECRET_KEY:
-        raise HTTPException(status_code=500, detail="Stripe not configured")
-
-    import stripe
-    stripe.api_key = settings.STRIPE_SECRET_KEY
-
-    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
-    if not tenant:
-        raise HTTPException(status_code=404, detail="Tenant not found")
-
-    if not tenant.stripe_customer_id:
-        customer = stripe.Customer.create(
-            email=current_user.email,
-            name=tenant.name,
-            metadata={"tenant_id": str(tenant.id)},
-        )
-        tenant.stripe_customer_id = customer.id
-        db.commit()
-
-    intent = stripe.SetupIntent.create(
-        customer=tenant.stripe_customer_id,
-        payment_method_types=["card"],
-        metadata={"tenant_id": str(tenant.id)},
-    )
-
-    return {"client_secret": intent.client_secret}
-
-
 @router.get("/checkout-bypass-eligible")
 def checkout_bypass_eligible(current_user: User = Depends(get_current_user)):
     """True when this user's login email is in BILLING_BYPASS_EMAILS (checkout without Stripe)."""
@@ -1243,9 +1229,9 @@ async def create_subscription(
     db: Session = Depends(get_db),
 ):
     """
-    Create a Stripe Subscription using a PaymentMethod collected via Elements.
-    Body: { plan, billing_period_months, payment_method_id, promo_code?, package_promotion_id? }
-    For emails in BILLING_BYPASS_EMAILS, payment_method_id is omitted and no Stripe call is made.
+    Activate a subscription for accounts in BILLING_BYPASS_EMAILS (no Stripe charge).
+    Body: { plan, billing_period_months, promo_code?, package_promotion_id? }
+    Regular paid accounts must use /create-checkout (Stripe Hosted Checkout).
     """
     body = await request.json()
     plan_slug = body.get("plan")
@@ -1256,12 +1242,15 @@ async def create_subscription(
             billing_period = None
     except (TypeError, ValueError):
         billing_period = None
-    payment_method_id = body.get("payment_method_id")
-    promo_code = (body.get("promo_code") or "").strip()
-    body_package_promotion_id = (body.get("package_promotion_id") or "").strip()
 
     if not plan_slug:
         raise HTTPException(status_code=400, detail="plan is required")
+
+    if not email_has_subscription_bypass(current_user.email):
+        raise HTTPException(
+            status_code=403,
+            detail="Paid subscriptions require Stripe Hosted Checkout (/billing/create-checkout).",
+        )
 
     plans = _get_plans_dict(db)
     if plan_slug not in plans:
@@ -1271,322 +1260,20 @@ async def create_subscription(
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
 
-    if email_has_subscription_bypass(current_user.email):
-        return _apply_subscription_without_stripe(
-            db,
-            current_user,
-            tenant,
-            plan_slug,
-            billing_period,
-            promo_code,
-            plans,
-            package_promotion_id=body_package_promotion_id or None,
-        )
+    promo_code = str(body.get("promo_code") or "").strip()
+    package_promotion_id = str(body.get("package_promotion_id") or "").strip() or None
 
-    if not settings.STRIPE_SECRET_KEY:
-        raise HTTPException(status_code=500, detail="Stripe not configured")
-
-    if not payment_method_id:
-        raise HTTPException(status_code=400, detail="plan and payment_method_id are required")
-
-    import stripe
-    stripe.api_key = settings.STRIPE_SECRET_KEY
-
-    if not tenant.stripe_customer_id:
-        customer = stripe.Customer.create(
-            email=current_user.email,
-            name=tenant.name,
-            metadata={"tenant_id": str(tenant.id)},
-        )
-        tenant.stripe_customer_id = customer.id
-        db.commit()
-
-    # Attach payment method to customer
-    stripe.PaymentMethod.attach(payment_method_id, customer=tenant.stripe_customer_id)
-    stripe.Customer.modify(
-        tenant.stripe_customer_id,
-        invoice_settings={"default_payment_method": payment_method_id},
+    result = _apply_subscription_without_stripe(
+        db,
+        current_user,
+        tenant,
+        plan_slug,
+        billing_period,
+        promo_code,
+        plans,
+        package_promotion_id=package_promotion_id,
     )
-
-    from app.utils.billing_periods import get_stripe_allowed_billing_months_tuple
-
-    allowed_stripe = set(get_stripe_allowed_billing_months_tuple(db))
-    plan_data = plans[plan_slug]
-
-    from app.models.plan import Plan as PlanModel
-    plan_row = db.query(PlanModel).filter(PlanModel.slug == plan_slug).first()
-
-    raw_offered = plan_data.get("billing_periods_offered")
-    if isinstance(raw_offered, list) and raw_offered:
-        offered_set = {int(x) for x in raw_offered if int(x) in allowed_stripe}
-    else:
-        offered_set = set(allowed_stripe)
-    if not offered_set:
-        offered_set = set(allowed_stripe)
-
-    # Determine billing interval (must match package-offered lengths from admin)
-    if billing_period is not None:
-        if billing_period not in offered_set:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Billing period {billing_period} months is not available for this package",
-            )
-        interval_count = billing_period
-    elif plan_row and getattr(plan_row, "billing_period_months", None):
-        ic = int(plan_row.billing_period_months)
-        interval_count = ic if ic in offered_set else min(offered_set)
-    else:
-        interval_count = min(offered_set)
-
-    list_row = _list_price_for_checkout_interval(plan_data, plan_row, interval_count, db)
-    sale_row = _sale_price_for_checkout_interval(plan_data, interval_count)
-    price_monthly = sale_row
-
-    # 1) Admin coupon codes (promo_codes): discount applies to (package sale × period) total, then /months.
-    # 2) Package promotions (name match on this plan), from list_row.
-    promo_id = ""
-    applied_promo = None
-    applied_coupon = None
-    if promo_code:
-        _, c = _checkout_coupon_effective_price(
-            db, promo_code, list_row, plan_row=plan_row, interval_count=interval_count,
-        )
-        if c is not None:
-            price_monthly, _, _ = _effective_monthly_after_admin_coupon_on_promo_total(
-                c, float(list_row), float(sale_row), interval_count
-            )
-            applied_coupon = c
-
-    if not applied_coupon and promo_code and plan_row:
-        from app.models.package_promotion import PackagePromotion
-        from app.utils.package_promotions import is_promotion_usable, compute_effective_prices_for_list_price, utc_now_naive
-        now = utc_now_naive()
-        promos = (
-            db.query(PackagePromotion)
-            .filter(PackagePromotion.plan_id == plan_row.id, PackagePromotion.is_active == True)
-            .all()
-        )
-        for pr in promos:
-            if not is_promotion_usable(pr, now):
-                continue
-            if pr.name.lower().replace(" ", "") == promo_code.lower().replace(" ", ""):
-                price_monthly = min(
-                    float(compute_effective_prices_for_list_price(pr, list_row, str(interval_count))),
-                    float(sale_row),
-                )
-                promo_id = str(pr.id)
-                applied_promo = pr
-                break
-
-    if not applied_coupon and plan_row:
-        ex = body_package_promotion_id
-        if not promo_id and ex:
-            prx = package_promotion_by_explicit_id(db, plan_row, ex)
-            if prx:
-                promo_id = str(prx.id)
-                applied_promo = prx
-        if not promo_id:
-            prx = infer_package_promotion_for_target_monthly(
-                db, plan_row, interval_count, float(list_row), float(sale_row), float(price_monthly)
-            )
-            if prx:
-                promo_id = str(prx.id)
-                applied_promo = prx
-
-    md = {
-        "tenant_id": str(tenant.id),
-        "plan": plan_slug,
-        "list_price_monthly": str(round(float(list_row), 4)),
-        "price_monthly_effective": str(round(float(price_monthly), 4)),
-        "billing_period_months": str(int(interval_count)),
-    }
-    if promo_id:
-        md["promotion_id"] = promo_id
-    if applied_coupon:
-        md["coupon_id"] = str(applied_coupon.id)
-    if (promo_code or "").strip():
-        md["promo_code_entered"] = (promo_code or "").strip()[:500]
-
-    # Cancel existing subscription if upgrading
-    if tenant.stripe_subscription_id:
-        try:
-            stripe.Subscription.cancel(tenant.stripe_subscription_id, prorate=True)
-        except Exception as ex:
-            logger.warning("Could not cancel old subscription: %s", ex)
-
-    safe_subscribe_log = {
-        "plan": plan_slug,
-        "billing_period_months": interval_count,
-        "promo_code": (promo_code[:120] if promo_code else None),
-        "package_promotion_id": (body_package_promotion_id[:80] if body_package_promotion_id else None),
-        "payment_method_present": bool(payment_method_id),
-        "stripe_api": "stripe.Subscription.create",
-        "stripe_api_path": "POST https://api.stripe.com/v1/subscriptions",
-        "our_api_path": "POST /billing/subscribe",
-    }
-
-    try:
-        # period_prices / coupon math are $/mo; Stripe recurring unit_amount = total charged each
-        # billing cycle (every interval_count months), matching checkout UI: monthly × interval_count.
-        cycle_total = float(price_monthly) * float(interval_count)
-        _, sub_price = _stripe_product_and_price_for_plan(
-            stripe,
-            plan_name=plan_data["name"],
-            features=list(plan_data.get("features") or []),
-            unit_amount_cents=int(round(cycle_total * 100)),
-            interval_count=interval_count,
-            metadata={"plan": plan_slug},
-        )
-        subscription = stripe.Subscription.create(
-            customer=tenant.stripe_customer_id,
-            items=[{"price": sub_price.id}],
-            default_payment_method=payment_method_id,
-            metadata=md,
-            expand=["latest_invoice.payment_intent"],
-        )
-        # Re-fetch so latest_invoice + payment_intent are reliably expanded (Create sometimes returns shallow objects).
-        subscription = stripe.Subscription.retrieve(
-            subscription.id,
-            expand=["latest_invoice.payment_intent"],
-        )
-    except StripeAPIError as e:
-        logger.exception("Stripe error during subscribe")
-        msg = getattr(e, "user_message", None) or getattr(e, "message", None) or str(e)
-        try:
-            from app.services.payment_activity_log import record_billing_api_activity
-
-            record_billing_api_activity(
-                tenant.id,
-                http_path="/billing/subscribe",
-                request_body=safe_subscribe_log,
-                response_body={"stripe_error": str(msg)[:2000]},
-                http_status=400,
-                error_message=str(msg)[:8000],
-                summary="POST /billing/subscribe — Stripe error",
-            )
-        except Exception:
-            pass
-        raise HTTPException(status_code=400, detail=msg) from e
-
-    # Stripe returns StripeObject (dict-like), not plain dicts — use .get on nested objects.
-    li = subscription.get("latest_invoice") if hasattr(subscription, "get") else None
-    if li is None:
-        li = {}
-    pi = li.get("payment_intent", {}) if hasattr(li, "get") else {}
-    if pi is None:
-        pi = {}
-    pi_status = pi.get("status") if hasattr(pi, "get") else None
-    client_secret = pi.get("client_secret") if hasattr(pi, "get") else None
-
-    sub_status = subscription.get("status") if hasattr(subscription, "get") else getattr(subscription, "status", None)
-
-    if pi_status == "succeeded" or sub_status == "active":
-        # Activate immediately
-        from app.services.plan_snapshot import apply_subscription_snapshot
-        apply_subscription_snapshot(
-            db,
-            tenant,
-            plan_slug,
-            price_monthly_effective=price_monthly,
-            list_price_monthly=list_row,
-            billing_period_months=interval_count,
-            checkout_promo_code_entered=(promo_code or "").strip() or None,
-            checkout_coupon_id=str(applied_coupon.id) if applied_coupon else None,
-            checkout_coupon_code=applied_coupon.code if applied_coupon else None,
-            checkout_package_promotion_id=promo_id if promo_id else None,
-            checkout_package_promotion_name=applied_promo.name if applied_promo else None,
-        )
-        tenant.stripe_subscription_id = subscription["id"]
-        if applied_promo:
-            applied_promo.redemptions_used = (applied_promo.redemptions_used or 0) + 1
-        if applied_coupon:
-            applied_coupon.used_count = (applied_coupon.used_count or 0) + 1
-        db.commit()
-        logger.info(f"Tenant {tenant.id} subscribed to {plan_slug} via in-app checkout")
-
-        if plan_slug != "free":
-            try:
-                from app.services.phone_number_inventory import PhoneNumberInventoryService
-                inventory = PhoneNumberInventoryService(db)
-                inventory.assign_to_tenant(tenant.id)
-            except Exception as e:
-                logger.error(f"Failed to auto-provision phone for {tenant.id}: {e}")
-
-        try:
-            from app.services.payment_activity_log import record_billing_api_activity
-
-            record_billing_api_activity(
-                tenant.id,
-                http_path="/billing/subscribe",
-                request_body=safe_subscribe_log,
-                response_body={"status": "active", "subscription_id": subscription["id"]},
-                http_status=200,
-                summary="POST /billing/subscribe — subscription active",
-                audience_title="Subscription is active — payment went through",
-                audience_description=(
-                    f"The customer’s card was charged and their subscription to {plan_data.get('name') or plan_slug} is now active in Stripe. "
-                    f"They are billed every {interval_count} month(s). Their plan limits apply on the dashboard."
-                ),
-            )
-        except Exception:
-            pass
-
-        return {"status": "active", "subscription_id": subscription["id"]}
-
-    elif pi_status == "requires_action":
-        try:
-            from app.services.payment_activity_log import record_billing_api_activity
-
-            record_billing_api_activity(
-                tenant.id,
-                http_path="/billing/subscribe",
-                request_body=safe_subscribe_log,
-                response_body={
-                    "status": "requires_action",
-                    "subscription_id": subscription["id"],
-                    "has_client_secret": bool(client_secret),
-                },
-                http_status=200,
-                summary="POST /billing/subscribe — requires_action",
-                audience_title="Bank asked for extra card verification (3D Secure)",
-                audience_description=(
-                    "The card issuer requires an extra authentication step (for example SMS or banking app). "
-                    "The customer should complete that step; no charge is final until they do."
-                ),
-            )
-        except Exception:
-            pass
-        return {
-            "status": "requires_action",
-            "client_secret": client_secret,
-            "subscription_id": subscription["id"],
-        }
-    else:
-        try:
-            from app.services.payment_activity_log import record_billing_api_activity
-
-            record_billing_api_activity(
-                tenant.id,
-                http_path="/billing/subscribe",
-                request_body=safe_subscribe_log,
-                response_body={
-                    "status": pi_status or sub_status or "incomplete",
-                    "subscription_id": subscription["id"],
-                },
-                http_status=200,
-                summary="POST /billing/subscribe — incomplete / pending",
-                audience_title="Subscription started but payment is still pending",
-                audience_description=(
-                    "Stripe created the subscription, but the first payment is not complete yet (for example still processing). "
-                    "Check Stripe for this subscription id if the customer says they paid."
-                ),
-            )
-        except Exception:
-            pass
-        return {
-            "status": pi_status or sub_status or "incomplete",
-            "subscription_id": subscription["id"],
-        }
+    return {"status": "active", **result}
 
 
 @router.post("/validate-promo")
@@ -1781,9 +1468,6 @@ async def checkout_journey_event(
         "promo_applied":           ("none (UI promo entry)",                               "none",                                                    "POST /billing/checkout-journey"),
         "promo_invalid":           ("none (UI promo entry)",                               "none",                                                    "POST /billing/checkout-journey"),
         "checkout_abandoned_hint": ("none (page leave)",                                   "none",                                                    "POST /billing/checkout-journey"),
-        "subscribe_started":       ("stripe.PaymentMethod + stripe.Subscription.create",   "POST https://api.stripe.com/v1/subscriptions",            "POST /billing/subscribe"),
-        "subscribe_failed":        ("stripe.Subscription.create (declined)",               "POST https://api.stripe.com/v1/subscriptions",            "POST /billing/subscribe"),
-        "subscribe_requires_action": ("stripe.PaymentIntent (requires_action / 3DS)",      "GET https://api.stripe.com/v1/payment_intents/:id",       "POST /billing/subscribe"),
     }
     _step_entry = _STEP_STRIPE_API_MAP.get(step, ("none (client journey step)", "none", "POST /billing/checkout-journey"))
     safe = {
@@ -1981,24 +1665,14 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                         if isinstance(cid, str) and cid.startswith("cus_"):
                             if not tenant.stripe_customer_id or tenant.stripe_customer_id != cid:
                                 tenant.stripe_customer_id = cid
-                    if promo_id_str:
-                        try:
-                            pr = (
-                                db.query(PackagePromotion)
-                                .filter(PackagePromotion.id == UUID(promo_id_str))
-                                .first()
-                            )
-                            if pr:
-                                pr.redemptions_used = (pr.redemptions_used or 0) + 1
-                        except Exception as ex:
-                            logger.warning("Could not increment promotion redemption: %s", ex)
-                    if coupon_id_str:
-                        try:
-                            pc = db.query(PromoCode).filter(PromoCode.id == UUID(coupon_id_str)).first()
-                            if pc:
-                                pc.used_count = (pc.used_count or 0) + 1
-                        except Exception as ex:
-                            logger.warning("Could not increment coupon usage: %s", ex)
+                    from app.services.checkout_promo_redemption import consume_promo_redemptions_if_first_for_session
+
+                    consume_promo_redemptions_if_first_for_session(
+                        db,
+                        str(session.get("id") or "").strip(),
+                        promo_id_str,
+                        coupon_id_str,
+                    )
                     db.commit()
                     new_sub_id = session.get("subscription")
                     if new_sub_id and tenant.stripe_customer_id:

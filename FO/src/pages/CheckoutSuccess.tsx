@@ -23,8 +23,20 @@ export default function CheckoutSuccess() {
   const sessionId = (searchParams.get('session_id') || '').trim();
 
   const [state, setState] = useState<VerifyState>({ kind: 'verifying' });
-  /** Bumps to re-run verification (Retry). Do not use a single "started" ref — React Strict Mode runs effects twice in dev and would skip the second run, leaving the UI stuck on "Confirming…". */
+  /** Bumps to re-run verification (Retry). */
   const [verifyAttempt, setVerifyAttempt] = useState(0);
+  /**
+   * Tracks which attempt number has already completed (not just started).
+   * Initialized to -1 so attempt 0 always runs on first mount.
+   *
+   * React Strict Mode runs effects twice (mount → cleanup → remount).
+   * We cannot block the effect from STARTING (that breaks the second Strict-Mode run
+   * which is the one that actually stays mounted). Instead we block based on COMPLETION:
+   * once an attempt finishes successfully, subsequent effects for the same attempt skip.
+   * The Retry button increments verifyAttempt, so the new attempt number never matches
+   * the completed ref and the retry always goes through.
+   */
+  const verifyCompletedAttemptRef = useRef(-1);
 
   /** Records "landed on success return URL" once — not the same as paid; verify runs next. */
   const arrivalLoggedRef = useRef(false);
@@ -35,6 +47,9 @@ export default function CheckoutSuccess() {
       .checkoutJourney({
         step: 'stripe_returned_success',
         plan_slug: planSlugParam || undefined,
+        // stripe_session_id is stored as a top-level field so the backend log filter
+        // can match this entry to the correct order via session ID lookup.
+        stripe_session_id: sessionId || undefined,
         note: sessionId
           ? `User reached our checkout success page (return URL). session_id=${sessionId.slice(0, 60)} — payment not confirmed until verify-checkout-session succeeds.`
           : 'User reached our checkout success page (return URL) without session_id — payment not confirmed until verify.',
@@ -52,6 +67,11 @@ export default function CheckoutSuccess() {
       return;
     }
 
+    // Skip if this exact attempt already completed (guards against React Strict Mode double-run).
+    // We check AFTER the async call succeeds (see below), not before starting — this way
+    // the second Strict-Mode run can still proceed if the first was cancelled mid-flight.
+    if (verifyCompletedAttemptRef.current === verifyAttempt) return;
+
     setState({ kind: 'verifying' });
     let cancelled = false;
     (async () => {
@@ -62,6 +82,9 @@ export default function CheckoutSuccess() {
           setState({ kind: 'error', reason: 'Verification did not return success.' });
           return;
         }
+        // Mark this attempt done before touching state so a concurrent Strict-Mode
+        // re-run that finishes after us becomes a no-op.
+        verifyCompletedAttemptRef.current = verifyAttempt;
         // Show success as soon as Stripe + backend confirm — do not block on /auth/me (can hang behind proxy / refresh).
         setState({ kind: 'paid', plan: data.plan || planSlugParam });
         void (async () => {

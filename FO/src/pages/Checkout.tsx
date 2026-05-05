@@ -1,17 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
-  loadStripe, type Stripe as StripeType,
-} from '@stripe/stripe-js';
-import {
-  Elements,
-  CardNumberElement,
-  CardExpiryElement,
-  CardCvcElement,
-  useStripe,
-  useElements,
-} from '@stripe/react-stripe-js';
-import {
   Package, Shield, Check, Loader2, Tag, Lock,
   CreditCard, ArrowLeft, ChevronDown, Sparkles,
 } from 'lucide-react';
@@ -140,589 +129,10 @@ function couponAppliedSummaryLine(
   return `"${result.promo_name ?? 'Code'}" applied`;
 }
 
-/* ── Stripe element styles ──────────────────────────────── */
-
-const ELEMENT_OPTS = {
-  style: {
-    base: {
-      fontSize: '15px',
-      color: '#1f2937',
-      fontFamily: 'Inter, system-ui, sans-serif',
-      '::placeholder': { color: '#9ca3af' },
-    },
-    invalid: { color: '#ef4444' },
-  },
-};
-
-/* ── Inner checkout form (needs Stripe context) ────────── */
-
-function CheckoutForm({
-  plan,
-  allPlans,
-  billingCatalog,
-}: {
-  plan: PlanDisplay;
-  allPlans: PlanDisplay[];
-  billingCatalog?: number[];
-}) {
-  const stripe = useStripe();
-  const elements = useElements();
-  const navigate = useNavigate();
-  const updateUser = useAuthStore((s) => s.updateUser);
-
-  const offeredPeriods = useMemo(() => periodsOfferedForPlan(plan, billingCatalog), [plan, billingCatalog]);
-
-  const [billingPeriod, setBillingPeriod] = useState<number>(() => {
-    const offered = periodsOfferedForPlan(plan, billingCatalog);
-    const d = plan.billing_period_months ?? 1;
-    if (offered.includes(d)) return d;
-    return offered[0] ?? 1;
-  });
-  const [couponCode, setCouponCode] = useState('');
-  const [couponLoading, setCouponLoading] = useState(false);
-  const [couponResult, setCouponResult] = useState<PromoValidationResult | null>(null);
-  const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
-  const [address, setAddress] = useState({ line1: '', line2: '', city: '', state: '', postal: '', country: 'US' });
-  const [processing, setProcessing] = useState(false);
-  const [cardComplete, setCardComplete] = useState({ number: false, expiry: false, cvc: false });
-
-  const baseMonthly = monthlyForCheckoutPlan(plan, billingPeriod);
-  const pricePerMonth = couponResult?.valid
-    ? couponResult.effective_price ?? baseMonthly
-    : baseMonthly;
-  const totalDue = pricePerMonth * billingPeriod;
-  const subtotal = baseMonthly * billingPeriod;
-  const discount = couponDiscountOffTerm(couponResult, billingPeriod);
-
-  const canSubmit =
-    stripe &&
-    elements &&
-    fullName.trim().length >= 2 &&
-    email.includes('@') &&
-    address.line1.trim() &&
-    address.city.trim() &&
-    address.postal.trim() &&
-    cardComplete.number &&
-    cardComplete.expiry &&
-    cardComplete.cvc;
-
-  useEffect(() => {
-    if (!couponCode.trim()) setCouponResult(null);
-  }, [couponCode]);
-
-  useEffect(() => {
-    setCouponResult(null);
-  }, [billingPeriod]);
-
-  useEffect(() => {
-    const offered = periodsOfferedForPlan(plan, billingCatalog);
-    setBillingPeriod((cur) => (offered.includes(cur) ? cur : offered[0] ?? 1));
-  }, [plan, billingCatalog]);
-
-  const journeyPlanRef = useRef<string | null>(null);
-  const journeyBpRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (journeyPlanRef.current !== plan.id) {
-      journeyPlanRef.current = plan.id;
-      journeyBpRef.current = billingPeriod;
-      logCheckoutJourney({
-        step: 'checkout_opened',
-        plan_slug: plan.id,
-        billing_period_months: billingPeriod,
-      });
-      return;
-    }
-    if (journeyBpRef.current !== billingPeriod) {
-      journeyBpRef.current = billingPeriod;
-      logCheckoutJourney({
-        step: 'billing_period_changed',
-        plan_slug: plan.id,
-        billing_period_months: billingPeriod,
-      });
-    }
-  }, [plan.id, billingPeriod]);
-
-  const handleApplyCoupon = async () => {
-    if (!couponCode.trim()) return;
-    setCouponLoading(true);
-    try {
-      const { data } = await billingApi.validatePromo(plan.id, couponCode.trim(), billingPeriod);
-      setCouponResult(data);
-      if (data.valid) {
-        toast.success(`Coupon "${data.promo_name}" applied!`);
-        logCheckoutJourney({
-          step: 'promo_applied',
-          plan_slug: plan.id,
-          billing_period_months: billingPeriod,
-          promo_code_preview: couponCode.trim(),
-          ...(data.promo_kind === 'package_promotion' && data.package_promotion_id
-            ? { package_promotion_id: data.package_promotion_id }
-            : {}),
-        });
-      } else toast.error(data.message || 'Invalid coupon code');
-    } catch {
-      toast.error('Could not validate coupon code');
-      setCouponResult(null);
-    } finally {
-      setCouponLoading(false);
-    }
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSubmit) return;
-    setProcessing(true);
-    logCheckoutJourney({
-      step: 'subscribe_started',
-      plan_slug: plan.id,
-      billing_period_months: billingPeriod,
-      promo_code_preview: couponCode.trim() || undefined,
-      ...(couponResult?.valid &&
-      couponResult.promo_kind === 'package_promotion' &&
-      couponResult.package_promotion_id
-        ? { package_promotion_id: couponResult.package_promotion_id }
-        : {}),
-    });
-
-    try {
-      // 1. Get SetupIntent client_secret
-      const { data: siData } = await billingApi.createSetupIntent();
-      const clientSecret = siData.client_secret;
-
-      // 2. Confirm card setup with Stripe.js
-      const cardNumber = elements!.getElement(CardNumberElement);
-      if (!cardNumber) throw new Error('Card element not found');
-
-      const { error: setupError, setupIntent } = await stripe!.confirmCardSetup(clientSecret, {
-        payment_method: {
-          card: cardNumber,
-          billing_details: {
-            name: fullName,
-            email,
-            address: {
-              line1: address.line1,
-              line2: address.line2 || undefined,
-              city: address.city,
-              state: address.state || undefined,
-              postal_code: address.postal,
-              country: address.country,
-            },
-          },
-        },
-      });
-
-      if (setupError) {
-        const m = setupError.message || 'Card verification failed';
-        if (/invalid api key/i.test(m)) {
-          toast.error(
-            'Stripe rejected the publishable key (it may be revoked or rolled). Open Stripe Dashboard → Developers → API keys (test mode), reveal the Publishable key, replace STRIPE_PUBLISHABLE_KEY in .env, restart the backend, then hard-refresh this page. Also try a private window in case an extension blocks Stripe.',
-            { duration: 14000 },
-          );
-        } else {
-          toast.error(m);
-        }
-        logCheckoutJourney({
-          step: 'subscribe_failed',
-          plan_slug: plan.id,
-          billing_period_months: billingPeriod,
-          note: m.slice(0, 400),
-        });
-        setProcessing(false);
-        return;
-      }
-
-      const paymentMethodId = setupIntent?.payment_method;
-      if (!paymentMethodId || typeof paymentMethodId !== 'string') {
-        toast.error('Payment method not created');
-        setProcessing(false);
-        return;
-      }
-
-      // 3. Create subscription on backend
-      const pkgPid =
-        couponResult?.valid &&
-        couponResult.promo_kind === 'package_promotion' &&
-        couponResult.package_promotion_id
-          ? couponResult.package_promotion_id
-          : undefined;
-      const { data: subData } = await billingApi.subscribe({
-        plan: plan.id,
-        billing_period_months: billingPeriod,
-        payment_method_id: paymentMethodId,
-        // Always send a non-empty code so the backend can apply it (user may skip "Apply" and go straight to pay).
-        promo_code: couponCode.trim() || undefined,
-        ...(pkgPid ? { package_promotion_id: pkgPid } : {}),
-      });
-
-      if (subData.status === 'active') {
-        updateUser({ subscription_plan: plan.id });
-        navigate(`/checkout/success?plan=${encodeURIComponent(plan.id)}&name=${encodeURIComponent(plan.name)}`);
-      } else if (subData.status === 'requires_action' && subData.client_secret) {
-        logCheckoutJourney({
-          step: 'subscribe_requires_action',
-          plan_slug: plan.id,
-          billing_period_months: billingPeriod,
-        });
-        const { error: confirmError } = await stripe!.confirmCardPayment(subData.client_secret);
-        if (confirmError) {
-          const m = confirmError.message || 'Payment authentication failed';
-          toast.error(m);
-          logCheckoutJourney({
-            step: 'subscribe_failed',
-            plan_slug: plan.id,
-            billing_period_months: billingPeriod,
-            note: `3DS / SCA confirm failed: ${m.slice(0, 300)}`,
-          });
-        } else {
-          updateUser({ subscription_plan: plan.id });
-          navigate(`/checkout/success?plan=${encodeURIComponent(plan.id)}&name=${encodeURIComponent(plan.name)}`);
-        }
-      } else {
-        updateUser({ subscription_plan: plan.id });
-        toast.error('Subscription created but payment is pending. Please check your billing page.');
-        navigate('/billing');
-      }
-    } catch (err: any) {
-      const m = err?.response?.data?.detail || err?.message || 'Checkout failed';
-      toast.error(m);
-      logCheckoutJourney({
-        step: 'subscribe_failed',
-        plan_slug: plan.id,
-        billing_period_months: billingPeriod,
-        note: String(m).slice(0, 400),
-      });
-    } finally {
-      setProcessing(false);
-    }
-  };
-
-  return (
-    <form onSubmit={handleSubmit} className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-indigo-50/30 dark:from-gray-950 dark:via-gray-900 dark:to-indigo-950/20">
-      {/* Top bar */}
-      <div className="border-b border-gray-200/80 dark:border-gray-800 bg-white/80 dark:bg-gray-900/80 backdrop-blur-lg sticky top-0 z-20">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => navigate(-1)}
-            className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200 transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4" /> Back to Packages
-          </button>
-          <div className="flex items-center gap-1.5 text-xs text-gray-400">
-            <Lock className="w-3.5 h-3.5" />
-            <span>Secured by Stripe — 256-bit SSL</span>
-          </div>
-        </div>
-      </div>
-
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-6 lg:py-8">
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 lg:gap-8 lg:items-start">
-
-          {/* ── LEFT: Order summary (dense, no isolated column scroll) ────────────────── */}
-          <div className="lg:col-span-2 space-y-3 lg:space-y-4">
-            <div className="rounded-2xl border border-indigo-200/60 dark:border-indigo-800/50 bg-gradient-to-br from-white via-indigo-50/40 to-white dark:from-gray-800 dark:via-indigo-950/30 dark:to-gray-800 px-4 py-3 shadow-sm shadow-indigo-100/40 dark:shadow-none">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 mb-0.5">Order summary</p>
-              <h1 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white leading-tight tracking-tight">
-                {plan.name}
-              </h1>
-            </div>
-
-            <PlanFeaturesCategoryPanel
-              features={plan.features}
-              feature_limits={plan.feature_limits}
-              density="checkout"
-            />
-
-            <PlanPeriodPriceBreakdown
-              periodListPrices={plan.period_list_prices}
-              periodPrices={plan.period_prices}
-              billingPeriodsOffered={plan.billing_periods_offered}
-              className="rounded-xl border border-emerald-200/50 bg-emerald-50/30 px-3 py-2.5 dark:border-emerald-900/40 dark:bg-emerald-950/20"
-            />
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              {/* Billing period */}
-              <div className="rounded-xl border border-gray-200/80 dark:border-gray-700/80 bg-white dark:bg-gray-800 shadow-sm p-3.5 ring-1 ring-gray-100/70 dark:ring-gray-700/40">
-                <h3 className="text-xs font-semibold text-gray-900 dark:text-white mb-2">Billing period</h3>
-                <div
-                  className="grid gap-1.5"
-                  style={{ gridTemplateColumns: `repeat(${offeredPeriods.length}, minmax(0, 1fr))` }}
-                >
-                  {offeredPeriods.map((m) => {
-                    const isActive = billingPeriod === m;
-                    return (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setBillingPeriod(m)}
-                        className={`py-2 rounded-lg text-xs font-semibold transition-all ${
-                          isActive
-                            ? 'bg-indigo-600 text-white shadow-md shadow-indigo-300/25 dark:shadow-indigo-900/40'
-                            : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
-                        }`}
-                      >
-                        {m} mo
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-1.5 leading-tight">
-                  Every {billingPeriod} mo · cancel anytime
-                </p>
-              </div>
-
-              {/* Coupon code */}
-              <div className="rounded-xl border border-gray-200/80 dark:border-gray-700/80 bg-white dark:bg-gray-800 shadow-sm p-3.5 ring-1 ring-gray-100/70 dark:ring-gray-700/40">
-                <h3 className="text-xs font-semibold text-gray-900 dark:text-white mb-1 flex items-center gap-1">
-                  <Tag className="w-3.5 h-3.5 text-rose-500 shrink-0" /> Coupon
-                </h3>
-                <p className="text-[10px] text-gray-500 dark:text-gray-400 mb-2 leading-tight">
-                  Promotions → Coupon codes
-                </p>
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    placeholder="Code"
-                    aria-label="Coupon code"
-                    value={couponCode}
-                    onChange={(e) => { setCouponCode(e.target.value); setCouponResult(null); }}
-                    className="flex-1 min-w-0 px-2.5 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleApplyCoupon}
-                    disabled={couponLoading || !couponCode.trim()}
-                    className="shrink-0 px-3 py-2 rounded-lg bg-gray-900 dark:bg-white text-white dark:text-gray-900 text-xs font-medium hover:bg-gray-800 dark:hover:bg-gray-100 disabled:opacity-50 transition-colors"
-                  >
-                    {couponLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Apply'}
-                  </button>
-                </div>
-                {couponResult?.valid && (
-                  <div className="mt-2 flex items-start gap-1.5 rounded-md bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200/80 dark:border-emerald-700/50 px-2 py-1.5">
-                    <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                    <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-300 leading-snug">
-                      &quot;{couponResult.promo_name}&quot; — {couponAppliedSummaryLine(couponResult, billingPeriod, subtotal)}
-                    </span>
-                  </div>
-                )}
-                {couponResult && !couponResult.valid && (
-                  <p className="mt-1.5 text-[10px] text-red-500">{couponResult.message || 'Invalid coupon code'}</p>
-                )}
-              </div>
-            </div>
-
-            {/* Price breakdown */}
-            <div className="rounded-xl border border-indigo-200/50 dark:border-indigo-800/40 bg-gradient-to-br from-indigo-50/50 to-white dark:from-indigo-950/40 dark:to-gray-800 shadow-sm p-3.5 space-y-1.5 ring-1 ring-indigo-100/60 dark:ring-indigo-900/30">
-              <div className="flex justify-between text-xs text-gray-600 dark:text-gray-300">
-                <span className="min-w-0 pr-2">Subtotal ({billingPeriod} mo × ${baseMonthly.toFixed(2)})</span>
-                <span className="font-medium shrink-0">${subtotal.toFixed(2)}</span>
-              </div>
-              {discount > 0 && (
-                <div className="flex justify-between text-xs text-emerald-600 dark:text-emerald-400">
-                  <span>Coupon discount</span>
-                  <span className="font-medium">-${discount.toFixed(2)}</span>
-                </div>
-              )}
-              <div className="border-t border-gray-200/90 dark:border-gray-700 pt-2 flex justify-between items-baseline gap-2">
-                <span className="text-sm font-bold text-gray-900 dark:text-white">Total due today</span>
-                <span className="text-lg font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">${totalDue.toFixed(2)}</span>
-              </div>
-              <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-snug">
-                Renews at ${pricePerMonth.toFixed(2)}/mo every {billingPeriod} month{billingPeriod !== 1 ? 's' : ''} until cancelled.
-              </p>
-            </div>
-          </div>
-
-          {/* ── RIGHT COLUMN: Payment Form ────────────────── */}
-          <div className="lg:col-span-3">
-            <div className="rounded-2xl border border-gray-200/70 dark:border-gray-700/70 bg-white dark:bg-gray-800/95 shadow-xl shadow-indigo-100/20 dark:shadow-none ring-1 ring-gray-200/60 dark:ring-gray-700/50 p-5 sm:p-6 space-y-5">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-gray-400 mb-1">Payment details</p>
-                <h2 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white">Complete your order</h2>
-              </div>
-
-              {/* Personal info */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">Full name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => {
-                      const v = e.target.value.replace(/[^a-zA-Z\s.\-']/g, '');
-                      setFullName(v);
-                    }}
-                    onKeyDown={(e) => { if (/\d/.test(e.key)) e.preventDefault(); }}
-                    placeholder="John Doe"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">Email *</label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="john@company.com"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                  />
-                </div>
-              </div>
-
-              {/* Card fields */}
-              <div className="space-y-3">
-                <h3 className="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
-                  <CreditCard className="w-4 h-4 text-indigo-500" /> Card information
-                </h3>
-                <div className="rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-                  <div className="px-3.5 py-3 bg-white dark:bg-gray-900">
-                    <CardNumberElement
-                      options={{
-                        ...ELEMENT_OPTS,
-                        placeholder: '1234 1234 1234 1234',
-                        /* Avoids POST merchant-ui-api…/wallet-config (often 401 in dev; Link not needed for card-only) */
-                        disableLink: true,
-                      }}
-                      onChange={(e) => setCardComplete((s) => ({ ...s, number: e.complete }))}
-                    />
-                  </div>
-                  <div className="flex border-t border-gray-200 dark:border-gray-700">
-                    <div className="flex-1 px-3.5 py-3 border-r border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
-                      <CardExpiryElement
-                        options={ELEMENT_OPTS}
-                        onChange={(e) => setCardComplete((s) => ({ ...s, expiry: e.complete }))}
-                      />
-                    </div>
-                    <div className="flex-1 px-3.5 py-3 bg-white dark:bg-gray-900">
-                      <CardCvcElement
-                        options={ELEMENT_OPTS}
-                        onChange={(e) => setCardComplete((s) => ({ ...s, cvc: e.complete }))}
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Billing address */}
-              <div className="space-y-3">
-                <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Billing address</h3>
-                <input
-                  type="text"
-                  required
-                  placeholder="Address line 1 *"
-                  value={address.line1}
-                  onChange={(e) => setAddress((a) => ({ ...a, line1: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                />
-                <input
-                  type="text"
-                  placeholder="Address line 2 (optional)"
-                  value={address.line2}
-                  onChange={(e) => setAddress((a) => ({ ...a, line2: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                />
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  <input
-                    type="text"
-                    required
-                    placeholder="City *"
-                    value={address.city}
-                    onChange={(e) => {
-                      const v = e.target.value.replace(/[^a-zA-Z\s.\-']/g, '');
-                      setAddress((a) => ({ ...a, city: v }));
-                    }}
-                    onKeyDown={(e) => { if (/\d/.test(e.key)) e.preventDefault(); }}
-                    className="px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                  />
-                  <input
-                    type="text"
-                    placeholder="State / Province"
-                    value={address.state}
-                    onChange={(e) => {
-                      const v = e.target.value.replace(/[^a-zA-Z\s.\-']/g, '');
-                      setAddress((a) => ({ ...a, state: v }));
-                    }}
-                    onKeyDown={(e) => { if (/\d/.test(e.key)) e.preventDefault(); }}
-                    className="px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="Postal / ZIP *"
-                    value={address.postal}
-                    onChange={(e) => setAddress((a) => ({ ...a, postal: e.target.value }))}
-                    className="px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                  />
-                </div>
-                <select
-                  value={address.country}
-                  onChange={(e) => setAddress((a) => ({ ...a, country: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                >
-                  <option value="US">United States</option>
-                  <option value="GB">United Kingdom</option>
-                  <option value="CA">Canada</option>
-                  <option value="AU">Australia</option>
-                  <option value="DE">Germany</option>
-                  <option value="FR">France</option>
-                  <option value="IN">India</option>
-                  <option value="PK">Pakistan</option>
-                  <option value="AE">UAE</option>
-                  <option value="SA">Saudi Arabia</option>
-                  <option value="SG">Singapore</option>
-                  <option value="NL">Netherlands</option>
-                  <option value="IT">Italy</option>
-                  <option value="ES">Spain</option>
-                  <option value="BR">Brazil</option>
-                  <option value="MX">Mexico</option>
-                  <option value="JP">Japan</option>
-                  <option value="KR">South Korea</option>
-                  <option value="SE">Sweden</option>
-                  <option value="NO">Norway</option>
-                  <option value="CH">Switzerland</option>
-                </select>
-              </div>
-
-              {/* Submit */}
-              <button
-                type="submit"
-                disabled={!canSubmit || processing}
-                className="w-full py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 dark:disabled:bg-gray-700 text-white font-semibold text-sm transition-all flex items-center justify-center gap-2.5 shadow-lg shadow-indigo-300/30 dark:shadow-indigo-900/50 disabled:shadow-none"
-              >
-                {processing ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Processing payment...
-                  </>
-                ) : (
-                  <>
-                    <Lock className="w-4 h-4" />
-                    Complete Order — ${totalDue.toFixed(2)}
-                  </>
-                )}
-              </button>
-
-              {/* Trust badges */}
-              <div className="flex items-center justify-center gap-4 pt-2">
-                <div className="flex items-center gap-1.5 text-xs text-gray-400">
-                  <Shield className="w-3.5 h-3.5" /> PCI Compliant
-                </div>
-                <div className="flex items-center gap-1.5 text-xs text-gray-400">
-                  <Lock className="w-3.5 h-3.5" /> 256-bit SSL
-                </div>
-                <div className="flex items-center gap-1.5 text-xs text-gray-400">
-                  <CreditCard className="w-3.5 h-3.5" /> Powered by Stripe
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </form>
-  );
+/* ── Fallback – Elements flow removed; this placeholder keeps the file boundary clean ── */
+function CheckoutForm({ plan: _p, allPlans: _a, billingCatalog: _b }: { plan: PlanDisplay; allPlans: PlanDisplay[]; billingCatalog?: number[] }) {
+  // Elements flow removed. This component is never rendered (hostedCheckoutAvailable is always true).
+  return null;
 }
 
 /* ── Fallback checkout form when Stripe keys aren't configured ── */
@@ -1342,17 +752,6 @@ function HostedStripeCheckout({
       return;
     }
     setRedirecting(true);
-    logCheckoutJourney({
-      step: 'going_to_stripe',
-      plan_slug: plan.id,
-      billing_period_months: billingPeriod,
-      promo_code_preview: couponCode.trim() || undefined,
-      ...(couponResult?.valid &&
-      couponResult.promo_kind === 'package_promotion' &&
-      couponResult.package_promotion_id
-        ? { package_promotion_id: couponResult.package_promotion_id }
-        : {}),
-    });
     try {
       const pkgPid =
         couponResult?.valid &&
@@ -1367,10 +766,26 @@ function HostedStripeCheckout({
         pkgPid,
       );
       const url = data?.checkout_url;
+      const stripeSessionId = data?.stripe_session_id ?? '';
       if (!url) {
         toast.error('Checkout URL missing — check Stripe configuration on the server.');
         return;
       }
+      // Log going_to_stripe AFTER createCheckout so we can attach the stripe_session_id.
+      // This makes admin log filtering reliable — each "going_to_stripe" entry is tied
+      // to its exact checkout session and won't appear in other orders' logs.
+      logCheckoutJourney({
+        step: 'going_to_stripe',
+        plan_slug: plan.id,
+        billing_period_months: billingPeriod,
+        promo_code_preview: couponCode.trim() || undefined,
+        stripe_session_id: stripeSessionId || undefined,
+        ...(couponResult?.valid &&
+        couponResult.promo_kind === 'package_promotion' &&
+        couponResult.package_promotion_id
+          ? { package_promotion_id: couponResult.package_promotion_id }
+          : {}),
+      });
       window.location.href = url;
     } catch (err: unknown) {
       const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
@@ -1622,13 +1037,12 @@ function HostedStripeCheckout({
   );
 }
 
-/* ── Main Checkout Page (loads Stripe, plans, wraps Elements) */
+/* ── Main Checkout Page ── */
 
 export default function CheckoutPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const planSlug = searchParams.get('plan') || '';
-  const [publishableKey, setPublishableKey] = useState<string | null>(null);
   const [hostedCheckoutAvailable, setHostedCheckoutAvailable] = useState(false);
   const [plans, setPlans] = useState<PlanDisplay[]>([]);
   const [billingCatalog, setBillingCatalog] = useState<number[] | undefined>(undefined);
@@ -1659,23 +1073,6 @@ export default function CheckoutPage() {
         ]);
         setBypassEligible(!!bypassRes.data?.eligible);
         setHostedCheckoutAvailable(!!(keyRes.data as { hosted_checkout_available?: boolean })?.hosted_checkout_available);
-        const pk = (keyRes.data?.publishable_key || '').trim();
-        const pairingOk = (keyRes.data as { pairing_ok?: boolean })?.pairing_ok !== false;
-        const fmtOk = (keyRes.data as { format_ok?: boolean })?.format_ok !== false;
-        if (pk && !pairingOk) {
-          toast.error(
-            'Stripe keys are misconfigured: publishable and secret keys must be from the same Stripe account (Developers → API keys). Restart the backend after updating .env.',
-            { duration: 8000 },
-          );
-        } else if (pk && !fmtOk) {
-          toast.error(
-            'Publishable key format looks wrong (quotes, spaces, or truncation in .env). Fix STRIPE_PUBLISHABLE_KEY and restart the backend.',
-            { duration: 10000 },
-          );
-          setPublishableKey(pk);
-        } else if (pk) {
-          setPublishableKey(pk);
-        }
 
         const rawCat = plansRes.data?.billing_period_months_catalog;
         if (Array.isArray(rawCat) && rawCat.length) {
@@ -1708,11 +1105,6 @@ export default function CheckoutPage() {
       }
     })();
   }, []);
-
-  const stripePromise = useMemo(
-    () => (publishableKey ? loadStripe(publishableKey) : null),
-    [publishableKey],
-  );
 
   const selectedPlan = plans.find((p) => p.id === planSlug);
 
@@ -1761,13 +1153,5 @@ export default function CheckoutPage() {
     );
   }
 
-  if (!stripePromise) {
-    return <CheckoutFormNoStripe plan={selectedPlan} allPlans={plans} billingCatalog={billingCatalog} />;
-  }
-
-  return (
-    <Elements stripe={stripePromise}>
-      <CheckoutForm plan={selectedPlan} allPlans={plans} billingCatalog={billingCatalog} />
-    </Elements>
-  );
+  return <CheckoutFormNoStripe plan={selectedPlan} allPlans={plans} billingCatalog={billingCatalog} />;
 }

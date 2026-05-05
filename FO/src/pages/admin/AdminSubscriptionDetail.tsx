@@ -550,7 +550,7 @@ function statusLabelFromLog(row: PaymentActivityLogRow): string {
       const step = String((req as Record<string, unknown>).step || '').toLowerCase();
       if (step === 'checkout_opened') return 'Checkout opened';
       if (step === 'going_to_stripe') return 'Paying on Stripe';
-      if (step === 'stripe_returned_success') return 'Success URL (pending)';
+      if (step === 'stripe_returned_success') return 'Returned from Stripe';
       if (step === 'stripe_returned_cancel') return 'Returned (canceled)';
       if (step === 'billing_period_changed') return 'Billing changed';
       if (step === 'promo_applied') return 'Promo applied';

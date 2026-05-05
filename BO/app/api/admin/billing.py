@@ -2,13 +2,13 @@
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, cast, String, or_, and_
 
 from app.database import get_db
 from app.models.admin_user import AdminUser
@@ -104,6 +104,114 @@ def _json_cell(val: Any) -> str:
     return str(val)
 
 
+def _fetch_activity_logs_for_subscription(
+    db: Session, tenant: Tenant, limit: int = 200
+) -> list:
+    """
+    Return activity log rows scoped to the tenant's CURRENT Stripe subscription.
+
+    Strategy (no schema migration required):
+      1. Find all logs where the subscription ID text appears in the JSONB request/response
+         bodies — these are webhooks, verify-checkout-session, etc.
+      2. Extract the checkout session ID (cs_xxx) from those logs so we can also match
+         the create-checkout log and the verify-session request.
+      3. Include checkout_journey step logs (checkout_opened, going_to_stripe, …) that
+         - fall within a 4-hour window before the earliest subscription-matched log, AND
+         - reference the current plan slug in their request body.
+         These steps are recorded before the session is created so they carry no ID.
+      4. If no subscription ID is on the tenant (not yet subscribed), fall back to
+         returning the 200 most-recent tenant logs.
+    """
+    sub_id: Optional[str] = tenant.stripe_subscription_id
+    current_plan: Optional[str] = tenant.subscription_plan or ""
+
+    def _jsonb_has(col, needle: str):
+        return cast(col, String).contains(needle)
+
+    if not sub_id:
+        return (
+            db.query(TenantPaymentActivityLog)
+            .filter(TenantPaymentActivityLog.tenant_id == tenant.id)
+            .order_by(TenantPaymentActivityLog.created_at.desc())
+            .limit(limit)
+            .all()
+        )
+
+    # Step 1 — logs that directly mention the subscription ID anywhere in the body
+    sub_id_cond = or_(
+        _jsonb_has(TenantPaymentActivityLog.request_body, sub_id),
+        _jsonb_has(TenantPaymentActivityLog.response_body, sub_id),
+    )
+    sub_matched = (
+        db.query(TenantPaymentActivityLog)
+        .filter(TenantPaymentActivityLog.tenant_id == tenant.id, sub_id_cond)
+        .order_by(TenantPaymentActivityLog.created_at.asc())
+        .all()
+    )
+
+    # Step 2 — extract checkout session ID (cs_xxx) from those logs
+    session_id: Optional[str] = None
+    for r in sub_matched:
+        for blob in (r.request_body, r.response_body):
+            if not isinstance(blob, dict):
+                continue
+            # billing API log style: response_body has stripe_session_id
+            cs = blob.get("stripe_session_id")
+            if isinstance(cs, str) and cs.startswith("cs_"):
+                session_id = cs
+                break
+            # webhook style: data.object.id is cs_xxx for checkout.session events
+            data_obj = (blob.get("data") or {}).get("object") or {}
+            if isinstance(data_obj, dict):
+                obj_id = data_obj.get("id", "")
+                if isinstance(obj_id, str) and obj_id.startswith("cs_"):
+                    session_id = obj_id
+                    break
+        if session_id:
+            break
+
+    # Step 3 — build the combined filter
+    conditions: list = [sub_id_cond]
+
+    if session_id:
+        conditions.append(
+            or_(
+                _jsonb_has(TenantPaymentActivityLog.request_body, session_id),
+                _jsonb_has(TenantPaymentActivityLog.response_body, session_id),
+            )
+        )
+
+    if sub_matched:
+        # window_start: 4 hours before the earliest subscription-linked log
+        window_start = sub_matched[0].created_at - timedelta(hours=4)
+        journey_cond = and_(
+            TenantPaymentActivityLog.log_kind == "checkout_journey",
+            TenantPaymentActivityLog.created_at >= window_start,
+        )
+        # Also narrow by plan slug when we know it, so Package 1 journey steps
+        # don't bleed into Package 2's view when both were bought within 4 hours.
+        if current_plan and current_plan != "free":
+            journey_cond = and_(
+                journey_cond,
+                or_(
+                    _jsonb_has(TenantPaymentActivityLog.request_body, current_plan),
+                    _jsonb_has(TenantPaymentActivityLog.response_body, current_plan),
+                ),
+            )
+        conditions.append(journey_cond)
+
+    return (
+        db.query(TenantPaymentActivityLog)
+        .filter(
+            TenantPaymentActivityLog.tenant_id == tenant.id,
+            or_(*conditions),
+        )
+        .order_by(TenantPaymentActivityLog.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+
+
 def _stripe_gateway_log_row(tenant: Tenant, r: TenantPaymentActivityLog) -> Dict[str, Any]:
     """One row for the admin Stripe gateway log table (order_logs-style export columns)."""
     hp_raw = r.http_path or ""
@@ -179,11 +287,19 @@ def _payment_logs_already_cover_subscription(rows: list, subscription_id: str) -
     return False
 
 
-def _stripe_cancel_supplement_rows(tenant: Tenant, payment_activity_logs: list) -> list:
+def _stripe_cancel_supplement_rows(
+    tenant: Tenant,
+    payment_activity_logs: list,
+    current_sub_id: Optional[str] = None,
+) -> list:
     """
     Log/history is normally fed by Stripe webhooks. If the terminal never shows POST /api/billing/webhook,
     cancellations still exist in Stripe — list canceled subscriptions for this customer and surface them
     here (deduped against rows that already came from webhooks).
+
+    When `current_sub_id` is supplied (the tenant's active subscription), only that subscription is
+    considered for supplement rows. This prevents previous/cancelled subscriptions from the same
+    Stripe customer bleeding into the current order's log view.
     """
     cid = (tenant.stripe_customer_id or "").strip()
     if not cid or not (settings.STRIPE_SECRET_KEY or "").strip():
@@ -199,6 +315,11 @@ def _stripe_cancel_supplement_rows(tenant: Tenant, payment_activity_logs: list) 
             sub_d = sub.to_dict() if hasattr(sub, "to_dict") else dict(sub)
             sid = sub_d.get("id")
             if not sid:
+                continue
+            # Only surface supplement rows for the subscription currently being viewed.
+            # Old/previous subscriptions are intentionally excluded — their webhook logs
+            # belong to a different order and must not bleed into this one's log view.
+            if current_sub_id and str(sid) != str(current_sub_id):
                 continue
             if _payment_logs_already_cover_subscription(payment_activity_logs, str(sid)):
                 continue
@@ -1333,13 +1454,7 @@ def subscription_detail(
     )
     err_int = [_err_row(f"{i.integration} sync", i.details or i.action, "integration", i.created_at) for i in failed_int]
 
-    pay_rows = (
-        db.query(TenantPaymentActivityLog)
-        .filter(TenantPaymentActivityLog.tenant_id == tenant.id)
-        .order_by(TenantPaymentActivityLog.created_at.desc())
-        .limit(200)
-        .all()
-    )
+    pay_rows = _fetch_activity_logs_for_subscription(db, tenant)
     payment_activity_logs = [
         {
             "id": str(r.id),
@@ -1359,7 +1474,11 @@ def subscription_detail(
         for r in pay_rows
     ]
 
-    supplement = _stripe_cancel_supplement_rows(tenant, payment_activity_logs)
+    supplement = _stripe_cancel_supplement_rows(
+        tenant,
+        payment_activity_logs,
+        current_sub_id=tenant.stripe_subscription_id or None,
+    )
     if supplement:
         payment_activity_logs = sorted(
             payment_activity_logs + supplement,
