@@ -36,6 +36,8 @@ interface Subscription {
   docs_limit: number;
   tokens_used: number;
   created_at: string | null;
+  /** When set, passed with `invoice` so Order info loads that purchase (see usage_log_orders). */
+  usage_log_order_id?: string | null;
 }
 
 /** Orders list: prefer `payment_status`; fall back to `invoice_status` so the pill is never empty. */
@@ -301,6 +303,17 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                 const pkgName = s.plan_name ?? getPlanName(s.subscription_plan);
                 const rowKey = s.stripe_invoice_id || s.id;
                 const detailTenantId = s.tenant_id ?? s.id;
+                // Always pass Stripe invoice id for orders so each row opens that invoice's economics
+                // even when usage_log_orders was never written for the older checkout.
+                const qs = new URLSearchParams();
+                if (isOrders && s.stripe_invoice_id) {
+                  qs.set('invoice', s.stripe_invoice_id);
+                }
+                if (isOrders && s.usage_log_order_id) {
+                  qs.set('order', s.usage_log_order_id);
+                }
+                const qstr = qs.toString();
+                const detailPath = qstr ? `${detailBase}/${detailTenantId}?${qstr}` : `${detailBase}/${detailTenantId}`;
                 return (
                   <tr
                     key={rowKey}
@@ -323,7 +336,7 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                       <button
                         type="button"
                         className="text-xs font-medium text-amber-600 hover:text-amber-700 dark:text-amber-400 px-3 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 hover:bg-amber-50 dark:hover:bg-amber-950/30 inline-flex items-center gap-1"
-                        onClick={() => navigate(`${detailBase}/${detailTenantId}`)}
+                        onClick={() => navigate(detailPath)}
                       >
                         <Eye className="w-3.5 h-3.5" /> View
                       </button>

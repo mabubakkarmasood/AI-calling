@@ -14,6 +14,7 @@ from app.models.user import User
 from app.schemas.campaign import CampaignCreate, CampaignUpdate, CampaignResponse, CampaignListResponse
 from app.utils.auth_utils import get_current_user
 from app.utils.tenant_context import get_current_tenant_id
+from app.services.usage_service import UsageService
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -44,6 +45,22 @@ def create_campaign(
     db: Session = Depends(get_db),
 ):
     """Create a new campaign."""
+    from app.services.feature_usage_registry import FeatureUsageRegistry
+
+    reg = FeatureUsageRegistry(db)
+    allowed, err_msg, cur, lim = reg.check_allowed(tenant_id, "campaigns")
+    if not allowed:
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "error": err_msg,
+                "feature": "campaigns",
+                "current_usage": cur,
+                "limit": lim,
+                "upgrade_url": "/billing",
+            },
+        )
+
     campaign = Campaign(tenant_id=tenant_id, **campaign_data.model_dump())
     db.add(campaign)
     db.commit()
@@ -101,14 +118,16 @@ async def start_campaign(
     allowed, error_msg, current, limit = usage_service.check_call_limit(tenant_id)
 
     if not allowed:
-        raise HTTPException(
-            status_code=402,
-            detail={
-                "error": error_msg,
-                "current_usage": current,
-                "limit": limit,
-                "upgrade_url": "/billing"
-            }
+        from app.models.tenant import Tenant
+        from app.utils.feature_limit_http import feature_limit_http_402
+
+        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        raise feature_limit_http_402(
+            "outbound_calling",
+            error_msg or "Plan limit reached",
+            current,
+            limit,
+            tenant=tenant,
         )
 
     campaign = db.query(Campaign).filter(
@@ -229,6 +248,12 @@ async def _run_campaign_background(campaign_id: str, tenant_id: str):
                 lead.last_called_at = datetime.utcnow()
                 campaign.completed_calls = (campaign.completed_calls or 0) + 1
                 db.commit()
+
+                try:
+                    from app.services.usage_service import UsageService
+                    UsageService(db).increment_calls(campaign.tenant_id)
+                except Exception as _ue:
+                    logger.warning("Campaign %s: failed to increment call usage: %s", campaign_id, _ue)
 
                 logger.info(f"Campaign {campaign_id}: called {lead.name} ({lead.phone})")
 

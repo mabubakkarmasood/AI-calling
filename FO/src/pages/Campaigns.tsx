@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { campaignApi } from '../services/api';
+import { handleApiError } from '../utils/limitReached';
 import { cn, formatDate, getStatusColor } from '../lib/utils';
 import type { Campaign } from '../types';
 
@@ -63,8 +64,8 @@ export default function Campaigns() {
       setShowCreateModal(false);
       setForm({ name: '', description: '', campaign_type: 'new_leads', max_calls_per_day: 100, max_retries: 3, calls_per_minute: 2 });
       loadCampaigns();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to create campaign');
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to create campaign');
     }
   };
 
@@ -83,8 +84,8 @@ export default function Campaigns() {
       await campaignApi.pause(id);
       toast.success('Campaign paused');
       loadCampaigns();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to pause campaign');
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to pause campaign');
     }
   };
 
@@ -94,8 +95,8 @@ export default function Campaigns() {
       await campaignApi.delete(id);
       toast.success('Campaign deleted');
       loadCampaigns();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to delete campaign');
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to delete campaign');
     }
   };
 

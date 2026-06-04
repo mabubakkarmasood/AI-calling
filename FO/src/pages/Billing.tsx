@@ -3,15 +3,20 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
   Check, Loader2, CreditCard, BarChart3, DollarSign,
   RefreshCw, Calendar, Package, ShoppingCart, Plus, Zap, Tag,
+  MessageCircle, X,
 } from 'lucide-react';
 import { billingApi } from '../services/api';
 import { tenantApi } from '../services/api';
+import { fetchBillingPlansCached } from '../utils/billingPlansCache';
 import toast from 'react-hot-toast';
+import { handleApiError } from '../utils/limitReached';
 import type { Tenant } from '../types';
 import { useAuthStore } from '../store/authStore';
 import { planSlugsEqual, resolveEffectiveSubscriptionPlanSlug } from '../utils/checkoutPlanMerge';
 import { FEATURES_CATALOG } from './admin/AdminPackages';
 import PlanPeriodPriceBreakdown from '../components/billing/PlanPeriodPriceBreakdown';
+import { formatLimitWithTerm } from '../utils/planLimitDisplay';
+import { formatVoiceUsageSeconds } from '../utils/voiceUsageDisplay';
 
 interface PlanPromotion {
   id: string;
@@ -56,6 +61,24 @@ interface AddonDisplay {
   individual_price?: number;
 }
 
+interface CancelAppealState {
+  id: string;
+  status: string;
+  reason: string;
+  admin_note: string | null;
+  decided_at: string | null;
+  stripe_refund_id: string | null;
+  refund_amount_cents: number | null;
+  created_at: string | null;
+}
+
+interface AppealChatMsg {
+  id: string;
+  from_admin: boolean;
+  body: string;
+  created_at: string | null;
+}
+
 export default function Billing() {
   const [tenant, setTenant] = useState<Tenant | null>(null);
   const [plans, setPlans] = useState<PlanDisplay[]>([]);
@@ -63,7 +86,15 @@ export default function Billing() {
   const [usage, setUsage] = useState<any>(null);
   const [summary, setSummary] = useState<{ spending: number; current_balance: number; auto_renewal: boolean; next_billing_date: string | null } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [openingPortal, setOpeningPortal] = useState(false);
+  const [cancelAppeal, setCancelAppeal] = useState<CancelAppealState | null>(null);
+  const [showAppealModal, setShowAppealModal] = useState(false);
+  const [appealReasonDraft, setAppealReasonDraft] = useState('');
+  const [submittingAppeal, setSubmittingAppeal] = useState(false);
+  const [showChatModal, setShowChatModal] = useState(false);
+  const [chatMessages, setChatMessages] = useState<AppealChatMsg[]>([]);
+  const [chatDraft, setChatDraft] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const [loadingChat, setLoadingChat] = useState(false);
   const [togglingRenewal, setTogglingRenewal] = useState(false);
   const [buyingAddon, setBuyingAddon] = useState<string | null>(null);
   const [builderFeatures, setBuilderFeatures] = useState<Set<string>>(new Set());
@@ -74,12 +105,13 @@ export default function Billing() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [tenantRes, usageRes, summaryRes, plansRes, addonsRes] = await Promise.all([
+      const [tenantRes, usageRes, summaryRes, plansRes, addonsRes, appealRes] = await Promise.all([
         tenantApi.getCurrent(),
         billingApi.getUsage(),
         billingApi.getSummary().catch(() => ({ data: null })),
-        billingApi.getPlans().catch(() => ({ data: { plans: {} } })),
+        fetchBillingPlansCached().catch(() => ({ data: { plans: {} } })),
         billingApi.getAddons().catch(() => ({ data: [] })),
+        billingApi.getCancelAppeal().catch(() => ({ data: { appeal: null } })),
       ]);
       setTenant(tenantRes.data);
       setUsage(usageRes.data);
@@ -106,6 +138,7 @@ export default function Billing() {
       const paidOnly = list.filter((p) => p.id !== 'free');
       setPlans(paidOnly.sort((a, b) => a.price_monthly - b.price_monthly));
       setAddons(addonsRes.data || []);
+      setCancelAppeal((appealRes.data?.appeal as CancelAppealState | null) ?? null);
     } catch {
       toast.error('Failed to load billing data');
     } finally {
@@ -148,7 +181,7 @@ export default function Billing() {
       if (data.checkout_url) window.location.href = data.checkout_url;
       else toast.error('Addon checkout not available');
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to start add-on checkout');
+      handleApiError(err, 'Failed to start add-on checkout');
     } finally {
       setBuyingAddon(null);
     }
@@ -162,22 +195,60 @@ export default function Billing() {
       setSummary((s) => s ? { ...s, auto_renewal: enabled } : null);
       toast.success(enabled ? 'Auto-renewal turned on' : 'Auto-renewal turned off');
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to update auto-renewal');
+      handleApiError(err, 'Failed to update auto-renewal');
     } finally {
       setTogglingRenewal(false);
     }
   };
 
-  const handleOpenPortal = async () => {
-    setOpeningPortal(true);
+  const submitCancellationAppeal = async () => {
+    const reason = appealReasonDraft.trim();
+    if (reason.length < 3) {
+      toast.error('Please describe your reason (at least 3 characters).');
+      return;
+    }
+    setSubmittingAppeal(true);
     try {
-      const { data } = await billingApi.createPortal();
-      if (data.portal_url) window.location.href = data.portal_url;
-      else toast.error('Billing portal not available');
+      await billingApi.submitCancelAppeal(reason);
+      toast.success('Appeal submitted. Our team will review it.');
+      setShowAppealModal(false);
+      setAppealReasonDraft('');
+      await loadData();
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to open billing portal');
+      handleApiError(err, 'Failed to submit appeal');
     } finally {
-      setOpeningPortal(false);
+      setSubmittingAppeal(false);
+    }
+  };
+
+  const openAppealChat = async () => {
+    if (!cancelAppeal) return;
+    setShowChatModal(true);
+    setLoadingChat(true);
+    setChatDraft('');
+    try {
+      const { data } = await billingApi.getCancelAppealMessages(cancelAppeal.id);
+      setChatMessages((data?.messages as AppealChatMsg[]) || []);
+    } catch {
+      toast.error('Failed to load messages');
+      setChatMessages([]);
+    } finally {
+      setLoadingChat(false);
+    }
+  };
+
+  const sendAppealChat = async () => {
+    if (!cancelAppeal || !chatDraft.trim()) return;
+    setChatBusy(true);
+    try {
+      await billingApi.postCancelAppealMessage(cancelAppeal.id, chatDraft.trim());
+      setChatDraft('');
+      const { data } = await billingApi.getCancelAppealMessages(cancelAppeal.id);
+      setChatMessages((data?.messages as AppealChatMsg[]) || []);
+    } catch (err: any) {
+      handleApiError(err, 'Failed to send message');
+    } finally {
+      setChatBusy(false);
     }
   };
 
@@ -286,8 +357,14 @@ export default function Billing() {
           </h3>
           <div className="grid grid-cols-2 gap-4">
             <div className="p-3 bg-blue-50 dark:bg-blue-900/40 rounded-lg">
-              <p className="text-xs text-blue-600 dark:text-blue-300 font-medium">Calls</p>
-              <p className="text-lg font-bold text-blue-900 dark:text-white">{usage?.calls?.used ?? 0} / {usage?.calls?.limit ?? 0}</p>
+              <p className="text-xs text-blue-600 dark:text-blue-300 font-medium">
+                {usage?.calls?.unit === 'seconds' ? 'Outbound talk time' : 'Calls'}
+              </p>
+              <p className="text-lg font-bold text-blue-900 dark:text-white">
+                {usage?.calls?.unit === 'seconds'
+                  ? formatVoiceUsageSeconds(usage?.calls?.used ?? 0, usage?.calls?.limit ?? 0)
+                  : `${usage?.calls?.used ?? 0} / ${usage?.calls?.limit ?? 0}`}
+              </p>
             </div>
             <div className="p-3 bg-emerald-50 dark:bg-emerald-900/40 rounded-lg">
               <p className="text-xs text-emerald-600 dark:text-emerald-300 font-medium">Documents</p>
@@ -301,7 +378,8 @@ export default function Billing() {
               <div className="mt-3 p-2.5 bg-amber-50 dark:bg-amber-900/20 rounded-lg flex items-center gap-2">
                 <Zap className="w-4 h-4 text-amber-600 shrink-0" />
                 <p className="text-xs text-amber-700 dark:text-amber-300">
-                  You've used <strong>{callPct.toFixed(0)}%</strong> of your calls. Consider buying a top-up below.
+                  You've used <strong>{callPct.toFixed(0)}%</strong> of your{' '}
+                  {usage?.calls?.unit === 'seconds' ? 'outbound allowance' : 'calls'}. Consider buying a top-up below.
                 </p>
               </div>
             );
@@ -310,21 +388,93 @@ export default function Billing() {
         </div>
       </div>
 
-      {/* Manage billing */}
+      {/* Cancellation appeal (replaces Stripe customer portal self-serve cancel) */}
       <div className="card">
-        <h3 className="font-semibold text-gray-900 dark:text-white mb-2">Payment &amp; subscription</h3>
+        <h3 className="font-semibold text-gray-900 dark:text-white mb-2">Cancellation appeal</h3>
         <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-          Manage your payment method, view invoices, and update or cancel your subscription.
+          Submitting an appeal does <strong>not</strong> cancel your subscription immediately. An admin must review it and
+          complete <strong>revoke access</strong> before paid features are turned off. You can message our team while an appeal is open.
         </p>
-        <button
-          onClick={handleOpenPortal}
-          disabled={openingPortal || currentPlan === 'free'}
-          className="btn-primary flex items-center gap-2"
-        >
-          {openingPortal ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
-          {openingPortal ? 'Opening...' : 'Manage billing (Stripe)'}
-        </button>
-        {currentPlan === 'free' && <p className="text-xs text-gray-500 mt-2">Subscribe to a package first to add a payment method.</p>}
+        {currentPlan === 'free' ? (
+          <p className="text-sm text-gray-500 dark:text-gray-400">Appeals are available when you have an active paid package.</p>
+        ) : (
+          <div className="space-y-4">
+            {cancelAppeal && (
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-sm text-gray-600 dark:text-gray-300">Appeal status</span>
+                <span
+                  className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                    cancelAppeal.status === 'pending'
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
+                      : cancelAppeal.status === 'accepted'
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                        : 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200'
+                  }`}
+                >
+                  {cancelAppeal.status === 'accepted'
+                    ? 'Cancelled — access revoked'
+                    : cancelAppeal.status === 'settlement'
+                      ? 'In settlement (still active)'
+                      : cancelAppeal.status === 'rejected'
+                        ? 'Rejected'
+                        : 'Pending review'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void openAppealChat()}
+                  className="btn-secondary flex items-center gap-2 text-sm"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  Chat with admin
+                </button>
+              </div>
+            )}
+            {cancelAppeal && (
+              <div className="rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50/80 dark:bg-gray-800/40 p-3 text-sm text-gray-700 dark:text-gray-300">
+                <p className="text-xs font-semibold text-gray-500 uppercase mb-1">Your reason</p>
+                <p className="whitespace-pre-wrap">{cancelAppeal.reason}</p>
+                {cancelAppeal.status === 'rejected' && cancelAppeal.admin_note && (
+                  <p className="mt-2 text-xs text-red-700 dark:text-red-300">
+                    <span className="font-semibold">Note: </span>
+                    {cancelAppeal.admin_note}
+                  </p>
+                )}
+                {cancelAppeal.status === 'accepted' && cancelAppeal.stripe_refund_id && (
+                  <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-300">
+                    Refund reference: {cancelAppeal.stripe_refund_id}
+                    {cancelAppeal.refund_amount_cents != null
+                      ? ` (${(cancelAppeal.refund_amount_cents / 100).toFixed(2)} USD)`
+                      : ''}
+                  </p>
+                )}
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2">
+              {(!cancelAppeal || cancelAppeal.status !== 'pending') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppealReasonDraft('');
+                    setShowAppealModal(true);
+                  }}
+                  className="btn-primary flex items-center gap-2"
+                >
+                  Appeal for cancel
+                </button>
+              )}
+              {cancelAppeal?.status === 'pending' && (
+                <p className="text-sm text-amber-700 dark:text-amber-300 self-center">
+                  Your appeal is pending — your package stays active until an admin revokes access.
+                </p>
+              )}
+              {cancelAppeal?.status === 'settlement' && (
+                <p className="text-sm text-amber-700 dark:text-amber-300 self-center">
+                  Settlement in progress — you still have full access until access is revoked.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Package selection */}
@@ -427,7 +577,9 @@ export default function Billing() {
                   </div>
                 </div>
                 {bpm > 1 && (
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">Billed every {bpm} months via Stripe</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                    Billed every {bpm} months via Stripe · feature limits are <strong>per month</strong> (unused expires each month)
+                  </p>
                 )}
 
                 <PlanPeriodPriceBreakdown
@@ -445,7 +597,7 @@ export default function Billing() {
                       return (
                         <div key={k} className="flex items-center gap-2 text-sm text-blue-700 dark:text-blue-300">
                           <Check className="w-3.5 h-3.5 shrink-0 text-blue-500" />
-                          {lim.value > 0 ? `${lim.value.toLocaleString()} ${lim.unit}` : 'Unlimited'} — {label}
+                          {formatLimitWithTerm(lim.value, lim.unit, bpm)} — {label}
                         </div>
                       );
                     })}
@@ -597,6 +749,137 @@ export default function Billing() {
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {showAppealModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+          onClick={() => !submittingAppeal && setShowAppealModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-gray-900 rounded-2xl shadow-xl max-w-lg w-full p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-between items-start gap-2">
+              <h2 className="text-lg font-bold text-gray-900 dark:text-white">Appeal for cancel</h2>
+              <button
+                type="button"
+                className="text-gray-500 hover:text-gray-800 dark:hover:text-gray-200 p-1"
+                onClick={() => !submittingAppeal && setShowAppealModal(false)}
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-sm text-gray-600 dark:text-gray-400">
+              Tell us why you want to cancel. An administrator will review your appeal and respond here or in chat.
+            </p>
+            <textarea
+              value={appealReasonDraft}
+              onChange={(e) => setAppealReasonDraft(e.target.value)}
+              rows={5}
+              placeholder="Reason for cancellation…"
+              className="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-sm"
+              disabled={submittingAppeal}
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={submittingAppeal}
+                onClick={() => setShowAppealModal(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-primary flex items-center gap-2"
+                disabled={submittingAppeal || appealReasonDraft.trim().length < 3}
+                onClick={() => void submitCancellationAppeal()}
+              >
+                {submittingAppeal ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                Submit appeal
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showChatModal && cancelAppeal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+          onClick={() => !chatBusy && setShowChatModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-gray-900 rounded-2xl shadow-xl max-w-lg w-full max-h-[85vh] flex flex-col p-6 gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-between items-start gap-2 shrink-0">
+              <div>
+                <h2 className="text-lg font-bold text-gray-900 dark:text-white">Appeal chat</h2>
+                <p className="text-xs text-gray-500 mt-0.5">Messages with our billing team about your cancellation appeal.</p>
+              </div>
+              <button
+                type="button"
+                className="text-gray-500 hover:text-gray-800 dark:hover:text-gray-200 p-1"
+                onClick={() => !chatBusy && setShowChatModal(false)}
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-[200px] max-h-[50vh] overflow-y-auto rounded-xl border border-gray-200 dark:border-gray-700 p-3 space-y-2">
+              {loadingChat ? (
+                <div className="flex justify-center py-8">
+                  <Loader2 className="w-8 h-8 animate-spin text-primary-600" />
+                </div>
+              ) : chatMessages.length === 0 ? (
+                <p className="text-sm text-gray-500 text-center py-6">No messages yet. Say hello or add details.</p>
+              ) : (
+                chatMessages.map((m) => (
+                  <div key={m.id} className={`text-sm ${m.from_admin ? 'text-right' : 'text-left'}`}>
+                    <span
+                      className={`inline-block rounded-lg px-3 py-2 max-w-[90%] whitespace-pre-wrap ${
+                        m.from_admin
+                          ? 'bg-primary-100 dark:bg-primary-900/40 text-gray-900 dark:text-gray-100'
+                          : 'bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                      }`}
+                    >
+                      {m.body}
+                    </span>
+                    <p className="text-[10px] text-gray-400 mt-0.5">
+                      {m.from_admin ? 'Admin' : 'You'} · {m.created_at ? new Date(m.created_at).toLocaleString() : ''}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="flex gap-2 shrink-0">
+              <input
+                type="text"
+                value={chatDraft}
+                onChange={(e) => setChatDraft(e.target.value)}
+                placeholder="Write a message…"
+                className="flex-1 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-sm"
+                disabled={chatBusy}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void sendAppealChat();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={chatBusy || !chatDraft.trim()}
+                onClick={() => void sendAppealChat()}
+              >
+                {chatBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Send'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

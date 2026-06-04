@@ -630,9 +630,17 @@ export function CouponCodesTab() {
                 <button
                   type="button"
                   onClick={() => handleToggleActive(p)}
-                  className={`px-3 py-1 rounded-lg text-sm ${p.is_active ? 'bg-green-100 text-green-700 dark:bg-green-900/30' : 'bg-gray-100 text-gray-500 dark:bg-gray-700'}`}
+                  disabled={isUsedUp && p.is_active}
+                  title={isUsedUp && p.is_active ? 'Usage limit reached — automatically deactivated' : undefined}
+                  className={`px-3 py-1 rounded-lg text-sm ${
+                    !p.is_active
+                      ? 'bg-gray-100 text-gray-500 dark:bg-gray-700'
+                      : isUsedUp
+                      ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 cursor-not-allowed opacity-70'
+                      : 'bg-green-100 text-green-700 dark:bg-green-900/30'
+                  }`}
                 >
-                  {p.is_active ? 'Deactivate' : 'Activate'}
+                  {!p.is_active ? 'Activate' : isUsedUp ? 'Used Up' : 'Deactivate'}
                 </button>
                 <button
                   type="button"

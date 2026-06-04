@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { MessageCircle, FileText, Code, Copy, Loader2, Send, Wand2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { tenantApi } from '../services/api';
+import { handleApiError } from '../utils/limitReached';
 import type { Tenant } from '../types';
 
 export default function CustomerSupport() {
@@ -62,7 +63,7 @@ export default function CustomerSupport() {
       toast.success('Embed settings saved');
       loadTenant();
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to save');
+      handleApiError(err, 'Failed to save');
     } finally {
       setSaving(false);
     }
@@ -77,7 +78,7 @@ export default function CustomerSupport() {
       toast.success(embedEnabled ? 'Chat support disabled' : 'Chat support enabled');
       loadTenant();
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to update');
+      handleApiError(err, 'Failed to update');
     } finally {
       setSaving(false);
     }

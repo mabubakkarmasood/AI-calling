@@ -30,6 +30,7 @@ import {
   Area,
 } from 'recharts';
 import toast from 'react-hot-toast';
+import { handleApiError } from '../utils/limitReached';
 import { useThemeStore } from '../store/themeStore';
 import { callApi, leadApi, campaignApi, crmApi, phoneNumberApi, tenantApi } from '../services/api';
 import { cn, getStatusColor } from '../lib/utils';
@@ -133,15 +134,22 @@ export default function Dashboard() {
       setActiveCalls((prev) => prev.filter((c) => c.id !== callId));
       loadData(); // Refresh stats
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to end call';
-      toast.error(msg);
+      handleApiError(err, 'Failed to end call');
     } finally {
       setEndingCallId(null);
     }
   };
 
-  const formatCallDuration = (startedAt: string | null, createdAt: string) => {
-    const start = startedAt ? new Date(startedAt) : new Date(createdAt);
+  const formatCallDuration = (
+    startedAt: string | null,
+    createdAt: string,
+    status: string,
+  ) => {
+    if (!startedAt) {
+      if (status === 'ringing' || status === 'initiated') return 'Ringing…';
+      return '—';
+    }
+    const start = new Date(startedAt);
     const now = new Date();
     const sec = Math.max(0, Math.floor((now.getTime() - start.getTime()) / 1000));
     const m = Math.floor(sec / 60);
@@ -498,7 +506,7 @@ export default function Dashboard() {
                 {currentCall.lead_phone}
               </p>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
-                {formatCallDuration(currentCall.started_at, currentCall.created_at)}
+                {formatCallDuration(currentCall.started_at, currentCall.created_at, currentCall.status)}
               </p>
               <button
                 onClick={() => handleEndCall(currentCall.id)}

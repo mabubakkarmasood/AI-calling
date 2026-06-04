@@ -1,6 +1,7 @@
 """Append admin Order status rows from Stripe (e.g. refunds) for subscription Log/history."""
 import logging
-from typing import Any, Dict, Optional
+import re
+from typing import Any, Dict, Optional, Set
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -13,6 +14,87 @@ from app.services.payment_activity_log import resolve_tenant_id_from_stripe_even
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
+
+_CHARGE_IN_COMMENT_RE = re.compile(r"Charge (ch_[A-Za-z0-9]+)")
+
+
+def _stripe_obj_to_dict(obj: Any) -> Dict[str, Any]:
+    if obj is None:
+        return {}
+    if isinstance(obj, dict):
+        return obj
+    to_d = getattr(obj, "to_dict", None)
+    if callable(to_d):
+        try:
+            return dict(to_d())
+        except Exception:
+            pass
+    try:
+        return dict(obj)
+    except Exception:
+        return {}
+
+
+def charge_allowlist_for_subscription_invoices(
+    stripe_mod: Any,
+    customer_id: str,
+    subscription_id: Optional[str],
+) -> Optional[Set[str]]:
+    """Charge ids from paid invoices for this subscription.
+
+    Returns ``None`` when subscription id is missing or invalid (caller: no subscription scoping).
+    Returns a (possibly empty) set when the subscription id is valid — empty means no invoice
+    charges were found, so refund rows should not be attributed to this order.
+    """
+    cid = (customer_id or "").strip()
+    sid = (subscription_id or "").strip()
+    if not cid.startswith("cus_") or not sid.startswith("sub_"):
+        return None
+    out: Set[str] = set()
+    try:
+        inv_resp = stripe_mod.Invoice.list(
+            customer=cid,
+            subscription=sid,
+            limit=100,
+            expand=["data.charge"],
+        )
+        inv_data = getattr(inv_resp, "data", None) or []
+        for inv_obj in inv_data:
+            inv = _stripe_obj_to_dict(inv_obj)
+            ch_raw = inv.get("charge")
+            ch_dict: Dict[str, Any] = {}
+            if isinstance(ch_raw, dict):
+                ch_dict = ch_raw
+            elif isinstance(ch_raw, str) and ch_raw.startswith("ch_"):
+                try:
+                    ch_dict = _stripe_obj_to_dict(stripe_mod.Charge.retrieve(ch_raw))
+                except Exception:
+                    ch_dict = {"id": ch_raw}
+            ch_id = ch_dict.get("id") if ch_dict.get("id") else (ch_raw if isinstance(ch_raw, str) else None)
+            if isinstance(ch_id, str) and ch_id.startswith("ch_"):
+                out.add(ch_id)
+    except Exception as ex:
+        logger.warning("charge_allowlist_for_subscription_invoices: %s", ex)
+        return set()
+    return out
+
+
+def order_status_history_row_visible_for_subscription(
+    *,
+    admin_email: Optional[str],
+    comment: Optional[str],
+    charge_allowlist: Optional[Set[str]],
+) -> bool:
+    """Hide Stripe refund sync rows that belong to other subscriptions (other charges)."""
+    if charge_allowlist is None:
+        return True
+    who = (admin_email or "").strip().lower()
+    if who not in ("stripe_sync", "stripe_webhook"):
+        return True
+    m = _CHARGE_IN_COMMENT_RE.search(comment or "")
+    if not m:
+        return True
+    return m.group(1) in charge_allowlist
 
 
 def _tenant_from_stripe_customer_id(db: Session, customer_id: Optional[str]) -> Optional[UUID]:
@@ -105,6 +187,11 @@ def ensure_refund_order_status_rows_for_tenant(
         import stripe as stripe_mod
 
         stripe_mod.api_key = settings.STRIPE_SECRET_KEY
+        sub_raw = (getattr(tenant, "stripe_subscription_id", None) or "").strip()
+        charge_allowlist: Optional[Set[str]] = None
+        if sub_raw.startswith("sub_"):
+            charge_allowlist = charge_allowlist_for_subscription_invoices(stripe_mod, cid, sub_raw)
+
         resp = stripe_mod.Refund.list(limit=100, expand=["data.charge", "data.charge.customer"])
         chunk = getattr(resp, "data", None) or []
         for ref_obj in chunk:
@@ -118,6 +205,14 @@ def ensure_refund_order_status_rows_for_tenant(
                 continue
             ch = ref.get("charge")
             ch_dict = ch if isinstance(ch, dict) else None
+            ch_id_for_allow = None
+            if isinstance(ch_dict, dict) and isinstance(ch_dict.get("id"), str):
+                ch_id_for_allow = ch_dict.get("id")
+            elif isinstance(ch, str) and ch.startswith("ch_"):
+                ch_id_for_allow = ch
+            if charge_allowlist is not None:
+                if not ch_id_for_allow or ch_id_for_allow not in charge_allowlist:
+                    continue
             cust = None
             if ch_dict:
                 cus = ch_dict.get("customer")
@@ -218,7 +313,27 @@ def sync_refund_order_status_from_stripe_event(
                 # Shallow charge without refunds list — skip (refund.created will cover)
                 return
 
+        tenant_row = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        webhook_charge_allowlist: Optional[Set[str]] = None
+        if tenant_row and (settings.STRIPE_SECRET_KEY or "").strip():
+            tc = (tenant_row.stripe_customer_id or "").strip()
+            ts = (tenant_row.stripe_subscription_id or "").strip()
+            if tc.startswith("cus_") and ts.startswith("sub_"):
+                try:
+                    import stripe as stripe_mod
+
+                    stripe_mod.api_key = settings.STRIPE_SECRET_KEY
+                    webhook_charge_allowlist = charge_allowlist_for_subscription_invoices(
+                        stripe_mod, tc, ts
+                    )
+                except Exception:
+                    webhook_charge_allowlist = set()
+
+        any_added = False
         for rid, amount_cents, currency, charge_id, ch_obj in refunds_to_log:
+            if webhook_charge_allowlist is not None:
+                if not charge_id or charge_id not in webhook_charge_allowlist:
+                    continue
             if _dedupe_comment_has_refund_id(db, tenant_id, rid):
                 continue
             label = _payment_status_for_refund({"amount": amount_cents}, ch_obj)
@@ -237,7 +352,8 @@ def sync_refund_order_status_from_stripe_event(
             )
             db.add(row)
             db.flush()
-        if refunds_to_log:
+            any_added = True
+        if any_added:
             db.commit()
     except Exception as exc:
         logger.warning("sync_refund_order_status_from_stripe_event failed: %s", exc, exc_info=True)

@@ -241,12 +241,23 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
         )
 
     tenant = user.tenant
+    sub_plan = tenant.subscription_plan or "free" if tenant else "free"
+    if tenant:
+        try:
+            from app.services.stripe_tenant_sync import maybe_reconcile_missed_checkout_completion
+
+            if maybe_reconcile_missed_checkout_completion(db, tenant):
+                db.refresh(tenant)
+                sub_plan = tenant.subscription_plan or "free"
+        except Exception as ex:
+            logger.warning("POST /auth/login: Stripe reconcile skipped: %s", ex)
+
     token_data = {"sub": str(user.id), "tenant_id": str(user.tenant_id)}
     access_token = create_access_token(data=token_data)
     refresh_token = create_refresh_token(data=token_data)
 
     user_resp = UserResponse.model_validate(user)
-    user_resp.subscription_plan = tenant.subscription_plan or "free" if tenant else "free"
+    user_resp.subscription_plan = sub_plan
     user_resp = user_resp.model_copy(
         update={"full_platform_access": user_has_full_platform_access(user)}
     )
@@ -296,13 +307,30 @@ def refresh_token(request: Request, db: Session = Depends(get_db)):
 
 
 @router.get("/me", response_model=UserResponse)
-def get_me(current_user: User = Depends(get_current_user)):
+def get_me(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """Get current authenticated user."""
+    sub_plan = "free"
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if tenant:
+        sub_plan = tenant.subscription_plan or "free"
+        try:
+            from app.services.stripe_tenant_sync import maybe_reconcile_missed_checkout_completion
+
+            if maybe_reconcile_missed_checkout_completion(db, tenant):
+                db.refresh(tenant)
+                sub_plan = tenant.subscription_plan or "free"
+        except Exception as ex:
+            logger.warning("GET /auth/me: Stripe reconcile skipped: %s", ex)
+
     resp = UserResponse.model_validate(current_user)
-    tenant = current_user.tenant
-    resp.subscription_plan = tenant.subscription_plan or "free" if tenant else "free"
     return resp.model_copy(
-        update={"full_platform_access": user_has_full_platform_access(current_user)}
+        update={
+            "full_platform_access": user_has_full_platform_access(current_user),
+            "subscription_plan": sub_plan,
+        }
     )
 
 

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { documentApi } from '../services/api';
+import { handleApiError } from '../utils/limitReached';
 import { cn, formatDate, formatFileSize, getStatusColor } from '../lib/utils';
 import type { Document } from '../types';
 
@@ -36,10 +37,12 @@ export default function Documents() {
 
   const loadDocuments = async () => {
     try {
-      const { data } = await documentApi.list();
-      const docs: Document[] = data.documents || [];
-      setCallingDocs(docs.filter((d: Document) => (d.knowledge_base_type || 'calling') === 'calling'));
-      setChatSupportDocs(docs.filter((d: Document) => d.knowledge_base_type === 'chat_support'));
+      const [callingRes, chatRes] = await Promise.all([
+        documentApi.list('calling'),
+        documentApi.list('chat_support'),
+      ]);
+      setCallingDocs(callingRes.data.documents || []);
+      setChatSupportDocs(chatRes.data.documents || []);
     } catch (err) {
       toast.error('Failed to load documents');
     } finally {
@@ -64,8 +67,15 @@ export default function Documents() {
       await documentApi.upload(file, kbType);
       toast.success(`Document uploaded to ${kbType === 'calling' ? 'Calling' : 'Chat Support'} knowledge base`);
       loadDocuments();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Upload failed');
+    } catch (err: unknown) {
+      const ax = err as { code?: string };
+      if (ax.code === 'ECONNABORTED') {
+        toast.error(
+          'Upload timed out while processing. Large files may take up to 2 minutes — try again or use a smaller file.',
+        );
+      } else {
+        handleApiError(err, 'Upload failed');
+      }
     } finally {
       setUploading(null);
       if (callingFileRef.current) callingFileRef.current.value = '';
@@ -155,7 +165,10 @@ export default function Documents() {
       <div>
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Knowledge Base</h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-          Upload documents for AI phone calls and for the chat support widget. Each has its own knowledge base.
+          Upload FAQs, scripts, and policies for AI phone calls and the chat support widget. Each has its own knowledge base.
+        </p>
+        <p className="text-sm text-amber-700 dark:text-amber-400 mt-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+          Product catalogs (CSV/XLSX) belong on the <strong>Products</strong> page — use Bulk Import there, not here. Knowledge Base is for unstructured documents only.
         </p>
       </div>
 
@@ -185,7 +198,7 @@ export default function Documents() {
           </div>
         </div>
         <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-          Used when the AI agent makes phone calls. Upload product info, pricing, FAQs, and scripts.
+          Used when the AI agent makes phone calls. Upload FAQs, pricing notes, scripts, and company policies (PDF, DOCX, TXT).
         </p>
         <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center hover:border-primary-400 dark:hover:border-primary-500 transition-colors cursor-pointer"
           onClick={() => callingFileRef.current?.click()}

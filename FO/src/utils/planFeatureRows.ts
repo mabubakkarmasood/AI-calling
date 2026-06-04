@@ -1,4 +1,5 @@
 import { FEATURES_CATALOG } from '../pages/admin/AdminPackages';
+import { formatLimitWithTerm } from './planLimitDisplay';
 
 /** Human labels for limit keys that are not in the feature catalog */
 const EXTRA_LIMIT_LABELS: Record<string, string> = {
@@ -14,30 +15,27 @@ export type PlanFeatureRow = { key: string; label: string; limitText: string | n
 export function buildPlanFeatureRows(
   features: string[],
   featureLimits: Record<string, { value: number; unit: string }>,
+  billingPeriodMonths = 1,
 ): PlanFeatureRow[] {
   const limits = featureLimits || {};
+  const bpm = Math.max(1, billingPeriodMonths || 1);
   const labelFor = (key: string) =>
     FEATURES_CATALOG.find((f) => f.key === key)?.label || EXTRA_LIMIT_LABELS[key] || key;
 
+  const limitTextFor = (lim: { value: number; unit: string } | undefined) => {
+    if (!lim) return null;
+    return formatLimitWithTerm(lim.value, lim.unit, bpm);
+  };
+
   const rows: PlanFeatureRow[] = features.map((key) => {
     const lim = limits[key];
-    const limitText = lim
-      ? lim.value > 0
-        ? `${lim.value.toLocaleString()} ${lim.unit}`
-        : `Unlimited ${lim.unit}`
-      : null;
-    return { key, label: labelFor(key), limitText };
+    return { key, label: labelFor(key), limitText: limitTextFor(lim) };
   });
 
   const extraKeys = Object.keys(limits).filter((k) => !features.includes(k));
   for (const key of extraKeys) {
     const lim = limits[key];
-    const limitText = lim
-      ? lim.value > 0
-        ? `${lim.value.toLocaleString()} ${lim.unit}`
-        : `Unlimited ${lim.unit}`
-      : null;
-    rows.push({ key, label: labelFor(key), limitText });
+    rows.push({ key, label: labelFor(key), limitText: limitTextFor(lim) });
   }
   return rows;
 }
@@ -51,8 +49,9 @@ export type PlanFeatureCategoryGroup = {
 export function groupPlanFeatureRowsByCategory(
   features: string[],
   featureLimits: Record<string, { value: number; unit: string }>,
+  billingPeriodMonths = 1,
 ): PlanFeatureCategoryGroup[] {
-  const rows = buildPlanFeatureRows(features, featureLimits);
+  const rows = buildPlanFeatureRows(features, featureLimits, billingPeriodMonths);
   const categoryOrder: string[] = [];
   for (const f of FEATURES_CATALOG) {
     if (!categoryOrder.includes(f.category)) categoryOrder.push(f.category);

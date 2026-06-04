@@ -4,7 +4,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Bot, Mail, Loader2, ChevronLeft, ChevronRight, Sun, Moon, Zap, Shield } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { authApi, billingApi, tenantApi } from '../services/api';
+import { authApi, tenantApi } from '../services/api';
+import { fetchBillingPlansCached } from '../utils/billingPlansCache';
 import { useAuthStore } from '../store/authStore';
 import { useThemeStore } from '../store/themeStore';
 import PackagePickCard, { type PackagePickPlan } from '../components/billing/PackagePickCard';
@@ -66,7 +67,7 @@ export default function Register() {
       setPlansLoading(true);
       setPlansError(null);
       try {
-        const { data } = await billingApi.getPlans();
+        const { data } = await fetchBillingPlansCached();
         const plansData = data?.plans || {};
         const list: PlanDisplay[] = Object.entries(plansData).map(([slug, p]: [string, any]) => {
           const eff = p.price_monthly ?? 0;
@@ -79,6 +80,7 @@ export default function Register() {
             periodPrices: p.period_prices && typeof p.period_prices === 'object' ? p.period_prices : undefined,
             periodListPrices: p.period_list_prices && typeof p.period_list_prices === 'object' ? p.period_list_prices : undefined,
             billingPeriodsOffered: Array.isArray(p.billing_periods_offered) ? p.billing_periods_offered : undefined,
+            billing_period_months: typeof p.billing_period_months === 'number' ? p.billing_period_months : 1,
             calls: p.max_calls_per_month ?? 0,
             docs: p.max_documents ?? 0,
             features: Array.isArray(p.features) ? p.features : [],

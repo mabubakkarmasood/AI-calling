@@ -3,16 +3,19 @@ import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Bot, Loader2, Sun, Moon, LogOut, ArrowLeft } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { billingApi } from '../services/api';
+import { authApi } from '../services/api';
+import { fetchBillingPlansCached } from '../utils/billingPlansCache';
 import { useAuthStore } from '../store/authStore';
 import { useThemeStore } from '../store/themeStore';
 import PackagePickCard, { type PackagePickPlan } from '../components/billing/PackagePickCard';
 import { hasMainAppAccess } from '../utils/subscriptionAccess';
+import type { User } from '../types';
 
 export default function Onboarding() {
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
+  const updateUser = useAuthStore((s) => s.updateUser);
   const { theme, toggleTheme } = useThemeStore();
   const [plans, setPlans] = useState<PackagePickPlan[]>([]);
   const [loading, setLoading] = useState(true);
@@ -25,7 +28,20 @@ export default function Onboarding() {
 
     (async () => {
       try {
-        const { data } = await billingApi.getPlans();
+        // Onboarding is outside Layout — no automatic /auth/me refresh. Reconcile Stripe here so
+        // users who paid but missed success URL / webhooks still get subscription_plan updated.
+        try {
+          const { data: me } = await authApi.getMe();
+          if (me) updateUser(me as User);
+          if (hasMainAppAccess(me as User | undefined)) {
+            navigate('/', { replace: true });
+            return;
+          }
+        } catch {
+          /* ignore — still show plan picker */
+        }
+
+        const { data } = await fetchBillingPlansCached();
         const plansData = data?.plans || {};
         const list: PackagePickPlan[] = Object.entries(plansData).map(([slug, p]: [string, any]) => {
           const eff = p.price_monthly ?? 0;
@@ -38,6 +54,7 @@ export default function Onboarding() {
             periodPrices: p.period_prices && typeof p.period_prices === 'object' ? p.period_prices : undefined,
             periodListPrices: p.period_list_prices && typeof p.period_list_prices === 'object' ? p.period_list_prices : undefined,
             billingPeriodsOffered: Array.isArray(p.billing_periods_offered) ? p.billing_periods_offered : undefined,
+            billing_period_months: typeof p.billing_period_months === 'number' ? p.billing_period_months : 1,
             calls: p.max_calls_per_month ?? 0,
             docs: p.max_documents ?? 0,
             features: Array.isArray(p.features) ? p.features : [],
@@ -54,7 +71,7 @@ export default function Onboarding() {
         setLoading(false);
       }
     })();
-  }, [user, navigate]);
+  }, [user, navigate, updateUser]);
 
   const handleSelectPlan = (planId: string) => {
     navigate(`/checkout?plan=${planId}`);

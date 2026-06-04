@@ -5,7 +5,7 @@ import {
   Phone, Megaphone, Plug, Database, Bot, Settings, Shield,
   Mail, LogOut, Link2, ChevronDown, ChevronRight, MessageCircle,
   AlertTriangle, Activity, Layers, ShoppingCart,   Package, Ticket,
-  CreditCard,
+  CreditCard, UserX, ClipboardList,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useAdminStore } from '../../store/adminStore';
@@ -34,6 +34,8 @@ const navStructure: (NavItem | NavGroup)[] = [
       { name: 'Clients', href: '/admin/tenants', icon: Building2, permission: 'tenants' },
       { name: 'Orders', href: '/admin/orders', icon: ShoppingCart, permission: 'billing' },
       { name: 'Payments', href: '/admin/payments/logs', icon: CreditCard, permission: 'billing' },
+      { name: 'Cancellations', href: '/admin/cancellations', icon: UserX, permission: 'billing' },
+      { name: 'Usage log', href: '/admin/usage-log', icon: ClipboardList, permission: 'billing' },
       { name: 'Revenue', href: '/admin/revenue', icon: DollarSign, permission: 'billing' },
     ],
   },

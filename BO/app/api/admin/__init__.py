@@ -5,6 +5,7 @@ from app.api.admin.dashboard import router as dashboard_router
 from app.api.admin.tenants import router as tenants_router
 from app.api.admin.users import router as users_router
 from app.api.admin.billing import router as billing_router
+from app.api.admin.cancellation_appeals import router as cancellation_appeals_router
 from app.api.admin.plans import router as plans_router
 from app.api.admin.addons import router as addons_router
 from app.api.admin.promos import router as promos_router
@@ -31,6 +32,7 @@ router.include_router(dashboard_router, prefix="/dashboard", tags=["Admin Dashbo
 router.include_router(tenants_router, prefix="/tenants", tags=["Admin Tenants"])
 router.include_router(users_router, prefix="/users", tags=["Admin Users"])
 router.include_router(billing_router, prefix="/billing", tags=["Admin Billing"])
+router.include_router(cancellation_appeals_router, prefix="/billing", tags=["Admin Billing"])
 router.include_router(plans_router, prefix="/plans", tags=["Admin Plans"])
 router.include_router(addons_router, prefix="/addons", tags=["Admin Addons"])
 router.include_router(promos_router, prefix="/promos", tags=["Admin Promos"])

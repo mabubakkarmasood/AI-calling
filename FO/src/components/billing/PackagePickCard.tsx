@@ -14,6 +14,8 @@ export interface PackagePickPlan {
   /** List $/mo before promo (same keys) */
   periodListPrices?: Record<string, number>;
   billingPeriodsOffered?: number[];
+  /** Default billing period for limit display (limits are always per month). */
+  billing_period_months?: number;
   calls: number;
   docs: number;
   features: string[];
@@ -29,6 +31,9 @@ type Props = {
 };
 
 export default function PackagePickCard({ plan, onSelect, ctaLabel = 'Buy Package' }: Props) {
+  const bpmForLimits =
+    plan.billing_period_months ??
+    (plan.billingPeriodsOffered?.length ? Math.max(...plan.billingPeriodsOffered) : 1);
   return (
     <div
       className={`group relative flex h-full min-w-0 w-full max-w-full flex-col overflow-hidden rounded-3xl border bg-white/80 p-1 shadow-[0_4px_24px_-4px_rgba(15,23,42,0.08),0_12px_48px_-12px_rgba(99,102,241,0.12)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_8px_32px_-4px_rgba(15,23,42,0.12),0_0_0_1px_rgba(99,102,241,0.08)] dark:bg-gray-900/75 dark:shadow-[0_4px_24px_-4px_rgba(0,0,0,0.4)] dark:hover:shadow-[0_8px_32px_-4px_rgba(0,0,0,0.5)] ${
@@ -107,6 +112,7 @@ export default function PackagePickCard({ plan, onSelect, ctaLabel = 'Buy Packag
             feature_limits={plan.feature_limits}
             density="checkout"
             size="packageCard"
+            billingPeriodMonths={bpmForLimits}
           />
         </div>
 

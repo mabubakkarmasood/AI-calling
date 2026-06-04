@@ -168,9 +168,17 @@ export default function Sidebar() {
 
       {/* Navigation */}
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {!loading && visibleNavigation.map((item, i) => (
-          <NavItemComponent key={item.name} item={item} index={i} />
-        ))}
+        {loading && visibleNavigation.length === 0 ? (
+          <div className="px-3 py-2 space-y-2">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-9 rounded-xl bg-gray-100/80 dark:bg-gray-800/60 animate-pulse" />
+            ))}
+          </div>
+        ) : (
+          visibleNavigation.map((item, i) => (
+            <NavItemComponent key={item.name} item={item} index={i} />
+          ))
+        )}
         {!loading && fullPlatformAccess && (
           <div className="pt-3 mt-2 border-t border-gray-200/60 dark:border-gray-700/60">
             <NavLink

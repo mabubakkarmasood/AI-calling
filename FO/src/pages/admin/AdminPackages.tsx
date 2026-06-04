@@ -9,6 +9,7 @@ import toast from 'react-hot-toast';
 import { labelForBillingUnitContext } from '../../utils/featureModuleUnits';
 import { getEnabledPackageOptions, getLinePriceAndLimitForRow } from '../../utils/billingOptions';
 import { clampDataLimitForPackage, getMaxDataLimitCap } from '../../utils/propertyLimits';
+import { termTotalFromMonthly } from '../../utils/planLimitDisplay';
 
 // ─── Features Catalog ──────────────────────────────────────────────────────
 
@@ -53,8 +54,8 @@ export const FEATURES_CATALOG: CatalogFeature[] = [
   { key: 'whatsapp',              label: 'WhatsApp Business Messaging',    category: 'Messaging',         description: 'AI sends WhatsApp text and product catalog messages to leads' },
   { key: 'bulk_email',            label: 'Bulk Email Campaigns',           category: 'Messaging',         description: 'Send bulk personalised email campaigns to leads and lists' },
   // E-commerce
-  { key: 'products_catalog',      label: 'Product Catalog',                category: 'E-commerce',        description: 'Define product inventory the AI presents and discusses on calls' },
-  { key: 'ecommerce_orders',      label: 'AI Order Taking',                category: 'E-commerce',        description: 'AI takes product orders during calls and logs them to Google Sheets' },
+  { key: 'products_catalog',      label: 'Product Catalog',                category: 'E-commerce',        description: 'Product inventory for AI calls and widgets. Limit is per product (e.g. 100 products in catalog).' },
+  { key: 'ecommerce_orders',      label: 'AI Order Taking',                category: 'E-commerce',        description: 'AI takes orders on calls and logs to Google Sheets. Flat feature — unlimited orders while enabled.' },
   // Customer Support
   { key: 'embed_chat_widget',     label: 'Embeddable Chat Widget',         category: 'Customer Support',  description: 'AI chat bubble embeddable on the client\'s own website (no login required)' },
   { key: 'customer_support_mode', label: 'Customer Support AI Mode',       category: 'Customer Support',  description: 'AI preset and prompt tuned for inbound customer support interactions' },
@@ -109,7 +110,23 @@ export const FEATURE_LIMIT_UNITS: Record<string, string> = {
   knowledge_base_chat:    'tokens',
   csv_import:             'imports',
   lists:                  'lists',
+  products_catalog:       'products',
 };
+
+/** Package builder limit column — catalog/inventory caps only (not order volume). */
+export const FEATURES_WITH_PACKAGE_LIMIT = new Set<string>([
+  'outbound_calling',
+  'inbound_calling',
+  'lead_management',
+  'campaigns',
+  'whatsapp',
+  'bulk_email',
+  'knowledge_base_calling',
+  'knowledge_base_chat',
+  'csv_import',
+  'lists',
+  'products_catalog',
+]);
 
 interface FeatureLimit { value: number; unit: string; }
 
@@ -122,6 +139,7 @@ interface BuilderLineItem {
   label?: string;
   price_unit?: string;
   data_limit?: number | null;
+  data_limit_unit?: string | null;
 }
 
 function lineListAmount(li: BuilderLineItem): number {
@@ -442,6 +460,19 @@ function PackageForm({
         { value: 'flat', label: 'Flat' },
       ];
     }
+    if (k === 'products_catalog') {
+      return [
+        { value: 'flat', label: 'Flat' },
+        { value: 'per_month', label: 'Per month' },
+        { value: 'per_unit', label: 'Per product' },
+      ];
+    }
+    if (k === 'ecommerce_orders') {
+      return [
+        { value: 'flat', label: 'Flat (unlimited orders)' },
+        { value: 'per_month', label: 'Per month' },
+      ];
+    }
 
     switch (c) {
       case 'Calling':
@@ -484,7 +515,7 @@ function PackageForm({
         return [
           { value: 'flat', label: 'Flat' },
           { value: 'per_month', label: 'Per month' },
-          { value: 'per_unit', label: 'Per order' },
+          { value: 'per_unit', label: 'Per unit' },
         ];
       case 'Customer Support':
         return [
@@ -550,13 +581,19 @@ function PackageForm({
           label: row.label,
           price_unit: unit,
           data_limit,
+          data_limit_unit: optLimitUnit || null,
         },
       ];
       newFeatures = form.features.includes(row.feature_key)
         ? form.features
         : [...form.features, row.feature_key];
       const limitUnit = FEATURE_LIMIT_UNITS[row.feature_key] || optLimitUnit || row.data_limit_unit || null;
-      if (limitUnit && !newLimits[row.feature_key] && data_limit != null) {
+      if (
+        FEATURES_WITH_PACKAGE_LIMIT.has(row.feature_key) &&
+        limitUnit &&
+        !newLimits[row.feature_key] &&
+        data_limit != null
+      ) {
         newLimits[row.feature_key] = {
           value: data_limit ?? 0,
           unit: limitUnit,
@@ -580,6 +617,7 @@ function PackageForm({
   };
 
   const patchLineDataLimit = (row: ModuleRow, feature_key: string, raw: number) => {
+    if (!FEATURES_WITH_PACKAGE_LIMIT.has(feature_key)) return;
     const v = clampDataLimitForPackage(row, raw);
     const newLines = form.builder_line_items.map((li) =>
       li.feature_key === feature_key ? { ...li, data_limit: v } : li
@@ -612,12 +650,24 @@ function PackageForm({
     if (line) {
       const newLines = form.builder_line_items.map((li) =>
         li.feature_key === row.feature_key
-          ? { ...li, price_unit: unit, line_price, data_limit, sell_price: line_price }
+          ? {
+              ...li,
+              price_unit: unit,
+              line_price,
+              data_limit,
+              sell_price: line_price,
+              data_limit_unit: optLimitUnit || null,
+            }
           : li,
       );
       const newLimits = { ...form.feature_limits };
       const limUnit = FEATURE_LIMIT_UNITS[row.feature_key] || optLimitUnit || null;
-      if (limUnit != null && data_limit != null && data_limit > 0) {
+      if (
+        FEATURES_WITH_PACKAGE_LIMIT.has(row.feature_key) &&
+        limUnit != null &&
+        data_limit != null &&
+        data_limit > 0
+      ) {
         newLimits[row.feature_key] = { value: data_limit, unit: limUnit };
       } else if (data_limit == null || data_limit <= 0) {
         delete newLimits[row.feature_key];
@@ -746,7 +796,15 @@ function PackageForm({
               <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Package Builder</h3>
               <p className="text-xs text-gray-500 mt-0.5">
                 Cost price comes from Modules for the selected mode. Set <strong className="text-gray-600 dark:text-gray-300">Limit</strong>{' '}
-                (per package, capped by each property&apos;s max in Modules), then <strong className="text-gray-600 dark:text-gray-300">Cost</strong> (from Modules), then{' '}
+                {form.billing_period_months > 1 ? (
+                  <>
+                    <strong className="text-amber-700 dark:text-amber-300">per month</strong> (enforced each 30-day period; term total = limit ×{' '}
+                    {form.billing_period_months} months)
+                  </>
+                ) : (
+                  <>per package, capped by each property&apos;s max in Modules</>
+                )}
+                , then <strong className="text-gray-600 dark:text-gray-300">Cost</strong> (from Modules), then{' '}
                 <strong className="text-gray-600 dark:text-gray-300">Sell price</strong> — sell amounts sum to list price.
               </p>
             </div>
@@ -767,6 +825,16 @@ function PackageForm({
               Clear all
             </button>
           </div>
+
+          {form.billing_period_months > 1 ? (
+            <div className="mb-4 rounded-lg border border-amber-200/80 dark:border-amber-800/50 bg-amber-50/60 dark:bg-amber-950/25 px-4 py-3 text-xs text-amber-900 dark:text-amber-100">
+              <p className="font-semibold">Multi-month package ({form.billing_period_months} months)</p>
+              <p className="mt-1 text-amber-800/90 dark:text-amber-200/90">
+                <strong>Limit / month</strong> is enforced each 30-day period. <strong>Term total</strong> = limit ×{' '}
+                {form.billing_period_months} (display only). Unused allowance expires at each month boundary — not carried to the next month or a new package.
+              </p>
+            </div>
+          ) : null}
 
           {!moduleLoaded ? (
             <div className="flex justify-center py-8">
@@ -831,16 +899,28 @@ function PackageForm({
                     <p className="text-sm text-gray-500 p-4 md:p-6 flex-1">No active properties in this category.</p>
                   );
                 }
+                const pkgBpm = Math.max(1, form.billing_period_months || 1);
+                const pkgBuilderGrid =
+                  pkgBpm > 1
+                    ? '1.5rem minmax(0,1fr) minmax(148px,1fr) 88px 64px 72px 88px'
+                    : '1.5rem minmax(0,1fr) minmax(148px,1fr) 88px 72px 88px';
                 return (
                   <div className="flex flex-col min-h-0 flex-1 border-t md:border-t-0 md:border-l border-gray-200 dark:border-gray-700">
                     <div className="divide-y divide-gray-100 dark:divide-gray-700/50 overflow-x-auto">
                         {/* Column headers */}
                         <div className="grid px-4 py-1.5 bg-gray-50/40 dark:bg-gray-800/30 text-[10px] font-semibold uppercase tracking-wider text-gray-400"
-                          style={{ gridTemplateColumns: '1.5rem minmax(0,1fr) minmax(148px,1fr) 88px 72px 88px' }}>
+                          style={{ gridTemplateColumns: pkgBuilderGrid }}>
                           <span />
                           <span>Property</span>
                           <span className="text-left pl-1">Mode</span>
-                          <span className="text-center">Limit</span>
+                          <span className="text-center">
+                            {pkgBpm > 1 ? 'Limit / mo' : 'Limit'}
+                          </span>
+                          {pkgBpm > 1 ? (
+                            <span className="text-center">
+                              Term ({pkgBpm} mo)
+                            </span>
+                          ) : null}
                           <span className="text-center">Cost</span>
                           <span className="text-center">Sell</span>
                         </div>
@@ -863,7 +943,7 @@ function PackageForm({
                             <div
                               key={row.feature_key}
                               className={`grid items-center gap-2 px-4 py-3 transition-colors ${checked ? 'bg-gray-50/60 dark:bg-gray-800/25' : 'hover:bg-gray-50/50 dark:hover:bg-gray-800/30'}`}
-                              style={{ gridTemplateColumns: '1.5rem minmax(0,1fr) minmax(148px,1fr) 88px 72px 88px' }}
+                              style={{ gridTemplateColumns: pkgBuilderGrid }}
                             >
                               {/* Checkbox */}
                               <input
@@ -916,7 +996,7 @@ function PackageForm({
 
                               {/* Limit — editable per package, capped by module max */}
                               <div className="text-center">
-                                {checked && line ? (
+                                {checked && line && FEATURES_WITH_PACKAGE_LIMIT.has(row.feature_key) ? (
                                   <div className="flex flex-col items-center gap-0.5">
                                     <input
                                       type="number"
@@ -938,12 +1018,35 @@ function PackageForm({
                                       <span className="text-[9px] text-gray-400">{limitUnit}</span>
                                     ) : null}
                                   </div>
+                                ) : checked && line && row.feature_key === 'ecommerce_orders' ? (
+                                  <span className="text-[10px] text-gray-500" title="Orders are not capped by plan">
+                                    Unlimited
+                                  </span>
                                 ) : (
                                   <span className="text-xs text-gray-400">
                                     {row.data_limit_default ? `${row.data_limit_default} ${row.data_limit_unit || ''}` : '—'}
                                   </span>
                                 )}
                               </div>
+
+                              {pkgBpm > 1 ? (
+                                <div className="text-center">
+                                  {checked &&
+                                  line &&
+                                  FEATURES_WITH_PACKAGE_LIMIT.has(row.feature_key) &&
+                                  line.data_limit != null &&
+                                  line.data_limit > 0 ? (
+                                    <span
+                                      className="text-xs font-mono tabular-nums text-gray-600 dark:text-gray-300"
+                                      title="Read-only: limit per month × billing period"
+                                    >
+                                      {termTotalFromMonthly(line.data_limit, pkgBpm).toLocaleString()}
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-gray-400">—</span>
+                                  )}
+                                </div>
+                              ) : null}
 
                               {/* Cost price from Modules (read-only) */}
                               <div className="text-center">

@@ -487,6 +487,22 @@ export default function Settings() {
               {tenant?.subscription_plan || 'Free'} →
             </Link>
           </div>
+          {(() => {
+            const snap = tenant?.subscription_plan_snapshot as Record<string, unknown> | null | undefined;
+            const bpm = typeof snap?.billing_period_months === 'number' ? snap.billing_period_months : null;
+            if (!bpm || bpm <= 1) return null;
+            return (
+              <div className="py-2 border-b border-gray-100 dark:border-gray-700">
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Billing period: <strong className="text-gray-800 dark:text-gray-200">{bpm} months</strong> — feature limits reset each 30-day month; unused allowance expires (see{' '}
+                  <Link to="/billing" className="text-primary-600 dark:text-primary-400 hover:underline">
+                    Billing
+                  </Link>
+                  ).
+                </p>
+              </div>
+            );
+          })()}
           <div className="flex items-center justify-between py-2">
             <span className="text-sm text-gray-500 dark:text-gray-400">Tenant ID</span>
             <span className="text-xs text-gray-400 dark:text-gray-500 font-mono">{tenant?.id}</span>

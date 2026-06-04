@@ -80,6 +80,21 @@ async def send_whatsapp_message(
     if not tenant.whatsapp_phone_number_id or not tenant.whatsapp_access_token_encrypted:
         raise HTTPException(status_code=400, detail="WhatsApp is not configured")
 
+    from app.services.feature_usage_registry import FeatureUsageRegistry
+
+    allowed, err_msg, cur, lim = FeatureUsageRegistry(db).check_allowed(current_user.tenant_id, "whatsapp")
+    if not allowed:
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "error": err_msg,
+                "feature": "whatsapp",
+                "current_usage": cur,
+                "limit": lim,
+                "upgrade_url": "/billing",
+            },
+        )
+
     try:
         from app.services.whatsapp_service import WhatsAppService
         wa = WhatsAppService(
@@ -87,6 +102,11 @@ async def send_whatsapp_message(
             access_token=tenant.whatsapp_access_token_encrypted,
         )
         result = await wa.send_text_message(to=body.to, message=body.message)
+        try:
+            from app.services.usage_service import UsageService
+            UsageService(db).increment_feature_usage_json(current_user.tenant_id, "whatsapp", 1)
+        except Exception as _ue:
+            logger.warning("whatsapp send: failed to increment usage: %s", _ue)
         return {"status": "sent", "result": result}
     except Exception as e:
         logger.error(f"WhatsApp send failed: {e}", exc_info=True)

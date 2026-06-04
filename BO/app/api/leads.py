@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import logging
+from datetime import datetime
 from typing import Optional, List
 from uuid import UUID
 import httpx
@@ -17,18 +18,38 @@ from app.models.lead import Lead
 from app.models.campaign import Campaign
 from app.models.user import User
 from app.models.tenant import Tenant
-from app.schemas.lead import LeadCreate, LeadUpdate, LeadResponse, LeadBulkImport, LeadListResponse
 from app.utils.auth_utils import get_current_user
 from app.utils.tenant_context import get_current_tenant_id
+from app.schemas.lead import LeadCreate, LeadUpdate, LeadResponse, LeadBulkImport, LeadListResponse
 from app.services.crm.zoho import ZohoCRMService
 from app.services.crm.hubspot import HubSpotCRMService
 from app.services.crm.salesforce import SalesforceCRMService
 from app.services.crm.brevo import BrevoCRMService
 from app.services.crm.apollo import ApolloCRMService
+from app.services.usage_service import UsageService
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
 router = APIRouter()
+
+
+def _registry(db: Session):
+    from app.services.feature_usage_registry import FeatureUsageRegistry
+
+    return FeatureUsageRegistry(db)
+
+
+def _feature_limit_402(feature: str, err_msg: str, cur: int, lim: int | None) -> HTTPException:
+    return HTTPException(
+        status_code=402,
+        detail={
+            "error": err_msg,
+            "feature": feature,
+            "current_usage": cur,
+            "limit": lim,
+            "upgrade_url": "/billing",
+        },
+    )
 
 
 # ── AI Column Mapper ─────────────────────────────────────────────────
@@ -435,6 +456,11 @@ def create_lead(
     db: Session = Depends(get_db),
 ):
     """Create a single lead."""
+    reg = _registry(db)
+    allowed, err_msg, cur, lim = reg.check_allowed(tenant_id, "lead_management")
+    if not allowed:
+        raise _feature_limit_402("lead_management", err_msg or "", cur, lim)
+
     lead_dict = lead_data.model_dump()
     # Set integration_source to manual if not provided
     if not lead_dict.get("integration_source"):
@@ -453,6 +479,17 @@ def bulk_import_leads(
     db: Session = Depends(get_db),
 ):
     """Import multiple leads at once."""
+    n = len(bulk_data.leads)
+    if n > 0:
+        reg = _registry(db)
+        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        cur = reg.measure_usage(tenant, "lead_management") if tenant else 0
+        allowed, err_msg, cur, lim = reg.check_allowed(
+            tenant_id, "lead_management", current_override=cur + n - 1
+        )
+        if not allowed:
+            raise _feature_limit_402("lead_management", err_msg or "", cur, lim)
+
     created = 0
     for lead_data in bulk_data.leads:
         lead = Lead(tenant_id=tenant_id, **lead_data.model_dump())
@@ -541,12 +578,22 @@ async def upload_leads_file(
     # Final check: ensure we have name and phone
     mapped_fields = set(mapping.values())
     if "name" not in mapped_fields or "phone" not in mapped_fields:
+        header_lower = {h.lower().replace(" ", "_") for h in headers}
+        product_markers = {"product_id", "sku", "product_name", "brand_name", "sale_price", "barcode"}
+        if len(header_lower & product_markers) >= 3:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "This file looks like a product catalog (product_id, sku, brand_name, etc.), "
+                    "not a leads list. Import products from the Products page. "
+                    "For leads, use a file with columns for contact name and phone number."
+                ),
+            )
         raise HTTPException(
             status_code=400,
             detail=(
                 f"Could not identify Name and Phone columns. "
-                f"Detected columns: {headers[:20]}... (showing first 20). "
-                f"Mapping used: {dict(list(mapping.items())[:10])}... "
+                f"Detected columns: {headers[:20]}{'...' if len(headers) > 20 else ''}. "
                 f"Please ensure your file has columns for the person's name and phone number."
             ),
         )
@@ -594,6 +641,34 @@ async def upload_leads_file(
             ),
         )
 
+    reg = _registry(db)
+    allowed_csv, err_csv, cur_csv, lim_csv = reg.check_allowed(tenant_id, "csv_import")
+    if not allowed_csv:
+        raise _feature_limit_402("csv_import", err_csv or "", cur_csv, lim_csv)
+
+    to_create = 0
+    seen_phones = set()
+    for ld in leads_data:
+        phone = (ld.get("phone") or "").strip()
+        if not phone:
+            continue
+        if phone in seen_phones:
+            continue
+        seen_phones.add(phone)
+        existing = db.query(Lead.id).filter(Lead.tenant_id == tenant_id, Lead.phone == phone).first()
+        if existing:
+            continue
+        to_create += 1
+
+    if to_create > 0:
+        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        cur_leads = reg.measure_usage(tenant, "lead_management") if tenant else 0
+        allowed, err_msg, cur, lim = reg.check_allowed(
+            tenant_id, "lead_management", current_override=cur_leads + to_create - 1
+        )
+        if not allowed:
+            raise _feature_limit_402("lead_management", err_msg or "", cur, lim)
+
     created = 0
     skipped_duplicate = 0
     for ld in leads_data:
@@ -616,6 +691,12 @@ async def upload_leads_file(
         db.add(lead)
         created += 1
     db.commit()
+
+    if created > 0:
+        try:
+            UsageService(db).increment_feature_usage_json(tenant_id, "csv_import", 1)
+        except Exception:
+            logger.exception("increment csv_import count failed")
 
     # Build a human-readable mapping summary
     mapping_summary = ", ".join(

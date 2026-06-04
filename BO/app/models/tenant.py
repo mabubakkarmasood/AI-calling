@@ -63,6 +63,7 @@ class Tenant(Base):
     billing_address_state = Column(String(120), nullable=True)
     billing_address_postal_code = Column(String(32), nullable=True)
     billing_address_country = Column(String(2), nullable=True)  # ISO 3166-1 alpha-2
+    product_display_country = Column(String(2), nullable=True, default="US")  # Catalog price display region
     # WhatsApp Business API
     whatsapp_phone_number_id = Column(String(255), nullable=True)
     whatsapp_access_token_encrypted = Column(Text, nullable=True)
@@ -81,6 +82,9 @@ class Tenant(Base):
     # Frozen entitlements at purchase time; admin plan edits do not affect existing subscribers
     subscription_entitlement_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     subscription_plan_snapshot = Column(JSONB, nullable=True)
+    # Copy of FeatureModuleProperty rates at last plan apply / last recorded payment (usage log economics)
+    feature_module_rates_snapshot = Column(JSONB, nullable=True)
+    feature_module_rates_captured_at = Column(DateTime, nullable=True)
     # Auto-provisioned phone number (assigned on subscription)
     auto_provisioned_phone_number_id = Column(UUID(as_uuid=True), ForeignKey("phone_numbers.id", ondelete="SET NULL"), nullable=True)
     phone_number_status = Column(String(50), nullable=True, default="pending")  # pending, active, released

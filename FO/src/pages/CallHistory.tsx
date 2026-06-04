@@ -253,9 +253,9 @@ export default function CallHistory() {
                   </div>
                 </div>
                 <div className="flex items-center gap-4">
-                  {call.duration && (
+                  {call.status === 'completed' && (call.duration ?? 0) > 0 && (
                     <span className="text-sm text-gray-500 dark:text-gray-400 flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5" /> {formatDuration(call.duration)}
+                      <Clock className="w-3.5 h-3.5" /> {formatDuration(call.duration!)}
                     </span>
                   )}
                   {expandedCall === call.id ? (

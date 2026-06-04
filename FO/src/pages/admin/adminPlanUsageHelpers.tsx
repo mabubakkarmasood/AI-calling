@@ -1,4 +1,9 @@
 import { FEATURES_CATALOG, FEATURE_LIMIT_UNITS } from './AdminPackages';
+import {
+  formatDurationSeconds,
+  formatMinuteLimitLabel,
+  isMinuteMeteredLimitUnit,
+} from '../../utils/voiceUsageDisplay';
 
 export interface BuilderLineSnap {
   feature_key: string;
@@ -7,7 +12,15 @@ export interface BuilderLineSnap {
   sell_price?: number;
   price_unit?: string;
   data_limit?: number | null;
+  data_limit_unit?: string | null;
 }
+
+const AGGREGATE_ONLY_FEATURE_KEYS = new Set([
+  'outbound_calling',
+  'inbound_calling',
+  'knowledge_base_calling',
+  'knowledge_base_chat',
+]);
 
 export interface CurrentUsageRow {
   month: string;
@@ -18,15 +31,74 @@ export interface CurrentUsageRow {
   documents_limit: number;
   documents_remaining: number;
   tokens_used: number;
+  /** Per-feature meters for the active entitlement period (from registry). */
+  features?: Record<string, number>;
+  entitlement_id?: string | null;
+  period_started_at?: string | null;
+  period_ends_at?: string | null;
+  usage_frozen?: boolean;
+  package_status?: 'active' | 'suspended' | string;
 }
 
 export function catalogLabel(key: string): string {
   return FEATURES_CATALOG.find((f) => f.key === key)?.label || key;
 }
 
-export function usedForLimitUnit(unit: string, cu: CurrentUsageRow): number | null {
-  const u = unit.toLowerCase();
-  if (u === 'calls' || u === 'call') return cu.calls_used;
+export function usedForLimitUnit(unit: string, cu: CurrentUsageRow, featureKey?: string): number | null {
+  const feats = cu.features;
+  const u = (unit || '').toLowerCase();
+
+  if (u === 'minutes' || u === 'minute' || u === 'min') {
+    if (featureKey === 'outbound_calling' && feats && Object.prototype.hasOwnProperty.call(feats, 'outbound_calling')) {
+      const v = feats.outbound_calling;
+      if (typeof v === 'number' && !Number.isNaN(v)) return v;
+    }
+    if (featureKey === 'inbound_calling' && feats && Object.prototype.hasOwnProperty.call(feats, 'inbound_calling')) {
+      const v = feats.inbound_calling;
+      if (typeof v === 'number' && !Number.isNaN(v)) return v;
+    }
+  }
+
+  if (featureKey === 'outbound_calling') {
+    if (feats && Object.prototype.hasOwnProperty.call(feats, 'outbound_calling')) {
+      const v = feats.outbound_calling;
+      if (typeof v === 'number' && !Number.isNaN(v)) return v;
+    }
+    return cu.calls_used;
+  }
+  if (featureKey === 'inbound_calling') {
+    if (feats && Object.prototype.hasOwnProperty.call(feats, 'inbound_calling')) {
+      const v = feats.inbound_calling;
+      if (typeof v === 'number' && !Number.isNaN(v)) return v;
+    }
+    return 0;
+  }
+  if (featureKey === 'ivr_mode') {
+    if (feats && Object.prototype.hasOwnProperty.call(feats, 'ivr_mode')) {
+      const v = feats.ivr_mode;
+      if (typeof v === 'number' && !Number.isNaN(v)) return v;
+    }
+    return 0;
+  }
+  if (featureKey === 'knowledge_base_calling' || featureKey === 'knowledge_base_chat') {
+    const u = (unit || '').toLowerCase();
+    if (u === 'imports' || u === 'documents' || u === 'document' || u === 'docs') {
+      return cu.documents_used;
+    }
+    return cu.tokens_used;
+  }
+
+  if (featureKey && feats && !AGGREGATE_ONLY_FEATURE_KEYS.has(featureKey) && Object.prototype.hasOwnProperty.call(feats, featureKey)) {
+    const v = feats[featureKey];
+    if (typeof v === 'number' && !Number.isNaN(v)) return v;
+  }
+
+  if (u === 'calls' || u === 'call') {
+    if (featureKey === 'inbound_calling' || featureKey === 'ivr_mode') {
+      return 0;
+    }
+    return cu.calls_used;
+  }
   if (u === 'tokens' || u === 'token') return cu.tokens_used;
   if (u === 'imports' || u === 'documents' || u === 'document' || u === 'docs') return cu.documents_used;
   return null;
@@ -59,7 +131,17 @@ export function limitUsedMetrics(
   purchasedLines: BuilderLineSnap[],
   cu: CurrentUsageRow,
   planCap?: { max_calls_per_month: number; max_documents: number },
-): { limit: string; used: string; remaining: string; limitNum: number; usedNum: number | null; remainingNum: number | null } {
+): {
+  limit: string;
+  used: string;
+  remaining: string;
+  limitNum: number;
+  usedNum: number | null;
+  remainingNum: number | null;
+  /** Compare used vs cap in seconds when minute-metered voice. */
+  limitCapacity: number;
+  isMinuteVoice: boolean;
+} {
   const fl = featureLimits[featureKey];
   const line = purchasedLines.find((li) => li.feature_key === featureKey);
   const defaultUnit = FEATURE_LIMIT_UNITS[featureKey] || '';
@@ -67,35 +149,90 @@ export function limitUsedMetrics(
   let limit = '—';
   let limitNum = 0;
   if (fl && fl.value > 0) {
-    limit = `${fl.value.toLocaleString()} ${fl.unit}`;
     limitNum = fl.value;
+    if (isMinuteMeteredLimitUnit(fl.unit, line?.price_unit)) {
+      limit = formatMinuteLimitLabel(limitNum);
+    } else {
+      limit = `${fl.value.toLocaleString()} ${fl.unit}`;
+    }
   } else if (line?.data_limit != null && line.data_limit > 0) {
-    limit = defaultUnit ? `${line.data_limit.toLocaleString()} ${defaultUnit}` : String(line.data_limit);
     limitNum = line.data_limit;
-  }
-
-  if (limitNum <= 0 && planCap && planCap.max_calls_per_month > 0) {
-    if (featureKey === 'outbound_calling' || featureKey === 'inbound_calling') {
-      limitNum = planCap.max_calls_per_month;
-      limit = `${limitNum.toLocaleString()} calls`;
+    if (isMinuteMeteredLimitUnit(line.data_limit_unit || '', line.price_unit)) {
+      limit = formatMinuteLimitLabel(limitNum);
+    } else {
+      limit = defaultUnit ? `${line.data_limit.toLocaleString()} ${defaultUnit}` : String(line.data_limit);
     }
   }
 
-  const unitForUsage = (fl?.unit || defaultUnit || (limitNum > 0 && (featureKey === 'outbound_calling' || featureKey === 'inbound_calling') ? 'calls' : '') || '').trim();
-  const n = usedForLimitUnit(unitForUsage, cu);
-  const used =
-    n != null
-      ? `${n.toLocaleString()}${unitForUsage ? ` ${unitForUsage}` : ''}`
-      : '—';
+  const isMinuteVoice =
+    (featureKey === 'outbound_calling' || featureKey === 'inbound_calling') &&
+    limitNum > 0 &&
+    isMinuteMeteredLimitUnit(fl?.unit || line?.data_limit_unit || defaultUnit, line?.price_unit);
 
-  let remaining = '—';
-  let remainingNum: number | null = null;
-  if (limitNum > 0 && n != null) {
-    remainingNum = Math.max(limitNum - n, 0);
-    remaining = `${remainingNum.toLocaleString()}${unitForUsage ? ` ${unitForUsage}` : ''}`;
+  if (limitNum <= 0 && planCap && planCap.max_calls_per_month > 0) {
+    if (featureKey === 'outbound_calling' || featureKey === 'inbound_calling') {
+      if (!isMinuteVoice) {
+        limitNum = planCap.max_calls_per_month;
+        limit = `${limitNum.toLocaleString()} calls`;
+      }
+    }
   }
 
-  return { limit, used, remaining, limitNum, usedNum: n, remainingNum };
+  let kbDocLimitFromPlanCap = false;
+  if (limitNum <= 0 && planCap && planCap.max_documents > 0) {
+    if (featureKey === 'knowledge_base_calling' || featureKey === 'knowledge_base_chat') {
+      limitNum = planCap.max_documents;
+      limit = `${limitNum.toLocaleString()} documents`;
+      kbDocLimitFromPlanCap = true;
+    }
+  }
+
+  let unitForUsage = (
+    fl?.unit ||
+    line?.data_limit_unit ||
+    defaultUnit ||
+    (limitNum > 0 && (featureKey === 'outbound_calling' || featureKey === 'inbound_calling') ? 'calls' : '') ||
+    ''
+  ).trim();
+  if (isMinuteVoice) {
+    unitForUsage = 'minutes';
+  }
+  if (kbDocLimitFromPlanCap) {
+    unitForUsage = 'documents';
+  }
+  const n = usedForLimitUnit(unitForUsage, cu, featureKey);
+
+  const limitCapacity = isMinuteVoice && limitNum > 0 ? limitNum * 60 : limitNum;
+
+  let used = '—';
+  let remaining = '—';
+  let remainingNum: number | null = null;
+  if (n != null) {
+    if (isMinuteVoice) {
+      used = formatDurationSeconds(n);
+      if (limitCapacity > 0) {
+        remainingNum = Math.max(limitCapacity - n, 0);
+        remaining = formatDurationSeconds(remainingNum);
+      }
+    } else {
+      used = `${n.toLocaleString()}${unitForUsage ? ` ${unitForUsage}` : ''}`;
+      if (limitNum > 0) {
+        remainingNum = Math.max(limitNum - n, 0);
+        remaining = `${remainingNum.toLocaleString()}${unitForUsage ? ` ${unitForUsage}` : ''}`;
+      }
+    }
+  }
+
+  return {
+    limit,
+    used,
+    remaining,
+    limitNum,
+    usedNum: n,
+    remainingNum,
+    limitCapacity,
+    isMinuteVoice,
+  };
 }
 
 export function packageIdFromDetail(
@@ -108,6 +245,352 @@ export function packageIdFromDetail(
     if (pid != null && String(pid).trim() !== '') return String(pid);
   }
   return planId != null && String(planId).trim() !== '' ? String(planId) : '';
+}
+
+export type FeatureModuleRateSnap = {
+  price_unit?: string;
+  base_price_usd?: number;
+  individual_price_usd?: number;
+};
+
+export function formatUsdFromCents(cents: number): string {
+  return (cents / 100).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
+}
+
+/**
+ * Usage log only: split **Σ pkg sell (capped rows)** across features by weight (pkg sell, else frozen module base),
+ * then prorate each slice by **used ÷ limit** and **remaining ÷ limit**. Does not use module meter.
+ * Rows without tracked usage keep null $ amounts.
+ */
+export function computeUsageLogPackagePoolMoney(
+  features: string[],
+  featureLimits: Record<string, { value: number; unit: string }>,
+  purchasedLines: BuilderLineSnap[],
+  cu: CurrentUsageRow,
+  planCap: { max_calls_per_month: number; max_documents: number },
+  ratesByFeature: Record<string, FeatureModuleRateSnap | undefined>,
+): { poolCents: number; byFeature: Record<string, { usedCents: number | null; remainingCents: number | null }> } {
+  const byFeature: Record<string, { usedCents: number | null; remainingCents: number | null }> = {};
+  for (const f of features) {
+    byFeature[f] = { usedCents: null, remainingCents: null };
+  }
+
+  type El = {
+    fk: string;
+    limitNum: number;
+    limitCapacity: number;
+    usedNum: number | null;
+    remainingNum: number | null;
+    line: BuilderLineSnap | undefined;
+    rate: FeatureModuleRateSnap | undefined;
+  };
+  const eligible: El[] = [];
+  for (const f of features) {
+    const metrics = limitUsedMetrics(f, featureLimits, purchasedLines, cu, planCap);
+    const line = purchasedLines.find((li) => li.feature_key === f);
+    const rate = ratesByFeature[f];
+    if (metrics.limitNum > 0) {
+      eligible.push({
+        fk: f,
+        limitNum: metrics.limitNum,
+        limitCapacity: metrics.limitCapacity,
+        usedNum: metrics.usedNum,
+        remainingNum: metrics.remainingNum,
+        line,
+        rate,
+      });
+    }
+  }
+
+  let poolDollars = 0;
+  for (const e of eligible) {
+    const sp = e.line?.sell_price;
+    if (sp != null && Number.isFinite(Number(sp)) && Number(sp) > 0) {
+      poolDollars += Number(sp);
+    }
+  }
+  const poolCents = Math.max(0, Math.round(poolDollars * 100));
+  if (eligible.length === 0 || poolCents <= 0) {
+    return { poolCents, byFeature };
+  }
+
+  const weights = eligible.map((e) => {
+    const sp = e.line?.sell_price;
+    if (sp != null && Number.isFinite(Number(sp)) && Number(sp) > 0) return Number(sp);
+    const b = Number(e.rate?.base_price_usd ?? 0);
+    if (Number.isFinite(b) && b > 0) return b;
+    return 1e-6;
+  });
+  const sumW = weights.reduce((a, w) => a + w, 0);
+  const allocs: number[] = [];
+  let sumAlloc = 0;
+  for (let i = 0; i < eligible.length; i++) {
+    const c = Math.round((poolCents * weights[i]) / sumW);
+    allocs.push(c);
+    sumAlloc += c;
+  }
+  const drift = poolCents - sumAlloc;
+  if (drift !== 0 && allocs.length > 0) {
+    allocs[allocs.length - 1] += drift;
+  }
+
+  for (let i = 0; i < eligible.length; i++) {
+    const e = eligible[i];
+    const alloc = Math.max(0, allocs[i] || 0);
+    const L = e.limitCapacity > 0 ? e.limitCapacity : e.limitNum;
+    if (e.usedNum == null || e.remainingNum == null || !Number.isFinite(e.usedNum) || !Number.isFinite(e.remainingNum)) {
+      byFeature[e.fk] = { usedCents: null, remainingCents: null };
+      continue;
+    }
+    const u = Math.min(Math.max(0, e.usedNum), L);
+    const r = Math.min(Math.max(0, e.remainingNum), L);
+    const usedCents = Math.max(0, Math.round((alloc * u) / L));
+    const remainingCents = Math.max(0, Math.round((alloc * r) / L));
+    byFeature[e.fk] = { usedCents, remainingCents };
+  }
+
+  return { poolCents, byFeature };
+}
+
+const _fmtUsdCompact = (n: number): string =>
+  n.toLocaleString(undefined, { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 4 });
+
+/** Used column text after the leading count (e.g. "28 calls" → "calls"). */
+function _usedUnitSuffix(usedDisplay: string): string {
+  const s = (usedDisplay || '').trim();
+  if (!s || s === '—') return 'units';
+  return s.replace(/^\d[\d,.]*\s*/u, '').trim() || 'units';
+}
+
+/**
+ * Human-readable "multiply" line for usage log: used × implied $/unit ≈ amount used,
+ * with fallbacks aligned to pkg sell ÷ limit and flat-pool wording.
+ */
+export function usageLogMultiplyExplanation(
+  metrics: { limitNum: number; usedNum: number | null; used: string },
+  line: BuilderLineSnap | undefined,
+  pkgUnitRaw: string,
+  usedCents: number | null,
+  remainingCents: number | null,
+): string {
+  const pkgU = (pkgUnitRaw || '').toLowerCase();
+  const flatPkg = pkgU.includes('flat') || pkgU.includes('per_package');
+
+  const cap = (metrics as { limitCapacity?: number }).limitCapacity ?? metrics.limitNum;
+  if (cap <= 0 && metrics.limitNum <= 0) return '—';
+
+  const u = metrics.usedNum;
+  if (u == null) return '—';
+
+  const usedUsd =
+    usedCents != null && Number.isFinite(usedCents) ? Math.round(usedCents) / 100 : null;
+  const sliceUsd =
+    usedCents != null && remainingCents != null && Number.isFinite(usedCents) && Number.isFinite(remainingCents)
+      ? Math.round(usedCents + remainingCents) / 100
+      : null;
+
+  let rateUsd: number | null = null;
+  if (u > 0 && usedUsd != null && usedUsd > 0) {
+    rateUsd = usedUsd / u;
+  } else if (sliceUsd != null && sliceUsd > 0 && cap > 0) {
+    rateUsd = sliceUsd / cap;
+  } else {
+    const sp = line?.sell_price;
+    if (sp != null && Number.isFinite(Number(sp)) && Number(sp) > 0 && cap > 0) {
+      rateUsd = Number(sp) / cap;
+    }
+  }
+
+  const unitHint = _usedUnitSuffix(metrics.used);
+
+  if (flatPkg && line?.sell_price != null && Number.isFinite(Number(line.sell_price)) && Number(line.sell_price) > 0) {
+    const sp = Number(line.sell_price);
+    if (u > 0 && cap > 0 && usedUsd != null) {
+      const frac = Math.min(1, u / cap);
+      return `Flat ${_fmtUsdCompact(sp)} × ${(frac * 100).toFixed(0)}% of limit used → ${_fmtUsdCompact(usedUsd)}`;
+    }
+    return `Flat ${_fmtUsdCompact(sp)} (0 used)`;
+  }
+
+  if (u === 0) {
+    if (rateUsd != null && rateUsd > 0) {
+      return `0 × ${_fmtUsdCompact(rateUsd)} / ${unitHint} (est. at full limit)`;
+    }
+    return '0 used (no est. rate)';
+  }
+
+  if (rateUsd != null && rateUsd > 0) {
+    const tot =
+      usedUsd != null && usedUsd >= 0 ? _fmtUsdCompact(usedUsd) : '—';
+    return `${u.toLocaleString()} × ${_fmtUsdCompact(rateUsd)} ≈ ${tot}`;
+  }
+
+  return `${u.toLocaleString()} ${unitHint} (no $ est.)`;
+}
+
+/**
+ * Per-feature balance envelope: prefer line pkg sell; else pool slice (used+remaining $ est.).
+ */
+export function usageLogRowTotalBalanceUsd(
+  line: BuilderLineSnap | undefined,
+  usedCents: number | null,
+  remainingCents: number | null,
+): number | null {
+  const sp = line?.sell_price;
+  if (sp != null && Number.isFinite(Number(sp)) && Number(sp) > 0) {
+    return Number(sp);
+  }
+  if (usedCents != null && remainingCents != null && Number.isFinite(usedCents) && Number.isFinite(remainingCents)) {
+    return Math.round(usedCents + remainingCents) / 100;
+  }
+  if (remainingCents != null && Number.isFinite(remainingCents)) {
+    return Math.round(remainingCents) / 100;
+  }
+  return null;
+}
+
+/** Additive full-row snapshot from backend (usage_log_orders.feature_module_catalog_snapshot). */
+export type FeatureModuleCatalogSnapshot = {
+  snapshot_version?: number;
+  features?: Record<string, Record<string, unknown>>;
+};
+
+/** Prefer full catalog snapshot for module unit / base / meter columns when present (matches backend thin_rates_from_catalog_snapshot). */
+export function ratesFromModuleCatalogSnapshot(
+  snap: FeatureModuleCatalogSnapshot | null | undefined,
+): Record<string, FeatureModuleRateSnap> | null {
+  const feats = snap?.features;
+  if (!feats || typeof feats !== 'object') return null;
+  const out: Record<string, FeatureModuleRateSnap> = {};
+  for (const [k, row] of Object.entries(feats)) {
+    if (!row || typeof row !== 'object') continue;
+    const o = row as Record<string, unknown>;
+    const key = String(k).trim();
+    if (!key) continue;
+    out[key] = {
+      price_unit: String(o.price_unit ?? 'flat'),
+      base_price_usd: Number(o.base_price_usd ?? 0),
+      individual_price_usd: Number(o.individual_price_usd ?? 0),
+    };
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** Footer strip on usage-log feature spreadsheet (from frozen plan snapshot + optional invoice). */
+export type UsageLogPurchaseSummaryStrip = {
+  promoLabel: string | null;
+  priceAfterPromoMonthly: number | null;
+  billingPeriodMonths: number | null;
+  couponLabel: string | null;
+  periodTotalUsd: number | null;
+  invoiceTotalUsd: number | null;
+  currency: string;
+};
+
+function _numFromUnknown(v: unknown): number | null {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function buildUsageLogPurchaseSummaryStrip(
+  snap: Record<string, unknown> | null | undefined,
+  pricing:
+    | {
+        list_price_monthly?: number | null;
+        effective_price_monthly?: number | null;
+        billing_period_months?: number | null;
+        currency?: string | null;
+      }
+    | null
+    | undefined,
+  invoiceAmountUsd?: number | null,
+  invoiceCurrency?: string | null,
+): UsageLogPurchaseSummaryStrip {
+  const s = snap && typeof snap === 'object' ? snap : {};
+  const pr = pricing && typeof pricing === 'object' ? pricing : {};
+
+  const listM = _numFromUnknown(pr.list_price_monthly ?? s.list_price_monthly);
+  const effM = _numFromUnknown(pr.effective_price_monthly ?? s.price_monthly);
+
+  const bpmRaw = pr.billing_period_months ?? s.billing_period_months;
+  let billingPeriodMonths: number | null =
+    typeof bpmRaw === 'number' && Number.isFinite(bpmRaw) ? Math.trunc(bpmRaw) : _numFromUnknown(bpmRaw);
+  if (billingPeriodMonths != null && billingPeriodMonths < 1) billingPeriodMonths = null;
+
+  const promoName = String(s.checkout_package_promotion_name ?? '').trim();
+  const promoId = String(s.checkout_package_promotion_id ?? '').trim();
+  const promoLabel = promoName || null;
+
+  const couponId = String(s.checkout_coupon_id ?? '').trim();
+  const couponCode = String(s.checkout_coupon_code ?? '').trim();
+  const couponLabel = couponId ? (couponCode.trim() || couponId) : null;
+
+  const hasPromoMeta = !!(promoName || promoId);
+  const hasCoupon = !!couponId;
+  const hasDiscount = listM != null && effM != null && effM < listM - 1e-6;
+  const priceAfterPromoMonthly = hasPromoMeta || hasCoupon || hasDiscount ? effM ?? null : null;
+
+  const periodTotalUsd =
+    effM != null && billingPeriodMonths != null ? Math.round(effM * billingPeriodMonths * 100) / 100 : null;
+
+  const inv =
+    invoiceAmountUsd != null && invoiceAmountUsd !== undefined && Number.isFinite(Number(invoiceAmountUsd))
+      ? Number(invoiceAmountUsd)
+      : null;
+
+  const cur = String(invoiceCurrency || pr.currency || 'USD')
+    .trim()
+    .toUpperCase() || 'USD';
+
+  return {
+    promoLabel,
+    priceAfterPromoMonthly,
+    billingPeriodMonths,
+    couponLabel,
+    periodTotalUsd,
+    invoiceTotalUsd: inv,
+    currency: cur,
+  };
+}
+
+export function usageLogPurchaseSummaryHasVisibleField(p: UsageLogPurchaseSummaryStrip | null | undefined): boolean {
+  if (!p) return false;
+  return !!(
+    (p.promoLabel && p.promoLabel.trim()) ||
+    (p.priceAfterPromoMonthly != null && Number.isFinite(p.priceAfterPromoMonthly)) ||
+    (p.billingPeriodMonths != null && p.billingPeriodMonths >= 1) ||
+    (p.couponLabel && p.couponLabel.trim()) ||
+    (p.invoiceTotalUsd != null && Number.isFinite(p.invoiceTotalUsd)) ||
+    (p.periodTotalUsd != null && Number.isFinite(p.periodTotalUsd))
+  );
+}
+
+/** One-line label for admin Feature module property (catalog metering). */
+export function formatFeatureModuleRateShort(v: FeatureModuleRateSnap | undefined): string | null {
+  if (!v || typeof v !== 'object') return null;
+  const unit = String(v.price_unit || 'flat').toLowerCase().trim();
+  const base = Number(v.base_price_usd ?? 0);
+  const meter = Number(v.individual_price_usd ?? 0);
+  if (unit === 'per_minute' || unit.includes('minute'))
+    return `Catalog: $${meter.toFixed(4)}/min · base $${base.toFixed(2)}`;
+  if (unit === 'per_call' || unit.includes('call'))
+    return `Catalog: $${meter.toFixed(4)}/call · base $${base.toFixed(2)}`;
+  if (unit === 'flat' || unit === 'per_package' || unit === '')
+    return base > 0 || meter > 0 ? `Catalog: flat · base $${base.toFixed(2)}` : null;
+  return `Catalog: ${unit} · base $${base.toFixed(2)} · meter $${meter.toFixed(4)}`;
+}
+
+/** Optional sell/list from merged package builder line for this feature. */
+export function formatBuilderLinePrice(line: BuilderLineSnap | undefined): string | null {
+  if (!line) return null;
+  const parts: string[] = [];
+  if (line.sell_price != null && !Number.isNaN(Number(line.sell_price)))
+    parts.push(`Package sell $${Number(line.sell_price).toFixed(2)}`);
+  if (line.line_price != null && !Number.isNaN(Number(line.line_price)))
+    parts.push(`list $${Number(line.line_price).toFixed(2)}`);
+  if (line.price_unit) parts.push(String(line.price_unit));
+  return parts.length ? parts.join(' · ') : null;
 }
 
 /** Usage bar: visible track + gradient fill (same idea as dashboard gauges). */

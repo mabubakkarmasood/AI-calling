@@ -192,7 +192,14 @@ async def sync_leads_from_google_sheet(
         from app.services.google_sheets import GoogleSheetsService
         service = GoogleSheetsService()
         imported_count = await service.sync_leads_from_sheet(str(tenant.id), db)
-        
+
+        if imported_count > 0:
+            try:
+                from app.services.usage_service import UsageService
+                UsageService(db).increment_feature_usage_json(current_user.tenant_id, "google_sheets", imported_count)
+            except Exception as _ue:
+                logger.warning("google_sheets sync: failed to increment usage: %s", _ue)
+
         return {
             "message": f"Successfully imported {imported_count} leads from Google Sheets",
             "imported": imported_count,

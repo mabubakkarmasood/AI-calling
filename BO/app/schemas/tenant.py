@@ -27,6 +27,7 @@ class TenantResponse(BaseModel):
     billing_address_state: Optional[str] = None
     billing_address_postal_code: Optional[str] = None
     billing_address_country: Optional[str] = None
+    product_display_country: Optional[str] = None
     agent_voice_preset: Optional[str] = None
     agent_name: Optional[str] = None
     email_provider: Optional[str] = None  # gmail, smtp, sendgrid, brevo
@@ -39,6 +40,8 @@ class TenantResponse(BaseModel):
     created_at: datetime
     subscription_entitlement_id: Optional[UUID] = None
     subscription_plan_snapshot: Optional[Dict[str, Any]] = None
+    feature_module_rates_snapshot: Optional[Dict[str, Any]] = None
+    feature_module_rates_captured_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -54,6 +57,7 @@ class TenantUpdate(BaseModel):
     billing_address_state: Optional[str] = None
     billing_address_postal_code: Optional[str] = None
     billing_address_country: Optional[str] = None
+    product_display_country: Optional[str] = None
     google_sheet_id: Optional[str] = None
     google_sheet_name: Optional[str] = None
     google_sheet_calls_id: Optional[str] = None

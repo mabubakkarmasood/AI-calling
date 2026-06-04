@@ -95,5 +95,9 @@ def consume_promo_redemptions_if_first_for_session(
 
     if pr:
         pr.redemptions_used = (pr.redemptions_used or 0) + 1
+        if pr.max_redemptions is not None and pr.redemptions_used >= pr.max_redemptions:
+            pr.is_active = False
     if pc:
         pc.used_count = (pc.used_count or 0) + 1
+        if pc.usage_limit is not None and pc.used_count >= pc.usage_limit:
+            pc.is_active = False

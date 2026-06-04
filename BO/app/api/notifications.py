@@ -15,6 +15,18 @@ from app.utils.tenant_context import get_current_tenant_id
 router = APIRouter()
 
 
+def _iso_utc(dt: datetime | None) -> str:
+    """Serialize naive UTC DB timestamps with Z so browsers parse correctly."""
+    if dt is None:
+        dt = datetime.utcnow()
+    s = dt.isoformat()
+    if s.endswith("Z"):
+        return s
+    if "+" in s[10:] or "-" in s[10:]:
+        return s
+    return f"{s}Z"
+
+
 @router.get("")
 def get_notifications(
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -47,7 +59,7 @@ def get_notifications(
                 "type": "call_completed",
                 "title": "Call completed",
                 "message": f"Call with {lead_name} completed",
-                "created_at": (c.ended_at or c.started_at or c.created_at).isoformat(),
+                "created_at": _iso_utc(c.ended_at or c.started_at or c.created_at),
                 "link": "/calls",
             })
         elif c.status == "failed":
@@ -56,7 +68,7 @@ def get_notifications(
                 "type": "call_failed",
                 "title": "Call failed",
                 "message": f"Call to {lead_name} did not connect",
-                "created_at": (c.ended_at or c.started_at or c.created_at).isoformat(),
+                "created_at": _iso_utc(c.ended_at or c.started_at or c.created_at),
                 "link": "/calls",
             })
         elif c.status == "no_answer":
@@ -65,7 +77,7 @@ def get_notifications(
                 "type": "call_no_answer",
                 "title": "No answer",
                 "message": f"{lead_name} did not answer",
-                "created_at": (c.ended_at or c.started_at or c.created_at).isoformat(),
+                "created_at": _iso_utc(c.ended_at or c.started_at or c.created_at),
                 "link": "/calls",
             })
 
@@ -87,7 +99,7 @@ def get_notifications(
                 "type": "campaign_started",
                 "title": "Campaign running",
                 "message": f"{camp.name} is making calls",
-                "created_at": (camp.started_at or camp.updated_at).isoformat(),
+                "created_at": _iso_utc(camp.started_at or camp.updated_at),
                 "link": "/campaigns",
             })
 

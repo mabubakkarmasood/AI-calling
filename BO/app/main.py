@@ -20,6 +20,8 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
+# Stripe SDK logs every API call at INFO (including expected 400s for stale customer ids).
+logging.getLogger("stripe").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
@@ -187,7 +189,15 @@ _cors_mw_kwargs: dict = {
     "allow_origins": _cors_origins,
     "allow_credentials": True,
     "allow_methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    "allow_headers": ["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
+    "allow_headers": [
+        "Authorization",
+        "Content-Type",
+        "Accept",
+        "Origin",
+        "X-Requested-With",
+        "Cache-Control",
+        "Pragma",
+    ],
     "expose_headers": ["Retry-After", "X-Request-Id"],
 }
 _cors_regex = (settings.CORS_ALLOW_ORIGIN_REGEX or "").strip()

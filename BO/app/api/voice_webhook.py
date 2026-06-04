@@ -176,25 +176,30 @@ async def status_callback(request: Request, call_id: str = Query("")):
         }
         new_status = status_map.get(call_status, call.status)
 
-        # Handle voicemail detection
-        if answered_by == "machine_start":
-            new_status = "voicemail"
-            logger.info(f"Call {call_id} went to voicemail")
-
-        call.status = new_status
-
         if call_status == "answered" and not call.started_at:
             call.started_at = datetime.utcnow()
 
-        if call_status == "completed":
-            call.ended_at = datetime.utcnow()
-            if call_duration:
-                call.duration = int(call_duration)
+        if answered_by == "machine_start":
+            new_status = "voicemail"
+            call.status = "voicemail"
+            logger.info(f"Call {call_id} went to voicemail")
+        elif call_status in ("completed", "busy", "no-answer", "failed", "canceled"):
+            from app.services.call_reconcile import apply_terminal_status_from_twilio
 
-        # Update lead status on terminal call states
+            dur = int(call_duration) if call_duration else None
+            apply_terminal_status_from_twilio(call, call_status, dur)
+            new_status = call.status
+        else:
+            call.status = new_status
+            new_status = call.status
+
+        # Update lead on terminal call states
         if call_status in ("completed", "busy", "no-answer", "failed", "canceled") and call.lead_id:
             lead = db.query(Lead).filter(Lead.id == call.lead_id).first()
             if lead:
+                lead.last_called_at = datetime.utcnow()
+                if (lead.call_attempts or 0) < 1:
+                    lead.call_attempts = 1
                 if new_status == "voicemail":
                     lead.status = "no_answer"
                 elif new_status in ("no_answer", "busy"):
@@ -345,6 +350,20 @@ async def inbound_call(request: Request):
     <Hangup/>
 </Response>""")
 
+        inbound_mode = getattr(tenant, "inbound_mode", "straight_ai") or "straight_ai"
+        use_ivr = inbound_mode == "ivr" and bool(tenant.inbound_ivr_options)
+        voice_feature = "ivr_mode" if use_ivr else "inbound_calling"
+        from app.services.feature_usage_registry import FeatureUsageRegistry
+
+        allowed, limit_msg, _, _ = FeatureUsageRegistry(db).check_allowed(tenant.id, voice_feature)
+        if not allowed:
+            logger.warning("inbound_call: limit reached tenant=%s feature=%s", tenant.id, voice_feature)
+            return _xml_response("""<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <Say>We are unable to take your call at this time. Please try again later. Goodbye.</Say>
+    <Hangup/>
+</Response>""")
+
         # Match caller to existing lead
         lead = None
         norm_caller = _normalize_phone(caller_number)
@@ -379,7 +398,17 @@ async def inbound_call(request: Request):
 
         call_id = str(call.id)
         tenant_id = str(tenant.id)
-        inbound_mode = getattr(tenant, "inbound_mode", "straight_ai") or "straight_ai"
+
+        try:
+            from app.services.usage_service import UsageService
+
+            UsageService(db).increment_calls(
+                tenant.id,
+                direction="inbound",
+                ivr=(inbound_mode == "ivr" and bool(tenant.inbound_ivr_options)),
+            )
+        except Exception as _ue:
+            logger.warning("inbound_call: failed to increment call usage: %s", _ue)
 
         if inbound_mode == "ivr" and tenant.inbound_ivr_options:
             # Build IVR menu from tenant config

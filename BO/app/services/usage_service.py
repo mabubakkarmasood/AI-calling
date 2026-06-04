@@ -1,18 +1,11 @@
 """
-Usage tracking service for subscription plan limits.
+Usage tracking facade — delegates to FeatureUsageRegistry (single source of truth).
 
-Priority order for reading limits:
-  1. tenant.subscription_plan_snapshot  – frozen copy taken at purchase time
-     (changing a package does NOT affect existing subscribers)
-  2. live plan from DB
-  3. PLANS_FALLBACK hard-codes
-
-For feature-level limits (builder_line_items / feature_limits), we look for a
-matching feature_key and use its data_limit value.
+Legacy callers import UsageService; all measure/limit/increment paths use the registry.
 """
 import logging
 from datetime import datetime
-from typing import Optional, Tuple
+from typing import Literal, Optional, Tuple
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -20,27 +13,21 @@ from sqlalchemy.orm import Session
 from app.api.billing import PLANS_FALLBACK, _get_plans_dict
 from app.models.tenant import Tenant
 from app.models.tenant_usage import TenantUsage
-from app.models.user import User
-from app.utils.full_platform import user_has_full_platform_access
 from app.utils.plan_limits import (
     effective_max_calls_per_month,
     effective_max_documents,
+    feature_limit_unit,
     get_feature_limit_from_plan,
+    is_minute_metered_voice,
 )
 
 logger = logging.getLogger(__name__)
 
 
 def _resolve_plan_data(tenant: Tenant, db: Session) -> dict:
-    """
-    Return the effective plan dict for a tenant.
-    Uses the frozen snapshot when available so that admin edits to a package
-    do not retroactively change what existing subscribers are entitled to.
-    """
     snap = tenant.subscription_plan_snapshot
     if snap and isinstance(snap, dict) and snap.get("plan_slug"):
         return snap
-
     plans = _get_plans_dict(db)
     return plans.get(
         tenant.subscription_plan,
@@ -49,20 +36,19 @@ def _resolve_plan_data(tenant: Tenant, db: Session) -> dict:
 
 
 class UsageService:
-    """Service for tracking and enforcing subscription plan limits."""
+    """Facade over FeatureUsageRegistry for backward-compatible imports."""
 
     def __init__(self, db: Session):
         self.db = db
 
-    def _tenant_bypasses_subscription_limits(self, tenant_id: UUID) -> bool:
-        """Any tenant user with full platform access skips plan caps."""
-        users = self.db.query(User).filter(User.tenant_id == tenant_id).all()
-        return any(user_has_full_platform_access(u) for u in users)
+    def _registry(self):
+        from app.services.feature_usage_registry import FeatureUsageRegistry
+
+        return FeatureUsageRegistry(self.db)
 
     def get_current_month_usage(self, tenant_id: UUID) -> TenantUsage:
-        """Get or create usage record for current month."""
+        """Legacy month row (kept for code that reads TenantUsage directly). Synced from entitlement."""
         month_year = datetime.utcnow().strftime("%Y-%m")
-
         usage = (
             self.db.query(TenantUsage)
             .filter(
@@ -71,7 +57,6 @@ class UsageService:
             )
             .first()
         )
-
         if not usage:
             usage = TenantUsage(
                 tenant_id=tenant_id,
@@ -79,169 +64,94 @@ class UsageService:
                 calls_count=0,
                 documents_count=0,
                 tokens_used=0,
+                feature_usage_counts={},
             )
             self.db.add(usage)
             self.db.commit()
             self.db.refresh(usage)
-
+        tenant = self.db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        if tenant:
+            agg = self._registry().get_usage_aggregates(tenant)
+            usage.calls_count = int(agg["calls_used"])
+            usage.documents_count = int(agg["documents_used"])
+            usage.tokens_used = int(agg["tokens_used"])
+            usage.feature_usage_counts = dict(agg.get("feature_usage_counts") or {})
         return usage
 
     def check_call_limit(
         self, tenant_id: UUID
     ) -> Tuple[bool, Optional[str], Optional[int], Optional[int]]:
-        """
-        Check if tenant can make more calls.
-        Uses frozen snapshot first so plan edits don't affect existing subscribers.
-        Returns: (allowed, error_message, current_usage, limit)
-        """
-        tenant = self.db.query(Tenant).filter(Tenant.id == tenant_id).first()
-        if not tenant:
-            return False, "Tenant not found", None, None
-
-        usage = self.get_current_month_usage(tenant_id)
-        current_count = usage.calls_count
-        if self._tenant_bypasses_subscription_limits(tenant_id):
-            return True, None, current_count, None
-
-        plan = _resolve_plan_data(tenant, self.db)
-        max_calls = effective_max_calls_per_month(plan)
-
-        if max_calls > 0 and current_count >= max_calls:
-            return (
-                False,
-                (
-                    f"Your monthly call limit has been reached "
-                    f"({current_count}/{max_calls} calls used). "
-                    "Please upgrade your plan to continue making calls."
-                ),
-                current_count,
-                max_calls,
-            )
-
-        return True, None, current_count, max_calls
+        return self._registry().check_call_limit(tenant_id)
 
     def check_document_limit(
         self, tenant_id: UUID
     ) -> Tuple[bool, Optional[str], Optional[int], Optional[int]]:
-        """
-        Check if tenant can upload more documents.
-        Uses frozen snapshot first so plan edits don't affect existing subscribers.
-        Returns: (allowed, error_message, current_usage, limit)
-        """
-        tenant = self.db.query(Tenant).filter(Tenant.id == tenant_id).first()
-        if not tenant:
-            return False, "Tenant not found", None, None
-
-        usage = self.get_current_month_usage(tenant_id)
-        current_count = usage.documents_count
-        if self._tenant_bypasses_subscription_limits(tenant_id):
-            return True, None, current_count, None
-
-        plan = _resolve_plan_data(tenant, self.db)
-        max_documents = effective_max_documents(plan)
-
-        if max_documents > 0 and current_count >= max_documents:
-            return (
-                False,
-                (
-                    f"Your document limit has been reached "
-                    f"({current_count}/{max_documents} documents). "
-                    "Please upgrade your plan to upload more documents."
-                ),
-                current_count,
-                max_documents,
-            )
-
-        return True, None, current_count, max_documents
+        return self._registry().check_document_limit(tenant_id)
 
     def check_feature_limit(
-        self, tenant_id: UUID, feature_key: str, current_usage: int
+        self,
+        tenant_id: UUID,
+        feature_key: str,
+        current_usage: Optional[int] = None,
     ) -> Tuple[bool, Optional[str], int, Optional[int]]:
-        """
-        Generic per-feature limit check (leads, campaigns, messages, etc.).
-        Returns: (allowed, error_message, current_usage, limit)
-        """
-        tenant = self.db.query(Tenant).filter(Tenant.id == tenant_id).first()
-        if not tenant:
-            return False, "Tenant not found", current_usage, None
+        return self._registry().check_allowed(
+            tenant_id,
+            feature_key,
+            current_override=current_usage,
+        )
 
-        if self._tenant_bypasses_subscription_limits(tenant_id):
-            return True, None, current_usage, None
+    def increment_feature_usage_json(self, tenant_id: UUID, feature_key: str, delta: int = 1) -> None:
+        self._registry().increment_json_counter(tenant_id, feature_key, delta)
 
-        plan = _resolve_plan_data(tenant, self.db)
-        limit = get_feature_limit_from_plan(plan, feature_key)
-
-        if limit is not None and current_usage >= limit:
-            label = feature_key.replace("_", " ").title()
-            return (
-                False,
-                (
-                    f"Your monthly {label} limit has been reached "
-                    f"({current_usage}/{limit}). "
-                    "Please upgrade your plan to continue."
-                ),
-                current_usage,
-                limit,
+    def increment_calls(
+        self,
+        tenant_id: UUID,
+        count: int = 1,
+        direction: Literal["outbound", "inbound"] = "outbound",
+        *,
+        ivr: bool = False,
+    ) -> None:
+        if count == 0:
+            return
+        try:
+            self._registry().increment_voice(
+                tenant_id,
+                direction=direction,
+                ivr=ivr,
+                count=count,
             )
-
-        return True, None, current_usage, limit
-
-    def increment_calls(self, tenant_id: UUID, count: int = 1):
-        """Increment call count for current month."""
-        try:
-            usage = self.get_current_month_usage(tenant_id)
-            usage.calls_count += count
-            usage.updated_at = datetime.utcnow()
-            self.db.commit()
-            logger.info(f"Incremented calls for tenant {tenant_id}: {usage.calls_count}")
         except Exception as e:
-            logger.error(f"Failed to increment calls for tenant {tenant_id}: {e}")
+            logger.error("Failed to increment calls for tenant %s: %s", tenant_id, e)
             self.db.rollback()
             raise
 
-    def increment_documents(self, tenant_id: UUID, count: int = 1):
-        """Increment document count for current month."""
+    def increment_documents(self, tenant_id: UUID, count: int = 1) -> None:
         try:
-            usage = self.get_current_month_usage(tenant_id)
-            usage.documents_count += count
-            usage.updated_at = datetime.utcnow()
-            self.db.commit()
-            logger.info(f"Incremented documents for tenant {tenant_id}: {usage.documents_count}")
+            self._registry().increment_documents(tenant_id, count)
         except Exception as e:
-            logger.error(f"Failed to increment documents for tenant {tenant_id}: {e}")
+            logger.error("Failed to increment documents for tenant %s: %s", tenant_id, e)
             self.db.rollback()
             raise
 
-    def increment_tokens(self, tenant_id: UUID, tokens: int):
-        """Increment token usage for current month."""
+    def increment_tokens(self, tenant_id: UUID, tokens: int) -> None:
         try:
-            usage = self.get_current_month_usage(tenant_id)
-            usage.tokens_used += tokens
-            usage.updated_at = datetime.utcnow()
-            self.db.commit()
-            logger.debug(f"Incremented tokens for tenant {tenant_id}: {usage.tokens_used}")
+            self._registry().increment_tokens(tenant_id, tokens)
         except Exception as e:
-            logger.error(f"Failed to increment tokens for tenant {tenant_id}: {e}")
+            logger.error("Failed to increment tokens for tenant %s: %s", tenant_id, e)
             self.db.rollback()
             raise
 
     def get_usage_summary(self, tenant_id: UUID) -> dict:
-        """
-        Get current month usage summary with limits.
-        Uses frozen snapshot when available so limits reflect what was
-        purchased, not what the package looks like today.
-        """
         tenant = self.db.query(Tenant).filter(Tenant.id == tenant_id).first()
         if not tenant:
             return {}
 
         plan = _resolve_plan_data(tenant, self.db)
-        usage = self.get_current_month_usage(tenant_id)
-
+        reg = self._registry()
+        agg = reg.get_usage_aggregates(tenant)
         max_calls = effective_max_calls_per_month(plan)
         max_docs = effective_max_documents(plan)
 
-        # Per-feature limits from builder_line_items
         feature_limits_summary: dict = {}
         for item in plan.get("builder_line_items") or []:
             fk = item.get("feature_key")
@@ -263,28 +173,43 @@ class UsageService:
             else "live"
         )
 
+        docs_used = int(agg["documents_used"])
+        minute_outbound = is_minute_metered_voice(plan, "outbound_calling")
+        if minute_outbound:
+            calls_used = int(reg.measure_usage(tenant, "outbound_calling"))
+            lim_min = get_feature_limit_from_plan(plan, "outbound_calling") or 0
+            max_calls = int(lim_min) * 60 if lim_min > 0 else 0
+            calls_unit = "seconds"
+            limit_minutes = int(lim_min) if lim_min > 0 else None
+        else:
+            calls_used = int(agg["calls_used"])
+            calls_unit = "calls"
+            limit_minutes = None
         return {
             "plan": tenant.subscription_plan,
-            "entitlement_id": (
-                str(tenant.subscription_entitlement_id)
-                if tenant.subscription_entitlement_id
-                else None
+            "entitlement_id": agg.get("entitlement_id") or (
+                str(tenant.subscription_entitlement_id) if tenant.subscription_entitlement_id else None
             ),
+            "period_started_at": agg.get("period_started_at"),
+            "period_ends_at": agg.get("period_ends_at"),
             "limit_source": source,
             "calls": {
-                "used": usage.calls_count,
+                "used": calls_used,
                 "limit": max_calls,
-                "remaining": max(0, max_calls - usage.calls_count) if max_calls > 0 else None,
+                "unit": calls_unit,
+                "limit_minutes": limit_minutes,
+                "remaining": max(0, max_calls - calls_used) if max_calls > 0 else None,
             },
             "documents": {
-                "used": usage.documents_count,
+                "used": docs_used,
                 "limit": max_docs,
-                "remaining": max(0, max_docs - usage.documents_count) if max_docs > 0 else None,
+                "remaining": max(0, max_docs - docs_used) if max_docs > 0 else None,
             },
             "tokens": {
-                "used": usage.tokens_used,
+                "used": int(agg["tokens_used"]),
                 "limit": None,
             },
+            "features": agg.get("features") or {},
             "feature_limits": feature_limits_summary,
-            "month": usage.month_year,
+            "month": datetime.utcnow().strftime("%Y-%m"),
         }

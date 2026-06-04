@@ -3,7 +3,19 @@ API endpoints for CRM integrations: Zoho, Salesforce, HubSpot, Brevo, Apollo.
 Each CRM has: auth-url / callback / status / disconnect / sync-leads / push-lead.
 Also includes integration analytics endpoints.
 """
+import logging
 from uuid import UUID
+
+logger = logging.getLogger(__name__)
+
+
+def _inc(db, tenant_id, key: str, delta: int = 1) -> None:
+    """Silently increment a JSON usage counter; never raises."""
+    try:
+        from app.services.usage_service import UsageService
+        UsageService(db).increment_feature_usage_json(tenant_id, key, delta)
+    except Exception as _e:
+        logger.warning("crm usage increment (%s): %s", key, _e)
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -148,7 +160,9 @@ async def zoho_push_lead(
     if not tenant or not tenant.zoho_credentials_encrypted:
         raise HTTPException(status_code=400, detail="Zoho CRM not connected")
     try:
-        return await ZohoCRMService.push_lead(tenant.zoho_credentials_encrypted, data.model_dump())
+        result = await ZohoCRMService.push_lead(tenant.zoho_credentials_encrypted, data.model_dump())
+        _inc(db, tenant_id, "crm_zoho")
+        return result
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Zoho API error: {str(e)}")
 
@@ -270,7 +284,9 @@ async def salesforce_push_lead(
     if not tenant or not tenant.salesforce_credentials_encrypted:
         raise HTTPException(status_code=400, detail="Salesforce not connected")
     try:
-        return await SalesforceCRMService.push_lead(tenant.salesforce_credentials_encrypted, data.model_dump())
+        result = await SalesforceCRMService.push_lead(tenant.salesforce_credentials_encrypted, data.model_dump())
+        _inc(db, tenant_id, "crm_salesforce")
+        return result
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Salesforce API error: {str(e)}")
 
@@ -391,7 +407,9 @@ async def hubspot_push_contact(
     if not tenant or not tenant.hubspot_credentials_encrypted:
         raise HTTPException(status_code=400, detail="HubSpot not connected")
     try:
-        return await HubSpotCRMService.push_contact(tenant.hubspot_credentials_encrypted, data.model_dump())
+        result = await HubSpotCRMService.push_contact(tenant.hubspot_credentials_encrypted, data.model_dump())
+        _inc(db, tenant_id, "crm_hubspot")
+        return result
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"HubSpot API error: {str(e)}")
 
@@ -479,7 +497,9 @@ async def brevo_push_contact(
     if not tenant or not tenant.brevo_api_key_encrypted:
         raise HTTPException(status_code=400, detail="Brevo not connected")
     try:
-        return await BrevoCRMService.push_contact(tenant.brevo_api_key_encrypted, data.model_dump())
+        result = await BrevoCRMService.push_contact(tenant.brevo_api_key_encrypted, data.model_dump())
+        _inc(db, tenant_id, "crm_brevo")
+        return result
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Brevo API error: {str(e)}")
 
@@ -567,7 +587,9 @@ async def apollo_push_contact(
     if not tenant or not tenant.apollo_api_key_encrypted:
         raise HTTPException(status_code=400, detail="Apollo.io not connected")
     try:
-        return await ApolloCRMService.push_contact(tenant.apollo_api_key_encrypted, data.model_dump())
+        result = await ApolloCRMService.push_contact(tenant.apollo_api_key_encrypted, data.model_dump())
+        _inc(db, tenant_id, "crm_apollo")
+        return result
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Apollo API error: {str(e)}")
 
@@ -583,7 +605,9 @@ async def apollo_enrich_person(
     if not tenant or not tenant.apollo_api_key_encrypted:
         raise HTTPException(status_code=400, detail="Apollo.io not connected")
     try:
-        return await ApolloCRMService.enrich_person(tenant.apollo_api_key_encrypted, email)
+        result = await ApolloCRMService.enrich_person(tenant.apollo_api_key_encrypted, email)
+        _inc(db, tenant_id, "crm_apollo")
+        return result
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Apollo API error: {str(e)}")
 

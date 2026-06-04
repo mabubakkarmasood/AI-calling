@@ -2,13 +2,14 @@ import { useEffect, useState, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
   Package, Shield, Check, Loader2, Tag, Lock,
-  CreditCard, ArrowLeft, ChevronDown, Sparkles,
+  CreditCard, ArrowLeft,   Sparkles,
 } from 'lucide-react';
 import { billingApi } from '../services/api';
 import { useAuthStore } from '../store/authStore';
 import PlanFeaturesCategoryPanel from '../components/billing/PlanFeaturesCategoryPanel';
 import PlanPeriodPriceBreakdown from '../components/billing/PlanPeriodPriceBreakdown';
 import toast from 'react-hot-toast';
+import { fetchBillingPlansCached } from '../utils/billingPlansCache';
 
 /* ── Types ──────────────────────────────────────────────── */
 
@@ -129,25 +130,13 @@ function couponAppliedSummaryLine(
   return `"${result.promo_name ?? 'Code'}" applied`;
 }
 
-/* ── Fallback – Elements flow removed; this placeholder keeps the file boundary clean ── */
-function CheckoutForm({ plan: _p, allPlans: _a, billingCatalog: _b }: { plan: PlanDisplay; allPlans: PlanDisplay[]; billingCatalog?: number[] }) {
-  // Elements flow removed. This component is never rendered (hostedCheckoutAvailable is always true).
-  return null;
-}
-
-/* ── Fallback checkout form when Stripe keys aren't configured ── */
-
-function CheckoutFormNoStripe({
+/** Developer / QA only — activate package without Stripe (BILLING_BYPASS_EMAILS). */
+function DevBypassCheckout({
   plan,
-  allPlans,
   billingCatalog,
-  devBypass = false,
 }: {
   plan: PlanDisplay;
-  allPlans: PlanDisplay[];
   billingCatalog?: number[];
-  /** Developer / QA: activate package without Stripe (see backend BILLING_BYPASS_EMAILS). */
-  devBypass?: boolean;
 }) {
   const navigate = useNavigate();
   const updateUser = useAuthStore((s) => s.updateUser);
@@ -164,9 +153,6 @@ function CheckoutFormNoStripe({
   const [couponCode, setCouponCode] = useState('');
   const [couponLoading, setCouponLoading] = useState(false);
   const [couponResult, setCouponResult] = useState<PromoValidationResult | null>(null);
-  const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
-  const [address, setAddress] = useState({ line1: '', line2: '', city: '', state: '', postal: '', country: 'US' });
 
   const baseMonthly = monthlyForCheckoutPlan(plan, billingPeriod);
   const pricePerMonth = couponResult?.valid
@@ -239,7 +225,6 @@ function CheckoutFormNoStripe({
   };
 
   const handleDevActivate = async () => {
-    if (!devBypass) return;
     setDevProcessing(true);
     logCheckoutJourney({
       step: 'subscribe_started',
@@ -298,17 +283,8 @@ function CheckoutFormNoStripe({
             <ArrowLeft className="w-4 h-4" /> Back to Packages
           </button>
           <div className="flex items-center gap-1.5 text-xs text-gray-400">
-            {devBypass ? (
-              <>
-                <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                <span>Developer checkout — no payment</span>
-              </>
-            ) : (
-              <>
-                <Lock className="w-3.5 h-3.5" />
-                <span>Secured by Stripe — 256-bit SSL</span>
-              </>
-            )}
+            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+            <span>Developer checkout — no payment</span>
           </div>
         </div>
       </div>
@@ -327,6 +303,7 @@ function CheckoutFormNoStripe({
               features={plan.features}
               feature_limits={plan.feature_limits}
               density="checkout"
+              billingPeriodMonths={billingPeriod}
             />
 
             <PlanPeriodPriceBreakdown
@@ -426,211 +403,81 @@ function CheckoutFormNoStripe({
             </div>
           </div>
 
-          {/* ── RIGHT COLUMN: Payment Form ────────────────── */}
+          {/* ── RIGHT: developer activate ────────────────── */}
           <div className="lg:col-span-3">
-            {devBypass ? (
-              <div className="rounded-2xl border border-amber-200/80 dark:border-amber-800/50 bg-gradient-to-br from-amber-50/90 via-white to-white dark:from-amber-950/30 dark:via-gray-900 dark:to-gray-900 shadow-xl ring-1 ring-amber-200/50 dark:ring-amber-900/30 p-5 sm:p-8 space-y-6">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400 mb-1">
-                    Developer
-                  </p>
-                  <h2 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                    <Sparkles className="w-6 h-6 text-amber-500 shrink-0" />
-                    Activate without payment
-                  </h2>
-                  <p className="mt-2 text-sm text-gray-600 dark:text-gray-400 leading-relaxed">
-                    Your login is on the billing bypass list. You can assign this package to your workspace without Stripe. No
-                    card and no invoice are created.
-                  </p>
-                </div>
-                <div className="rounded-xl border border-amber-100 dark:border-amber-900/40 bg-white/80 dark:bg-gray-950/40 p-4 text-xs text-gray-600 dark:text-gray-400">
-                  List price is shown for reference only; your tenant is upgraded the same way as a paid subscription for feature limits.
-                </div>
-                <button
-                  type="button"
-                  onClick={handleDevActivate}
-                  disabled={devProcessing}
-                  className="w-full py-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-semibold text-sm transition flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20"
-                >
-                  {devProcessing ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Activating…
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4" />
-                      Activate package
-                    </>
-                  )}
-                </button>
-              </div>
-            ) : (
-            <div className="rounded-2xl border border-gray-200/70 dark:border-gray-700/70 bg-white dark:bg-gray-800/95 shadow-xl shadow-indigo-100/20 dark:shadow-none ring-1 ring-gray-200/60 dark:ring-gray-700/50 p-5 sm:p-6 space-y-5">
+            <div className="rounded-2xl border border-amber-200/80 dark:border-amber-800/50 bg-gradient-to-br from-amber-50/90 via-white to-white dark:from-amber-950/30 dark:via-gray-900 dark:to-gray-900 shadow-xl ring-1 ring-amber-200/50 dark:ring-amber-900/30 p-5 sm:p-8 space-y-6">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-gray-400 mb-1">Payment details</p>
-                <h2 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white">Complete your order</h2>
-              </div>
-
-              {/* Stripe not configured banner */}
-              <div className="rounded-xl border border-amber-200 dark:border-amber-700/50 bg-amber-50 dark:bg-amber-900/20 p-4">
-                <p className="text-sm font-medium text-amber-800 dark:text-amber-200">Stripe payment keys are not configured yet.</p>
-                <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
-                  Add your Stripe publishable and secret keys in the .env file and restart the backend to enable payments.
+                <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400 mb-1">
+                  Developer
+                </p>
+                <h2 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                  <Sparkles className="w-6 h-6 text-amber-500 shrink-0" />
+                  Activate without payment
+                </h2>
+                <p className="mt-2 text-sm text-gray-600 dark:text-gray-400 leading-relaxed">
+                  Your login is on the billing bypass list. You can assign this package to your workspace without Stripe. No
+                  card and no invoice are created.
                 </p>
               </div>
-
-              {/* Personal info */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">Full name *</label>
-                  <input
-                    type="text"
-                    value={fullName}
-                    onChange={(e) => {
-                      const v = e.target.value.replace(/[^a-zA-Z\s.\-']/g, '');
-                      setFullName(v);
-                    }}
-                    onKeyDown={(e) => { if (/\d/.test(e.key)) e.preventDefault(); }}
-                    placeholder="John Doe"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">Email *</label>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="john@company.com"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                  />
-                </div>
+              <div className="rounded-xl border border-amber-100 dark:border-amber-900/40 bg-white/80 dark:bg-gray-950/40 p-4 text-xs text-gray-600 dark:text-gray-400">
+                List price is shown for reference only; your tenant is upgraded the same way as a paid subscription for feature limits.
               </div>
-
-              {/* Card fields (placeholder inputs) */}
-              <div className="space-y-4">
-                <h3 className="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
-                  <CreditCard className="w-4 h-4 text-indigo-500" /> Card information
-                </h3>
-                <div className="rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-                  <div className="px-3.5 py-3 bg-white dark:bg-gray-900">
-                    <input type="text" disabled placeholder="1234 1234 1234 1234" className="w-full bg-transparent text-sm text-gray-400 outline-none cursor-not-allowed" />
-                  </div>
-                  <div className="flex border-t border-gray-200 dark:border-gray-700">
-                    <div className="flex-1 px-3.5 py-3 border-r border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
-                      <input type="text" disabled placeholder="MM / YY" className="w-full bg-transparent text-sm text-gray-400 outline-none cursor-not-allowed" />
-                    </div>
-                    <div className="flex-1 px-3.5 py-3 bg-white dark:bg-gray-900">
-                      <input type="text" disabled placeholder="CVC" className="w-full bg-transparent text-sm text-gray-400 outline-none cursor-not-allowed" />
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Billing address */}
-              <div className="space-y-4">
-                <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Billing address</h3>
-                <input
-                  type="text"
-                  placeholder="Address line 1 *"
-                  value={address.line1}
-                  onChange={(e) => setAddress((a) => ({ ...a, line1: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                />
-                <input
-                  type="text"
-                  placeholder="Address line 2 (optional)"
-                  value={address.line2}
-                  onChange={(e) => setAddress((a) => ({ ...a, line2: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                />
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  <input
-                    type="text"
-                    placeholder="City *"
-                    value={address.city}
-                    onChange={(e) => {
-                      const v = e.target.value.replace(/[^a-zA-Z\s.\-']/g, '');
-                      setAddress((a) => ({ ...a, city: v }));
-                    }}
-                    onKeyDown={(e) => { if (/\d/.test(e.key)) e.preventDefault(); }}
-                    className="px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                  />
-                  <input
-                    type="text"
-                    placeholder="State / Province"
-                    value={address.state}
-                    onChange={(e) => {
-                      const v = e.target.value.replace(/[^a-zA-Z\s.\-']/g, '');
-                      setAddress((a) => ({ ...a, state: v }));
-                    }}
-                    onKeyDown={(e) => { if (/\d/.test(e.key)) e.preventDefault(); }}
-                    className="px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Postal / ZIP *"
-                    value={address.postal}
-                    onChange={(e) => setAddress((a) => ({ ...a, postal: e.target.value }))}
-                    className="px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                  />
-                </div>
-                <select
-                  value={address.country}
-                  onChange={(e) => setAddress((a) => ({ ...a, country: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 outline-none"
-                >
-                  <option value="US">United States</option>
-                  <option value="GB">United Kingdom</option>
-                  <option value="CA">Canada</option>
-                  <option value="AU">Australia</option>
-                  <option value="DE">Germany</option>
-                  <option value="FR">France</option>
-                  <option value="IN">India</option>
-                  <option value="PK">Pakistan</option>
-                  <option value="AE">UAE</option>
-                  <option value="SA">Saudi Arabia</option>
-                  <option value="SG">Singapore</option>
-                  <option value="NL">Netherlands</option>
-                  <option value="IT">Italy</option>
-                  <option value="ES">Spain</option>
-                  <option value="BR">Brazil</option>
-                  <option value="MX">Mexico</option>
-                  <option value="JP">Japan</option>
-                  <option value="KR">South Korea</option>
-                  <option value="SE">Sweden</option>
-                  <option value="NO">Norway</option>
-                  <option value="CH">Switzerland</option>
-                </select>
-              </div>
-
-              {/* Submit (disabled) */}
               <button
                 type="button"
-                disabled
-                className="w-full py-3.5 rounded-xl bg-gray-300 dark:bg-gray-700 text-white font-semibold text-sm cursor-not-allowed flex items-center justify-center gap-2.5"
+                onClick={handleDevActivate}
+                disabled={devProcessing}
+                className="w-full py-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-semibold text-sm transition flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20"
               >
-                <Lock className="w-4 h-4" />
-                Complete Order — ${totalDue.toFixed(2)}
+                {devProcessing ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Activating…
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    Activate package
+                  </>
+                )}
               </button>
-
-              {/* Trust badges */}
-              <div className="flex items-center justify-center gap-4 pt-2">
-                <div className="flex items-center gap-1.5 text-xs text-gray-400">
-                  <Shield className="w-3.5 h-3.5" /> PCI Compliant
-                </div>
-                <div className="flex items-center gap-1.5 text-xs text-gray-400">
-                  <Lock className="w-3.5 h-3.5" /> 256-bit SSL
-                </div>
-                <div className="flex items-center gap-1.5 text-xs text-gray-400">
-                  <CreditCard className="w-3.5 h-3.5" /> Powered by Stripe
-                </div>
-              </div>
             </div>
-            )}
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function CheckoutStripeUnavailable({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  const navigate = useNavigate();
+  return (
+    <div className="flex flex-col items-center justify-center min-h-screen gap-4 px-6 text-center">
+      <CreditCard className="w-12 h-12 text-amber-500" />
+      <p className="text-gray-600 dark:text-gray-300 max-w-md">{message}</p>
+      <p className="text-sm text-gray-500 dark:text-gray-400 max-w-md">
+        Paid checkout uses Stripe Hosted Checkout — you continue on stripe.com to enter your card.
+      </p>
+      <div className="flex gap-3">
+        <button
+          type="button"
+          onClick={onRetry}
+          className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 transition-colors"
+        >
+          Retry
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate('/billing')}
+          className="px-4 py-2 rounded-xl border border-gray-300 text-sm font-medium hover:bg-gray-50 dark:border-gray-600 dark:hover:bg-gray-800"
+        >
+          Back to Packages
+        </button>
       </div>
     </div>
   );
@@ -829,6 +676,7 @@ function HostedStripeCheckout({
               feature_limits={plan.feature_limits}
               density="checkout"
               expanded
+              billingPeriodMonths={billingPeriod ?? plan.billing_period_months ?? 1}
               className="flex-1 min-h-0 shadow-md shadow-gray-200/30 dark:shadow-none"
             />
           </div>
@@ -1044,10 +892,13 @@ export default function CheckoutPage() {
   const navigate = useNavigate();
   const planSlug = searchParams.get('plan') || '';
   const [hostedCheckoutAvailable, setHostedCheckoutAvailable] = useState(false);
+  const [stripeConfigError, setStripeConfigError] = useState<string | null>(null);
   const [plans, setPlans] = useState<PlanDisplay[]>([]);
   const [billingCatalog, setBillingCatalog] = useState<number[] | undefined>(undefined);
   const [bypassEligible, setBypassEligible] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadRetryKey, setLoadRetryKey] = useState(0);
 
   const checkoutCancelled = searchParams.get('cancelled');
   const cancelLoggedRef = useRef(false);
@@ -1065,16 +916,40 @@ export default function CheckoutPage() {
 
   useEffect(() => {
     (async () => {
+      setLoadError(null);
+      setStripeConfigError(null);
+      setLoading(true);
       try {
-        const [bypassRes, keyRes, plansRes] = await Promise.all([
-          billingApi.getCheckoutBypassEligible().catch(() => ({ data: { eligible: false } })),
-          billingApi.getStripeKey().catch(() => ({ data: { publishable_key: '' } })),
-          billingApi.getPlans(),
-        ]);
+        const bypassRes = await billingApi.getCheckoutBypassEligible().catch(() => ({ data: { eligible: false } }));
         setBypassEligible(!!bypassRes.data?.eligible);
-        setHostedCheckoutAvailable(!!(keyRes.data as { hosted_checkout_available?: boolean })?.hosted_checkout_available);
 
-        const rawCat = plansRes.data?.billing_period_months_catalog;
+        let stripeHosted = false;
+        try {
+          const keyRes = await billingApi.getStripeKey();
+          const kd = keyRes.data as {
+            hosted_checkout_available?: boolean;
+            configured?: boolean;
+            pairing_ok?: boolean;
+          };
+          stripeHosted = !!(
+            kd?.hosted_checkout_available ??
+            (kd?.configured && kd?.pairing_ok !== false)
+          );
+          if (!stripeHosted) {
+            setStripeConfigError(
+              'Stripe is not configured on the server. Add STRIPE_SECRET_KEY and STRIPE_PUBLISHABLE_KEY to .env and restart the backend.',
+            );
+          }
+        } catch {
+          setStripeConfigError(
+            'Could not reach the API to verify Stripe. Use the same backend URL for checkout (local: VITE_API_URL=/api with backend on port 8000).',
+          );
+        }
+        setHostedCheckoutAvailable(stripeHosted);
+
+        const plansRes = await fetchBillingPlansCached(loadRetryKey > 0);
+
+        const rawCat = (plansRes.data as { billing_period_months_catalog?: unknown })?.billing_period_months_catalog;
         if (Array.isArray(rawCat) && rawCat.length) {
           setBillingCatalog(rawCat.map((n: unknown) => Number(n)).filter((n: number) => Number.isFinite(n)));
         }
@@ -1098,15 +973,23 @@ export default function CheckoutPage() {
           promotions: Array.isArray(p.promotions) ? p.promotions : [],
         }));
         setPlans(list);
-      } catch {
-        toast.error('Failed to load checkout data');
+      } catch (err: unknown) {
+        const status = (err as { response?: { status?: number } })?.response?.status;
+        const msg =
+          status === 429
+            ? 'Too many requests loading packages. Wait a few seconds and tap Retry.'
+            : 'Failed to load checkout data. Check your connection and try again.';
+        setLoadError(msg);
+        toast.error(msg);
       } finally {
         setLoading(false);
       }
     })();
-  }, []);
+  }, [loadRetryKey]);
 
-  const selectedPlan = plans.find((p) => p.id === planSlug);
+  const selectedPlan = plans.find(
+    (p) => p.id === planSlug || p.id.toLowerCase() === planSlug.toLowerCase(),
+  );
 
   if (loading) {
     return (
@@ -1117,12 +1000,29 @@ export default function CheckoutPage() {
     );
   }
 
-  if (!planSlug || !selectedPlan) {
+  if (loadError && plans.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen gap-4 px-6 text-center">
+        <Package className="w-12 h-12 text-amber-500" />
+        <p className="text-gray-600 dark:text-gray-300 max-w-md">{loadError}</p>
+        <button
+          type="button"
+          onClick={() => setLoadRetryKey((k) => k + 1)}
+          className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 transition-colors"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (!planSlug) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen gap-4">
         <Package className="w-12 h-12 text-gray-300" />
         <p className="text-gray-500">No package selected. Please choose a package first.</p>
         <button
+          type="button"
           onClick={() => navigate(-1)}
           className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 transition-colors"
         >
@@ -1132,12 +1032,37 @@ export default function CheckoutPage() {
     );
   }
 
+  if (!selectedPlan) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen gap-4 px-6 text-center">
+        <Package className="w-12 h-12 text-gray-300" />
+        <p className="text-gray-500">
+          Package &quot;{planSlug}&quot; was not found. It may be unavailable or still loading.
+        </p>
+        <div className="flex gap-3">
+          <button
+            type="button"
+            onClick={() => setLoadRetryKey((k) => k + 1)}
+            className="px-4 py-2 rounded-xl border border-gray-300 text-sm font-medium hover:bg-gray-50 dark:border-gray-600 dark:hover:bg-gray-800"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/billing')}
+            className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 transition-colors"
+          >
+            Browse Packages
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (bypassEligible) {
     return (
-      <CheckoutFormNoStripe
-        devBypass
+      <DevBypassCheckout
         plan={selectedPlan}
-        allPlans={plans}
         billingCatalog={billingCatalog}
       />
     );
@@ -1153,5 +1078,10 @@ export default function CheckoutPage() {
     );
   }
 
-  return <CheckoutFormNoStripe plan={selectedPlan} allPlans={plans} billingCatalog={billingCatalog} />;
+  return (
+    <CheckoutStripeUnavailable
+      message={stripeConfigError || 'Stripe checkout is not available.'}
+      onRetry={() => setLoadRetryKey((k) => k + 1)}
+    />
+  );
 }

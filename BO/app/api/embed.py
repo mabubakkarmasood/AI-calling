@@ -8,8 +8,9 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models.tenant import Tenant
 from app.models.product import Product
+from app.models.tenant import Tenant
+from app.services.product_import import strip_html_text
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,13 @@ Never make up information.""",
                 max_tokens=500,
             )
             answer = response.choices[0].message.content or "I couldn't generate a response. Please try again."
+            try:
+                tokens_used = (response.usage.total_tokens or 0) if response.usage else 0
+                if tokens_used > 0:
+                    from app.services.usage_service import UsageService
+                    UsageService(db).increment_tokens(tenant_id, tokens_used)
+            except Exception as _te:
+                logger.warning("embed chat: failed to increment token usage: %s", _te)
 
         return EmbedChatResponse(answer=answer)
 
@@ -120,18 +128,22 @@ def embed_products(tenant_id: str, db: Session = Depends(get_db)):
         .order_by(Product.sort_order, Product.created_at.desc())
         .all()
     )
-    return [
-        {
-            "id": str(p.id),
-            "name": p.name,
-            "description": p.description,
-            "image_url": p.image_url,
-            "price": float(p.price) if p.price else None,
-            "currency": p.currency,
-            "category": p.category,
-        }
-        for p in products
-    ]
+    result = []
+    for p in products:
+        price = float(p.price) if p.price else None
+        currency = (p.currency or "USD").upper().strip()
+        result.append(
+            {
+                "id": str(p.id),
+                "name": p.name,
+                "description": strip_html_text(p.description) if p.description else None,
+                "image_url": p.image_url,
+                "price": price,
+                "currency": currency,
+                "category": p.category,
+            }
+        )
+    return result
 
 
 @router.post("/whatsapp/start")
@@ -161,16 +173,19 @@ async def embed_whatsapp_start(body: WhatsAppStartRequest, db: Session = Depends
         .limit(10)
         .all()
     )
-    product_dicts = [
-        {
-            "name": p.name,
-            "description": p.description,
-            "image_url": p.image_url,
-            "price": float(p.price) if p.price else None,
-            "currency": p.currency,
-        }
-        for p in products
-    ]
+    product_dicts = []
+    for p in products:
+        price = float(p.price) if p.price else None
+        currency = (p.currency or "USD").upper().strip()
+        product_dicts.append(
+            {
+                "name": p.name,
+                "description": strip_html_text(p.description) if p.description else None,
+                "image_url": p.image_url,
+                "price": price,
+                "currency": currency,
+            }
+        )
 
     try:
         from app.services.whatsapp_service import WhatsAppService

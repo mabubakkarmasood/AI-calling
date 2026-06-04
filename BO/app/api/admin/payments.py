@@ -26,7 +26,8 @@ API call fails.
 """
 import hashlib
 import logging
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timezone
 from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
@@ -46,6 +47,36 @@ from app.utils.name_split import split_full_name
 settings = get_settings()
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Short TTL cache so admin Usage log / Payments do not block the single uvicorn worker
+# with hundreds of sequential Stripe API calls on every page load.
+_STRIPE_INVOICES_CACHE: Dict[str, Any] = {"expires": 0.0, "payload": None, "sig": ""}
+_STRIPE_REFUNDS_CACHE: Dict[str, Any] = {"expires": 0.0, "payload": None}
+_STRIPE_MISSING_CUSTOMERS: Dict[str, float] = {}  # customer_id -> skip-until unix time
+_STRIPE_CACHE_TTL_SEC = 90
+_STRIPE_MISSING_CUSTOMER_TTL_SEC = 3600
+_MAX_STRIPE_CUSTOMERS_PER_SYNC = 80
+_PER_CUSTOMER_STRIPE_TIMEOUT_SEC = 8
+
+
+def _stripe_missing_customer_skip_set() -> set:
+    now = time.time()
+    expired = [cid for cid, until in _STRIPE_MISSING_CUSTOMERS.items() if until <= now]
+    for cid in expired:
+        _STRIPE_MISSING_CUSTOMERS.pop(cid, None)
+    return {cid for cid, until in _STRIPE_MISSING_CUSTOMERS.items() if until > now}
+
+
+def _mark_stripe_customer_missing(customer_id: str) -> None:
+    cid = str(customer_id or "").strip()
+    if cid:
+        _STRIPE_MISSING_CUSTOMERS[cid] = time.time() + _STRIPE_MISSING_CUSTOMER_TTL_SEC
+
+
+def _is_stripe_missing_customer_error(exc: Exception) -> bool:
+    if getattr(exc, "code", None) == "resource_missing" and getattr(exc, "param", None) == "customer":
+        return True
+    return "no such customer" in str(exc).lower()
 
 
 # ---------------------------------------------------------------------------
@@ -142,8 +173,15 @@ def _stripe_obj_to_dict(obj: Any) -> Dict[str, Any]:
 def _normalise_invoice_status(
     inv: Dict[str, Any],
     refund_cents_by_charge_id: Optional[Dict[str, int]] = None,
+    *,
+    include_charge_refund_in_status: bool = True,
 ) -> str:
-    """Map Stripe invoice status (+ refund state) to UI labels."""
+    """Map Stripe invoice status (+ optional refund state on charge) to UI labels.
+
+    When ``include_charge_refund_in_status`` is False (e.g. subscription order Transactions tab),
+    the invoice row reflects **invoice payment** only (Paid / UnPaid / …); refund rows carry
+    Partial Refund / Refunded separately.
+    """
     raw = (inv.get("status") or "").lower()
     paid = bool(inv.get("paid"))
     amount_due = int(inv.get("amount_due") or 0)
@@ -151,20 +189,21 @@ def _normalise_invoice_status(
     amount_remaining = int(inv.get("amount_remaining") or 0)
     auto_advance = inv.get("auto_advance")
 
-    # Refund state from expanded charge, or from Refund.list aggregate (last 100 refunds).
-    charge = inv.get("charge")
-    refunded_cents = 0
-    if isinstance(charge, dict):
-        refunded_cents = int(charge.get("amount_refunded") or 0)
-    else:
-        ch_id = charge if isinstance(charge, str) and charge.startswith("ch_") else None
-        if ch_id and refund_cents_by_charge_id:
-            refunded_cents = int(refund_cents_by_charge_id.get(ch_id, 0))
+    if include_charge_refund_in_status:
+        # Refund state from expanded charge, or from Refund.list aggregate (last 100 refunds).
+        charge = inv.get("charge")
+        refunded_cents = 0
+        if isinstance(charge, dict):
+            refunded_cents = int(charge.get("amount_refunded") or 0)
+        else:
+            ch_id = charge if isinstance(charge, str) and charge.startswith("ch_") else None
+            if ch_id and refund_cents_by_charge_id:
+                refunded_cents = int(refund_cents_by_charge_id.get(ch_id, 0))
 
-    if refunded_cents > 0 and amount_paid > 0:
-        if refunded_cents >= amount_paid:
-            return "Refunded"
-        return "Partial Refund"
+        if refunded_cents > 0 and amount_paid > 0:
+            if refunded_cents >= amount_paid:
+                return "Refunded"
+            return "Partial Refund"
 
     if raw == "paid" or paid:
         # Heuristic: invoices created via Stripe Dashboard ("manual") show as Paid Manually.
@@ -190,6 +229,11 @@ def _normalise_invoice_status(
 
 def _build_charge_refund_totals(stripe_lib) -> Dict[str, int]:
     """Sum succeeded Refund amounts per Charge id (Stripe returns last 100 refunds)."""
+    now = time.time()
+    cached = _STRIPE_REFUNDS_CACHE.get("payload")
+    if cached is not None and now < float(_STRIPE_REFUNDS_CACHE.get("expires") or 0):
+        return dict(cached)
+
     out: Dict[str, int] = {}
     try:
         resp = stripe_lib.Refund.list(limit=100, expand=["data.charge"])
@@ -207,6 +251,9 @@ def _build_charge_refund_totals(stripe_lib) -> Dict[str, int]:
                 out[cid] = out.get(cid, 0) + amt
     except Exception as exc:
         logger.warning("Stripe Refund.list (charge refund totals) failed: %s", exc)
+
+    _STRIPE_REFUNDS_CACHE["payload"] = dict(out)
+    _STRIPE_REFUNDS_CACHE["expires"] = now + _STRIPE_CACHE_TTL_SEC
     return out
 
 
@@ -218,11 +265,30 @@ def collect_invoices_all_tenants(
     max_pages: int = 20,
 ) -> List[Dict[str, Any]]:
     """Paginate Invoice.list per customer (no expand); customers run in parallel for speed."""
+    skip = _stripe_missing_customer_skip_set()
+    ids = [
+        str(c).strip()
+        for c in customer_ids
+        if str(c).strip() and str(c).strip() not in skip
+    ][: _MAX_STRIPE_CUSTOMERS_PER_SYNC]
+    sig = hashlib.sha256(
+        f"{len(ids)}:{limit}:{max_pages}:{','.join(sorted(ids))}".encode("utf-8")
+    ).hexdigest()[:20]
+    now = time.time()
+    if (
+        _STRIPE_INVOICES_CACHE.get("sig") == sig
+        and _STRIPE_INVOICES_CACHE.get("payload") is not None
+        and now < float(_STRIPE_INVOICES_CACHE.get("expires") or 0)
+    ):
+        return list(_STRIPE_INVOICES_CACHE["payload"])
+
     seen: set = set()
     out: List[Dict[str, Any]] = []
     lock = Lock()
 
     def fetch_one(cid: str) -> None:
+        if cid in _stripe_missing_customer_skip_set():
+            return
         starting_after: Optional[str] = None
         for _ in range(max_pages):
             kwargs: Dict[str, Any] = {"customer": cid, "limit": limit}
@@ -230,7 +296,9 @@ def collect_invoices_all_tenants(
                 kwargs["starting_after"] = starting_after
             try:
                 resp = stripe_lib.Invoice.list(**kwargs)
-            except Exception:
+            except Exception as exc:
+                if _is_stripe_missing_customer_error(exc):
+                    _mark_stripe_customer_missing(cid)
                 break
             chunk = getattr(resp, "data", None)
             if chunk is None and isinstance(resp, dict):
@@ -254,8 +322,18 @@ def collect_invoices_all_tenants(
                 break
             starting_after = last_id
 
-    with ThreadPoolExecutor(max_workers=10) as ex:
-        ex.map(fetch_one, list(customer_ids))
+    workers = min(6, max(1, len(ids)))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = [ex.submit(fetch_one, cid) for cid in ids]
+        for fut in futures:
+            try:
+                fut.result(timeout=_PER_CUSTOMER_STRIPE_TIMEOUT_SEC)
+            except FuturesTimeoutError:
+                logger.warning("Stripe Invoice.list timed out for one customer (skipped)")
+
+    _STRIPE_INVOICES_CACHE["payload"] = list(out)
+    _STRIPE_INVOICES_CACHE["sig"] = sig
+    _STRIPE_INVOICES_CACHE["expires"] = now + _STRIPE_CACHE_TTL_SEC
     return out
 
 
@@ -899,6 +977,238 @@ def _transaction_items_from_db(db: Session, *, include_checkout_journey: bool) -
             "created_at": r.created_at.isoformat() + "Z" if r.created_at else None,
         })
     return items
+
+
+def _charge_customer_id(ch: Any) -> Optional[str]:
+    """Resolve Stripe customer id from a Charge object or id string."""
+    if ch is None:
+        return None
+    if isinstance(ch, str):
+        return ch if ch.startswith("cus_") else None
+    if isinstance(ch, dict):
+        c = ch.get("customer")
+        if isinstance(c, str) and c.startswith("cus_"):
+            return c
+        if isinstance(c, dict):
+            cid = c.get("id")
+            if isinstance(cid, str) and cid.startswith("cus_"):
+                return cid
+    return None
+
+
+def subscription_order_transactions_for_tenant(
+    tenant: Tenant,
+    *,
+    order_display_id: str,
+    limit_invoices: int = 60,
+    only_stripe_invoice_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Normalised Stripe rows for admin subscription/order detail → **Transactions** tab.
+
+    Returns invoice rows (one per billing invoice) plus refund rows (one per Refund object)
+    for this Stripe customer. Invoices are filtered to ``tenant.stripe_subscription_id`` when
+    set. Refunds are only included when their charge id appears on one of those listed invoices,
+    so unrelated customer refunds (e.g. from a prior subscription) do not appear here.
+
+    When ``only_stripe_invoice_id`` is set (``in_…``), return only that invoice and its refunds
+    (admin viewing one order row).
+    """
+    stripe_lib = _stripe_client()
+    cid = (tenant.stripe_customer_id or "").strip()
+    rows: List[Dict[str, Any]] = []
+    if not cid.startswith("cus_"):
+        return {
+            "stripe_available": bool(stripe_lib),
+            "error": None if stripe_lib else "Tenant has no Stripe customer id",
+            "rows": [],
+        }
+    if not stripe_lib:
+        return {"stripe_available": False, "error": "Stripe not configured", "rows": []}
+
+    sub_raw = (tenant.stripe_subscription_id or "").strip()
+    sub_filter = sub_raw if sub_raw.startswith("sub_") else None
+
+    try:
+        refund_by_charge = _build_charge_refund_totals(stripe_lib)
+        only_inv = (only_stripe_invoice_id or "").strip()
+        if only_inv.startswith("in_"):
+            inv_obj = stripe_lib.Invoice.retrieve(only_inv, expand=["charge"])
+            inv0 = _stripe_obj_to_dict(inv_obj)
+            c0 = inv0.get("customer")
+            if isinstance(c0, dict):
+                c0 = c0.get("id")
+            if c0 != cid:
+                return {
+                    "stripe_available": True,
+                    "error": "Invoice does not belong to this tenant's Stripe customer",
+                    "rows": [],
+                }
+            inv_data = [inv0]
+        else:
+            inv_params: Dict[str, Any] = {
+                "customer": cid,
+                "limit": max(1, min(limit_invoices, 100)),
+                "expand": ["data.charge"],
+            }
+            if sub_filter:
+                inv_params["subscription"] = sub_filter
+            inv_resp = stripe_lib.Invoice.list(**inv_params)
+            inv_data = getattr(inv_resp, "data", None) or (inv_resp.get("data") if isinstance(inv_resp, dict) else None) or []
+
+        charge_ids_from_invoices: set[str] = set()
+
+        for inv_obj in inv_data:
+            inv = _stripe_obj_to_dict(inv_obj)
+            created = int(inv.get("created") or 0)
+            inv_id = inv.get("id")
+            ch_raw = inv.get("charge")
+            ch_dict: Dict[str, Any] = {}
+            if isinstance(ch_raw, dict):
+                ch_dict = ch_raw
+            elif isinstance(ch_raw, str) and ch_raw.startswith("ch_"):
+                try:
+                    ch_dict = _stripe_obj_to_dict(stripe_lib.Charge.retrieve(ch_raw))
+                except Exception:
+                    ch_dict = {"id": ch_raw}
+
+            ch_id = ch_dict.get("id") if ch_dict.get("id") else (ch_raw if isinstance(ch_raw, str) else None)
+            if isinstance(ch_id, str) and ch_id.startswith("ch_"):
+                charge_ids_from_invoices.add(ch_id)
+            pi_id = inv.get("payment_intent")
+            if isinstance(pi_id, dict):
+                pi_id = pi_id.get("id")
+            if not pi_id and ch_dict:
+                pi_raw = ch_dict.get("payment_intent")
+                if isinstance(pi_raw, str):
+                    pi_id = pi_raw
+                elif isinstance(pi_raw, dict):
+                    pi_id = pi_raw.get("id")
+
+            sub_id = inv.get("subscription")
+            if isinstance(sub_id, dict):
+                sub_id = sub_id.get("id")
+
+            amount_paid = int(inv.get("amount_paid") or 0)
+            curr = (inv.get("currency") or "usd").upper()
+            pay_label = _normalise_invoice_status(inv, refund_by_charge, include_charge_refund_in_status=False)
+
+            bt = ch_dict.get("balance_transaction")
+            bt_id = bt if isinstance(bt, str) else (bt.get("id") if isinstance(bt, dict) else None)
+
+            rows.append(
+                {
+                    "kind": "invoice",
+                    "transaction_type": "Invoice",
+                    "order_id": order_display_id,
+                    "amount": round(amount_paid / 100.0, 2),
+                    "currency": curr,
+                    "order_placed_at": _to_iso_from_unix(created),
+                    "transaction_id": inv_id,
+                    "transaction_date": _to_iso_from_unix(created),
+                    "status": pay_label,
+                    "stripe": {
+                        "customer_id": cid,
+                        "subscription_id": sub_id if isinstance(sub_id, str) else None,
+                        "invoice_id": inv_id,
+                        "charge_id": ch_id if isinstance(ch_id, str) else None,
+                        "payment_intent_id": pi_id if isinstance(pi_id, str) else None,
+                        "refund_id": None,
+                        "balance_transaction_id": bt_id,
+                        "receipt_url": ch_dict.get("receipt_url"),
+                        "hosted_invoice_url": inv.get("hosted_invoice_url"),
+                    },
+                    "_sort_ts": created,
+                }
+            )
+
+        if charge_ids_from_invoices:
+            rf_resp = stripe_lib.Refund.list(limit=100, expand=["data.charge"])
+            rf_data = getattr(rf_resp, "data", None) or (rf_resp.get("data") if isinstance(rf_resp, dict) else None) or []
+        else:
+            rf_data = []
+        for ref_obj in rf_data:
+            rd = _stripe_obj_to_dict(ref_obj)
+            ch = rd.get("charge")
+            chd = _stripe_obj_to_dict(ch) if isinstance(ch, dict) else {}
+            if not chd and isinstance(ch, str) and ch.startswith("ch_"):
+                try:
+                    chd = _stripe_obj_to_dict(stripe_lib.Charge.retrieve(ch))
+                except Exception:
+                    chd = {"id": ch}
+
+            cust = _charge_customer_id(ch if isinstance(ch, dict) else chd)
+            if cust != cid:
+                continue
+
+            ref_id = rd.get("id")
+            if not isinstance(ref_id, str):
+                continue
+            ref_amt = int(rd.get("amount") or 0)
+            ch_amt = int(chd.get("amount") or 0) if chd else 0
+            st_ref = (rd.get("status") or "").lower()
+            created_r = int(rd.get("created") or 0)
+
+            inv_on_ch = chd.get("invoice")
+            inv_id_from_ch = inv_on_ch if isinstance(inv_on_ch, str) else (
+                inv_on_ch.get("id") if isinstance(inv_on_ch, dict) else None
+            )
+            pi_on_ch = chd.get("payment_intent")
+            pi_from_ch = pi_on_ch if isinstance(pi_on_ch, str) else (
+                pi_on_ch.get("id") if isinstance(pi_on_ch, dict) else None
+            )
+            ch_id = chd.get("id") if isinstance(chd.get("id"), str) else (ch if isinstance(ch, str) else None)
+            if not isinstance(ch_id, str) or ch_id not in charge_ids_from_invoices:
+                continue
+            bt = chd.get("balance_transaction")
+            bt_id = bt if isinstance(bt, str) else (bt.get("id") if isinstance(bt, dict) else None)
+
+            if st_ref == "succeeded":
+                if ref_amt > 0 and ch_amt > 0 and ref_amt < ch_amt:
+                    pay_status = "Partial Refund"
+                    txn_type = "Partial refund"
+                else:
+                    pay_status = "Refunded"
+                    txn_type = "Refund"
+            else:
+                pay_status = "Failed"
+                txn_type = "Refund (failed)"
+
+            rows.append(
+                {
+                    "kind": "refund",
+                    "transaction_type": txn_type,
+                    "order_id": order_display_id,
+                    "amount": round(ref_amt / 100.0, 2) if ref_amt else 0.0,
+                    "currency": (rd.get("currency") or chd.get("currency") or "usd").upper(),
+                    "order_placed_at": _to_iso_from_unix(created_r),
+                    "transaction_id": ref_id,
+                    "transaction_date": _to_iso_from_unix(created_r),
+                    "status": pay_status,
+                    "stripe": {
+                        "customer_id": cid,
+                        "subscription_id": None,
+                        "invoice_id": inv_id_from_ch,
+                        "charge_id": ch_id if isinstance(ch_id, str) else None,
+                        "payment_intent_id": pi_from_ch if isinstance(pi_from_ch, str) else None,
+                        "refund_id": ref_id,
+                        "balance_transaction_id": bt_id,
+                        "failure_reason": rd.get("failure_reason"),
+                        "receipt_url": chd.get("receipt_url"),
+                        "hosted_invoice_url": None,
+                    },
+                    "_sort_ts": created_r,
+                }
+            )
+
+        rows.sort(key=lambda r: int(r.get("_sort_ts") or 0), reverse=True)
+        for r in rows:
+            r.pop("_sort_ts", None)
+
+        return {"stripe_available": True, "error": None, "rows": rows}
+    except Exception as exc:
+        logger.warning("subscription_order_transactions_for_tenant: %s", exc)
+        return {"stripe_available": True, "error": str(exc)[:800], "rows": []}
 
 
 def _transactions_merged(db: Session) -> Tuple[List[Dict[str, Any]], str]:

@@ -509,9 +509,13 @@ def narrate_checkout_journey_step(step: str, payload: Dict[str, Any]) -> tuple[s
             body += " A package promotion id was included."
         return "Customer applied a promo or coupon", body
     if step == "going_to_stripe":
+        sid_val = (payload.get("stripe_session_id") or "").strip()
         body = f"They left your site to enter card details on Stripe’s secure page for {plan}."
         if bp:
             body += f" Billing: {bp} month(s) per invoice."
+        if sid_val:
+            body += f" Stripe session: {sid_val}."
+        body += " Payment has NOT been taken yet — this step just means the browser opened Stripe’s page."
         return "Customer continued to Stripe to pay", body
     if step == "subscribe_started":
         body = f"They submitted card details for {plan} using the embedded form (no Stripe Checkout redirect)."
@@ -552,6 +556,74 @@ def narrate_checkout_journey_step(step: str, payload: Dict[str, Any]) -> tuple[s
             "Customer may have left checkout",
             (note or "The tab was closed or they navigated away before paying.") + f" Context: {plan}.",
         )
+
+    # --- server-side journey steps added for full observability ---
+    if step == "verifying":
+        sid_val = (payload.get("stripe_session_id") or "").strip()
+        body = (
+            f"Our server is contacting Stripe to confirm payment status for {plan} "
+            "before activating the subscription."
+        )
+        if sid_val:
+            body += f" Session: {sid_val}."
+        return "Verifying payment with Stripe", body
+
+    if step == "session_retrieved":
+        sid_val = (payload.get("stripe_session_id") or "").strip()
+        status = (payload.get("status") or "").strip()
+        ps = (payload.get("payment_status") or "").strip()
+        body = f"Stripe Checkout Session data was successfully retrieved from Stripe for {plan}."
+        if sid_val:
+            body += f" Session: {sid_val}."
+        if status or ps:
+            body += f" Session status: {status or '—'}, payment status: {ps or '—'}."
+        return "Stripe session data retrieved", body
+
+    if step == "package_assigned":
+        src = (payload.get("source") or "browser").strip()
+        label = "browser verify" if src == "browser" else ("Stripe webhook" if src == "webhook" else src)
+        body = f"The {plan} package was activated in our system for this account — applied via {label}."
+        if bp:
+            body += f" Billing: {bp} month(s) per invoice."
+        sub_id = (payload.get("subscription_id") or "").strip()
+        if sub_id:
+            body += f" Stripe subscription: {sub_id}."
+        return "Package activated for customer", body
+
+    if step == "webhook_received":
+        etype = (payload.get("event_type") or "checkout.session.completed").strip()
+        eid = (payload.get("stripe_event_id") or "").strip()
+        body = (
+            f"Stripe sent a '{etype}' notification directly to our server "
+            "(background path — independent of the customer's browser). "
+            "This is our server-to-server (IPN-style) payment confirmation channel."
+        )
+        if eid:
+            body += f" Stripe event id: {eid}."
+        return "Stripe webhook received — server background path", body
+
+    if step == "paid":
+        src = (payload.get("source") or "webhook").strip()
+        label = "browser verify" if src == "browser" else ("Stripe webhook" if src == "webhook" else src)
+        body = f"Payment for {plan} is confirmed as paid by Stripe — confirmed via {label}."
+        if bp:
+            body += f" Billing: {bp} month(s) per invoice."
+        amt = payload.get("amount_total_usd")
+        if amt is not None:
+            try:
+                body += f" Amount: USD ${float(amt):.2f}."
+            except (TypeError, ValueError):
+                pass
+        return "Payment confirmed — paid", body
+
+    if step == "redirecting_to_success":
+        body = (
+            f"The customer's browser is being redirected to the success page for {plan}. "
+            "This is the browser return path after Stripe Checkout; "
+            "the verify step that follows is what actually confirms payment."
+        )
+        return "Redirecting browser to success page", body
+
     return (f"Checkout activity: {step}", note or "Step recorded for this order timeline.")
 
 

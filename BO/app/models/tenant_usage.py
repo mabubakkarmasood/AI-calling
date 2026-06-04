@@ -4,8 +4,8 @@ Tracks monthly usage: calls, documents, tokens per tenant.
 """
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, DateTime, Integer, ForeignKey, UniqueConstraint
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Column, String, DateTime, Integer, ForeignKey, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -22,6 +22,11 @@ class TenantUsage(Base):
     calls_count = Column(Integer, default=0, nullable=False)
     documents_count = Column(Integer, default=0, nullable=False)
     tokens_used = Column(Integer, default=0, nullable=False)  # AI tokens consumed
+    feature_usage_counts = Column(
+        JSONB,
+        nullable=False,
+        server_default=text("'{}'::jsonb"),
+    )
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

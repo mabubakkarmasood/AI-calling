@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from typing import Optional, Dict, Any, List
 from uuid import UUID
 from datetime import datetime
@@ -27,6 +27,15 @@ class CallResponse(BaseModel):
     started_at: Optional[datetime] = None
     ended_at: Optional[datetime] = None
     created_at: datetime
+
+    @model_validator(mode="after")
+    def sanitize_duration_for_unanswered(self) -> "CallResponse":
+        """Hide legacy ring-time duration on unanswered calls (Twilio often reports ring seconds)."""
+        if self.status in ("no_answer", "busy", "failed", "voicemail"):
+            self.duration = 0
+        elif self.status == "completed" and not self.started_at:
+            self.duration = 0
+        return self
 
     class Config:
         from_attributes = True

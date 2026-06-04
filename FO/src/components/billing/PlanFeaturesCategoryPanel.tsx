@@ -35,6 +35,8 @@ export type PlanFeaturesCategoryPanelProps = {
   size?: 'default' | 'packageCard';
   /** checkout only: taller two-pane area when the panel has a wide column (e.g. hosted checkout) */
   expanded?: boolean;
+  /** Selected billing period — limits shown as /month with term total when &gt; 1 */
+  billingPeriodMonths?: number;
   className?: string;
 };
 
@@ -44,11 +46,13 @@ export default function PlanFeaturesCategoryPanel({
   density = 'checkout',
   size = 'default',
   expanded = false,
+  billingPeriodMonths = 1,
   className = '',
 }: PlanFeaturesCategoryPanelProps) {
+  const bpm = Math.max(1, billingPeriodMonths || 1);
   const groups = useMemo(
-    () => groupPlanFeatureRowsByCategory(features, feature_limits),
-    [features, feature_limits],
+    () => groupPlanFeatureRowsByCategory(features, feature_limits, bpm),
+    [features, feature_limits, bpm],
   );
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
 
@@ -102,6 +106,7 @@ export default function PlanFeaturesCategoryPanel({
               </h3>
               <p className={`text-gray-500 dark:text-gray-400 ${relaxed ? 'text-[11px]' : 'text-[10px]'}`}>
                 {totalFeatures} items · {groups.length} {groups.length === 1 ? 'area' : 'areas'}
+                {bpm > 1 ? ` · limits per month (${bpm}-mo term)` : ''}
               </p>
             </div>
           </div>

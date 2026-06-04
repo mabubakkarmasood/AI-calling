@@ -1,0 +1,6 @@
+name,description,price,currency,category,image_url,is_active,sort_order
+"Basic Plan","Monthly subscription with core features",29.99,USD,Plans,https://example.com/images/basic.png,true,1
+"Pro Plan","Advanced features for growing teams",79.99,USD,Plans,https://example.com/images/pro.png,true,2
+"Consultation Call","One-hour strategy session",150.00,USD,Services,,true,3
+"Handcrafted Rug","Premium wool rug",12500,PKR,Home,https://example.com/images/rug.png,true,4
+"Legacy Widget","Discontinued item",0,USD,Hardware,,false,99

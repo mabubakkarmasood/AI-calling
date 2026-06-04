@@ -30,6 +30,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _registry(db: Session):
+    from app.services.feature_usage_registry import FeatureUsageRegistry
+
+    return FeatureUsageRegistry(db)
+
+
 @router.get("", response_model=ListListResponse)
 def list_lists(
     page: int = Query(1, ge=1),
@@ -110,6 +116,20 @@ def create_list(
     db: Session = Depends(get_db),
 ):
     """Create a new list."""
+    reg = _registry(db)
+    allowed, err_msg, cur, lim = reg.check_allowed(tenant_id, "lists")
+    if not allowed:
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "error": err_msg,
+                "feature": "lists",
+                "current_usage": cur,
+                "limit": lim,
+                "upgrade_url": "/billing",
+            },
+        )
+
     lst = ListModel(tenant_id=tenant_id, **list_data.model_dump())
     db.add(lst)
     db.commit()

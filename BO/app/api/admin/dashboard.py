@@ -35,9 +35,9 @@ def dashboard_stats(
     active_tenants = db.query(func.count(Tenant.id)).filter(Tenant.is_active == True).scalar() or 0
     total_users = db.query(func.count(User.id)).scalar() or 0
     active_users = db.query(func.count(User.id)).filter(User.is_active == True).scalar() or 0
-    active_calls = db.query(func.count(Call.id)).filter(
-        Call.status.in_(("initiated", "ringing", "in_progress"))
-    ).scalar() or 0
+    from app.services.call_reconcile import reconcile_active_calls_for_count
+
+    active_calls = reconcile_active_calls_for_count(db)
     calls_today = db.query(func.count(Call.id)).filter(Call.created_at >= today_start).scalar() or 0
     calls_this_month = db.query(func.count(Call.id)).filter(Call.created_at >= month_start).scalar() or 0
     inbound_today = db.query(func.count(Call.id)).filter(

@@ -47,15 +47,21 @@ async def upload_document(
     db: Session = Depends(get_db),
 ):
     """Upload a document for the knowledge base."""
-    # Check document limit before upload
-    from app.services.usage_service import UsageService
-    usage_service = UsageService(db)
-    allowed, error_msg, current, limit = usage_service.check_document_limit(tenant_id)
+    kb_type = (knowledge_base_type or "calling").strip().lower()
+    if kb_type not in ("calling", "chat_support"):
+        raise HTTPException(status_code=400, detail="knowledge_base_type must be calling or chat_support")
+
+    feature_key = "knowledge_base_calling" if kb_type == "calling" else "knowledge_base_chat"
+    from app.services.feature_usage_registry import FeatureUsageRegistry
+
+    reg = FeatureUsageRegistry(db)
+    allowed, error_msg, current, limit = reg.check_allowed(tenant_id, feature_key)
     if not allowed:
         raise HTTPException(
             status_code=402,
             detail={
                 "error": error_msg,
+                "feature": feature_key,
                 "current_usage": current,
                 "limit": limit,
                 "upgrade_url": "/billing",
@@ -100,15 +106,13 @@ async def upload_document(
         file_type=file_type,
         file_size=len(content),
         status="uploaded",
+        knowledge_base_type=kb_type,
     )
     db.add(doc)
     db.commit()
     db.refresh(doc)
 
-    # Track usage for subscription limits
-    usage_service.increment_documents(tenant_id)
-
-    # Process the document synchronously
+    # Process the document synchronously (counted via ORM rows per knowledge_base_type)
     from app.services.document_service import DocumentService
     try:
         svc = DocumentService()

@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { getApiErrorMessage, handleApiError } from '../utils/limitReached';
 import { integrationApi, crmApi, tenantApi } from '../services/api';
 import type { GoogleIntegrationStatus, CRMStatus, Tenant } from '../types';
 
@@ -212,8 +213,8 @@ export default function Integrations() {
           }
         }
       }, 500);
-    } catch (err: any) {
-      const errorMsg = err.response?.data?.detail || 'Failed to get auth URL';
+    } catch (err: unknown) {
+      const errorMsg = getApiErrorMessage(err, 'Failed to get auth URL');
       if (errorMsg.includes('not configured')) {
         // If platform doesn't have credentials, show configuration modal
         setShowGoogleOAuthModal(true);
@@ -243,8 +244,8 @@ export default function Integrations() {
       setTimeout(() => {
         handleConnectGoogle();
       }, 500);
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to save credentials');
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to save credentials');
     } finally {
       setSavingGoogleOAuth(false);
     }
@@ -351,8 +352,8 @@ export default function Integrations() {
           }
         }
       }, 500);
-    } catch (err: any) {
-      const errorMsg = err.response?.data?.detail || `Failed to connect ${CRM_BRANDS[crm].name}`;
+    } catch (err: unknown) {
+      const errorMsg = getApiErrorMessage(err, `Failed to connect ${CRM_BRANDS[crm].name}`);
       if (errorMsg.includes('not configured')) {
         toast.error(`${CRM_BRANDS[crm].name} is not configured. Please contact support.`);
       } else {
@@ -393,8 +394,8 @@ export default function Integrations() {
       setApiKeyModalCrm(null);
       setApiKeyValue('');
       loadData();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || `Failed to connect ${CRM_BRANDS[apiKeyModalCrm].name}`);
+    } catch (err: unknown) {
+      handleApiError(err, `Failed to connect ${CRM_BRANDS[apiKeyModalCrm].name}`);
     } finally {
       setApiKeyConnecting(false);
     }

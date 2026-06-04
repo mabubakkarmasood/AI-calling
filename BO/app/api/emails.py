@@ -7,9 +7,11 @@ from typing import Optional, List
 from uuid import UUID
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, status, Query
+from sqlalchemy import and_, exists, or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.models.call import Call
 from app.models.lead import Lead
 from app.models.tenant import Tenant
 from app.models.list import List as ListModel
@@ -20,6 +22,43 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 BULK_EMAIL_LIMIT = 1000  # Max recipients per bulk send
+
+TERMINAL_CALL_STATUSES = ("completed", "no_answer", "busy", "voicemail", "failed")
+_STALE_LEAD_STATUSES = frozenset({"new", "queued", "calling"})
+
+
+def _effective_lead_status(lead: Lead, last_call: Call | None) -> str:
+    """Derive display status from the latest call when lead row was never synced (e.g. webhook missed)."""
+    if last_call and (lead.status or "new") in _STALE_LEAD_STATUSES:
+        if last_call.status in ("no_answer", "busy", "voicemail"):
+            return "no_answer"
+        if last_call.status == "failed":
+            return "failed"
+        if last_call.status == "completed":
+            return "contacted" if last_call.started_at else "no_answer"
+    return lead.status or "new"
+
+
+def _sync_lead_from_last_call(lead: Lead, last_call: Call | None, db: Session) -> bool:
+    """Backfill lead fields when Twilio webhooks did not update the lead row."""
+    dirty = False
+    effective = _effective_lead_status(lead, last_call)
+    if effective != (lead.status or "new"):
+        lead.status = effective
+        dirty = True
+    if last_call:
+        dialed_at = last_call.ended_at or last_call.created_at
+        if dialed_at and (not lead.last_called_at or dialed_at > lead.last_called_at):
+            lead.last_called_at = dialed_at
+            dirty = True
+        if (lead.call_attempts or 0) < 1:
+            lead.call_attempts = (
+                db.query(Call)
+                .filter(Call.lead_id == lead.id, Call.tenant_id == lead.tenant_id)
+                .count()
+            )
+            dirty = True
+    return dirty
 
 
 class SendEmailRequest(BaseModel):
@@ -141,6 +180,13 @@ Rules:
             response_format={"type": "json_object"},
         )
         result = json.loads(resp.choices[0].message.content or "{}")
+        try:
+            tokens_used = (resp.usage.total_tokens or 0) if resp.usage else 0
+            if tokens_used > 0:
+                from app.services.usage_service import UsageService
+                UsageService(db).increment_tokens(tenant_id, tokens_used)
+        except Exception as _te:
+            logger.warning("email personalization: failed to increment token usage: %s", _te)
         return (result.get("subject", subject), result.get("body", body))
     except Exception as e:
         logger.warning(f"AI personalization failed for {lead.email}: {e}")
@@ -197,6 +243,26 @@ async def bulk_send_email(
     if not leads:
         raise HTTPException(status_code=400, detail="No leads with email addresses found for the selected criteria.")
 
+    from app.services.feature_usage_registry import FeatureUsageRegistry
+
+    reg = FeatureUsageRegistry(db)
+    tenant_row = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    cur = reg.measure_usage(tenant_row, "bulk_email") if tenant_row else 0
+    allowed, err_msg, cur, lim = reg.check_allowed(
+        tenant_id, "bulk_email", current_override=cur + len(leads) - 1
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "error": err_msg,
+                "feature": "bulk_email",
+                "current_usage": cur,
+                "limit": lim,
+                "upgrade_url": "/billing",
+            },
+        )
+
     sent = 0
     failed = 0
     errors = []
@@ -213,6 +279,11 @@ async def bulk_send_email(
 
             await send_tenant_email(tenant, lead.email, subj, bdy, db)
             sent += 1
+            try:
+                from app.services.usage_service import UsageService
+                UsageService(db).increment_feature_usage_json(tenant_id, "bulk_email", 1)
+            except Exception as _ue:
+                logger.warning("bulk_email: failed to increment usage: %s", _ue)
             logger.info(f"Bulk email sent to {lead.email} ({lead.name})")
         except Exception as e:
             errors.append(f"{lead.name} ({lead.email}): {str(e)}")
@@ -366,18 +437,45 @@ def get_followup_leads(
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
-    """Get leads that have been called and need follow-up."""
+    """Leads with at least one finished call — driven by call rows, not stale lead.status."""
+    terminal_call_exists = exists().where(
+        and_(
+            Call.lead_id == Lead.id,
+            Call.tenant_id == tenant_id,
+            Call.status.in_(TERMINAL_CALL_STATUSES),
+        )
+    )
     query = db.query(Lead).filter(
         Lead.tenant_id == tenant_id,
-        Lead.call_attempts > 0,
+        terminal_call_exists,
     )
 
-    if status_filter:
-        query = query.filter(Lead.status == status_filter)
-    else:
+    if status_filter == "no_answer":
         query = query.filter(
-            Lead.status.in_(["contacted", "interested", "meeting_scheduled", "not_interested"])
+            exists().where(
+                and_(
+                    Call.lead_id == Lead.id,
+                    Call.tenant_id == tenant_id,
+                    Call.status.in_(("no_answer", "busy", "voicemail")),
+                )
+            )
         )
+    elif status_filter == "contacted":
+        query = query.filter(
+            or_(
+                Lead.status == "contacted",
+                exists().where(
+                    and_(
+                        Call.lead_id == Lead.id,
+                        Call.tenant_id == tenant_id,
+                        Call.status == "completed",
+                        Call.started_at.isnot(None),
+                    )
+                ),
+            )
+        )
+    elif status_filter:
+        query = query.filter(Lead.status == status_filter)
 
     if search:
         search_term = f"%{search}%"
@@ -388,17 +486,22 @@ def get_followup_leads(
         )
 
     total = query.count()
-    leads = query.order_by(Lead.last_called_at.desc()).offset(
+    leads = query.order_by(Lead.last_called_at.desc().nullslast(), Lead.updated_at.desc()).offset(
         (page - 1) * page_size
     ).limit(page_size).all()
 
-    from app.models.call import Call
-
     result = []
+    status_dirty = False
     for lead in leads:
-        last_call = db.query(Call).filter(
-            Call.lead_id == lead.id
-        ).order_by(Call.created_at.desc()).first()
+        last_call = (
+            db.query(Call)
+            .filter(Call.lead_id == lead.id, Call.tenant_id == tenant_id)
+            .order_by(Call.created_at.desc())
+            .first()
+        )
+        if _sync_lead_from_last_call(lead, last_call, db):
+            status_dirty = True
+        display_status = lead.status or "new"
 
         result.append({
             "id": str(lead.id),
@@ -407,7 +510,7 @@ def get_followup_leads(
             "phone": lead.phone,
             "company": lead.company,
             "title": lead.title,
-            "status": lead.status,
+            "status": display_status,
             "call_attempts": lead.call_attempts,
             "last_called_at": lead.last_called_at.isoformat() if lead.last_called_at else None,
             "meeting_time": lead.meeting_time.isoformat() if lead.meeting_time else None,
@@ -415,5 +518,8 @@ def get_followup_leads(
             "interest_level": last_call.interest_level if last_call else None,
             "last_call_notes": last_call.client_response if last_call else None,
         })
+
+    if status_dirty:
+        db.commit()
 
     return {"leads": result, "total": total, "page": page, "page_size": page_size}

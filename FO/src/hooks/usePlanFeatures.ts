@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { billingApi, tenantApi } from '../services/api';
+import { tenantApi } from '../services/api';
+import { clearBillingPlansCache, fetchBillingPlansCached } from '../utils/billingPlansCache';
 import { useAuthStore } from '../store/authStore';
 import { FEATURES_CATALOG } from '../pages/admin/AdminPackages';
 
@@ -16,15 +17,14 @@ async function fetchPlanFeatures() {
   inflight = (async () => {
     const [tenantRes, plansRes] = await Promise.all([
       tenantApi.getCurrent(),
-      billingApi.getPlans(),
+      fetchBillingPlansCached(),
     ]);
     const tenantPlan = tenantRes.data?.subscription_plan || 'free';
     const authPlan = useAuthStore.getState().user?.subscription_plan || 'free';
-    // After checkout, JWT user can reflect the paid plan before /tenants/current catches the webhook.
     const planSlug =
       tenantPlan !== 'free' ? tenantPlan : authPlan !== 'free' ? authPlan : 'free';
     const snap = tenantRes.data?.subscription_plan_snapshot as Record<string, unknown> | null | undefined;
-    const plans = plansRes.data?.plans || {};
+    const plans: Record<string, { features?: string[] }> = plansRes.data?.plans || {};
     let features: string[] = [];
     const snapLines = snap?.builder_line_items;
     if (Array.isArray(snapLines) && snapLines.length > 0) {
@@ -39,8 +39,11 @@ async function fetchPlanFeatures() {
     }
     if (features.length === 0 && snap?.features && Array.isArray(snap.features) && snap.features.length > 0) {
       features = snap.features as string[];
-    } else if (features.length === 0 && Array.isArray(plans?.[planSlug]?.features)) {
-      features = plans[planSlug].features as string[];
+    } else if (features.length === 0) {
+      const planFeatures = plans[planSlug]?.features;
+      if (Array.isArray(planFeatures) && planFeatures.length > 0) {
+        features = planFeatures;
+      }
     }
 
     cachedPlanSlug = planSlug;
@@ -59,6 +62,7 @@ export function clearPlanFeaturesCache() {
   cachedPlanSlug = null;
   cachedFeatures = null;
   inflight = null;
+  clearBillingPlansCache();
 }
 
 const ALL_CATALOG_KEYS = FEATURES_CATALOG.map((f) => f.key);
@@ -66,9 +70,15 @@ const ALL_CATALOG_KEYS = FEATURES_CATALOG.map((f) => f.key);
 export function usePlanFeatures() {
   const fullPlatformAccess = useAuthStore((s) => !!s.user?.full_platform_access);
   const subscriptionPlan = useAuthStore((s) => s.user?.subscription_plan);
-  const [loading, setLoading] = useState(!fullPlatformAccess);
-  const [planSlug, setPlanSlug] = useState(fullPlatformAccess ? 'full_platform' : 'free');
-  const [features, setFeatures] = useState<string[]>(fullPlatformAccess ? [...ALL_CATALOG_KEYS] : []);
+  const [loading, setLoading] = useState(
+    () => !fullPlatformAccess && !(cachedFeatures && cachedFeatures.length > 0),
+  );
+  const [planSlug, setPlanSlug] = useState(
+    fullPlatformAccess ? 'full_platform' : cachedPlanSlug ?? 'free',
+  );
+  const [features, setFeatures] = useState<string[]>(
+    fullPlatformAccess ? [...ALL_CATALOG_KEYS] : cachedFeatures ?? [],
+  );
 
   useEffect(() => {
     if (fullPlatformAccess) {
@@ -83,7 +93,8 @@ export function usePlanFeatures() {
       clearPlanFeaturesCache();
     }
     let active = true;
-    setLoading(true);
+    const hadFeatures = features.length > 0;
+    if (!hadFeatures) setLoading(true);
     fetchPlanFeatures()
       .then((result) => {
         if (!active) return;
@@ -102,8 +113,8 @@ export function usePlanFeatures() {
           setFeatures([...ALL_CATALOG_KEYS]);
           return;
         }
-        setPlanSlug('free');
-        setFeatures([]);
+        setPlanSlug((prev) => prev || 'free');
+        setFeatures((prev) => (prev.length > 0 ? prev : []));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -118,12 +129,10 @@ export function usePlanFeatures() {
 
   const requiredFeatureKeys = (required: string): string[] => {
     const aliases: Record<string, string[]> = {
-      // Calling & leads aliases
       lead_management: ['lead_management', 'outbound_calling'],
       outbound_calling: ['outbound_calling', 'lead_management'],
       campaigns: ['campaigns', 'outbound_calling'],
       lists: ['lists', 'lead_management', 'outbound_calling'],
-      // CSV import/export alias support for legacy/custom package keys
       csv_import: ['csv_import', 'csv_export', 'lead_management', 'outbound_calling'],
       csv_export: ['csv_export', 'csv_import', 'lead_management', 'outbound_calling'],
     };

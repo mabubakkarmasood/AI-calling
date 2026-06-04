@@ -1,5 +1,6 @@
 import axios from 'axios';
 import toast from 'react-hot-toast';
+import { handleLimitError, markLimitHandled } from '../utils/limitReached';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -85,9 +86,16 @@ api.interceptors.response.use(
     }
 
     if (error.response?.status === 402) {
-      const detail = error.response?.data?.detail;
-      const msg = typeof detail === 'object' ? detail?.error : String(detail || 'Plan limit reached');
-      toast.error(`${msg} Visit Billing to upgrade.`, { duration: 6000 });
+      if (handleLimitError(error)) {
+        markLimitHandled(error);
+      } else {
+        const detail = error.response?.data?.detail;
+        const msg =
+          typeof detail === 'object' && detail !== null && 'error' in detail
+            ? String((detail as { error?: string }).error)
+            : String(detail || 'Plan limit reached');
+        toast.error(`${msg} Visit Billing to upgrade.`, { duration: 6000 });
+      }
     }
 
     if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
@@ -96,20 +104,40 @@ api.interceptors.response.use(
 
     if (error.response?.status === 429) {
       const config = error.config;
+      const url = String(config?.url || '');
+      // Do not backoff-retry auth endpoints: server sends Retry-After: 60 and three
+      // retries would block the UI for minutes; show the error immediately instead.
+      const skip429Retry =
+        url.includes('/auth/login')
+        || url.includes('/auth/register')
+        || url.includes('/auth/refresh')
+        || url.includes('/auth/send-verification')
+        || url.includes('/auth/complete-registration')
+        || url.includes('/billing/plans');
       const retryCount = config.__retryCount || 0;
-      const maxRetries = 3;
+      const maxRetries = skip429Retry ? 0 : 3;
 
       if (retryCount < maxRetries) {
         config.__retryCount = retryCount + 1;
-        const retryAfter = error.response?.headers['retry-after']
-          ? parseInt(error.response.headers['retry-after']) * 1000
-          : Math.pow(2, retryCount) * 1000;
+        const headerRa = error.response?.headers['retry-after'];
+        const parsed = headerRa ? parseInt(String(headerRa), 10) : NaN;
+        const retryAfter = Number.isFinite(parsed) && parsed > 0
+          ? Math.min(parsed * 1000, 15_000)
+          : Math.min(Math.pow(2, retryCount) * 1000, 15_000);
 
         await new Promise(resolve => setTimeout(resolve, retryAfter));
         return api(config);
       }
 
-      console.warn('Rate limit exceeded. Please wait a moment and try again.');
+      if (skip429Retry) {
+        const d = error.response?.data?.detail;
+        toast.error(
+          typeof d === 'string' ? d : 'Too many requests. Wait a moment and try again.',
+          { duration: 6000 },
+        );
+      } else {
+        console.warn('Rate limit exceeded. Please wait a moment and try again.');
+      }
     }
 
     return Promise.reject(error);
@@ -238,6 +266,7 @@ export const documentApi = {
     formData.append('knowledge_base_type', knowledgeBaseType);
     return api.post('/documents/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120000,
     });
   },
   delete: (id: string) => api.delete(`/documents/${id}`),
@@ -374,8 +403,13 @@ export const billingApi = {
   createAddonCheckout: (addonSlug: string, qty?: number) =>
     api.post('/billing/create-addon-checkout', null, { params: { addon_slug: addonSlug, qty } }),
   createPortal: () => api.post('/billing/portal'),
+  getCancelAppeal: () => api.get<{ appeal: Record<string, unknown> | null }>('/billing/cancel-appeal'),
+  submitCancelAppeal: (reason: string) => api.post('/billing/cancel-appeal', { reason }),
+  getCancelAppealMessages: (appealId: string) => api.get(`/billing/cancel-appeal/${appealId}/messages`),
+  postCancelAppealMessage: (appealId: string, body: string) =>
+    api.post(`/billing/cancel-appeal/${appealId}/messages`, { body }),
   getStripeKey: () =>
-    api.get('/billing/stripe-key', { params: { _t: Date.now() }, headers: { 'Cache-Control': 'no-cache' } }),
+    api.get('/billing/stripe-key', { params: { _t: Date.now() } }),
   getCheckoutBypassEligible: () => api.get<{ eligible: boolean }>('/billing/checkout-bypass-eligible'),
   subscribe: (data: {
     plan: string;
@@ -475,15 +509,46 @@ export const adminApi = {
 
   // Billing
   getBillingSubscriptions: () => adminApiClient.get('/admin/billing/subscriptions'),
+  listUsageLog: (params?: { q?: string; page?: number; page_size?: number }) =>
+    adminApiClient.get('/admin/billing/usage-log', { params }),
+  getUsageLogDetail: (tenantId: string) => adminApiClient.get(`/admin/billing/usage-log/${tenantId}`),
+  getUsageLogOrderDetail: (orderId: string) => adminApiClient.get(`/admin/billing/usage-log/order/${orderId}`),
   /** One row per paid Stripe invoice (repeat purchases / renewals); falls back like subscriptions without Stripe. */
   getBillingOrders: () => adminApiClient.get('/admin/billing/orders', { timeout: 120000 }),
   getBillingRevenue: () => adminApiClient.get('/admin/billing/revenue'),
-  getSubscriptionDetail: (tenantId: string) =>
-    adminApiClient.get(`/admin/billing/subscriptions/${tenantId}`, { timeout: 120000 }),
+  getSubscriptionDetail: (
+    tenantId: string,
+    opts?: { orderId?: string; stripeInvoiceId?: string },
+  ) =>
+    adminApiClient.get(`/admin/billing/subscriptions/${tenantId}`, {
+      timeout: 120000,
+      params: {
+        ...(opts?.orderId ? { order_id: opts.orderId } : {}),
+        ...(opts?.stripeInvoiceId ? { invoice: opts.stripeInvoiceId } : {}),
+      },
+    }),
   addSubscriptionOrderStatusHistory: (tenantId: string, data: { payment_status: string; comment?: string }) =>
     adminApiClient.post(`/admin/billing/subscriptions/${tenantId}/order-status-history`, data),
   forcePlanChange: (data: { tenant_id: string; new_plan: string }) =>
     adminApiClient.post('/admin/billing/force-plan-change', data),
+  listCancellationAppeals: (status?: string) =>
+    adminApiClient.get('/admin/billing/cancellation-appeals', { params: status ? { status } : {} }),
+  getCancellationAppealDetail: (id: string) => adminApiClient.get(`/admin/billing/cancellation-appeals/${id}`),
+  postCancellationAppealMessage: (id: string, body: string) =>
+    adminApiClient.post(`/admin/billing/cancellation-appeals/${id}/messages`, { body }),
+  rejectCancellationAppeal: (id: string, admin_note?: string) =>
+    adminApiClient.post(`/admin/billing/cancellation-appeals/${id}/reject`, { admin_note }),
+  /** Start settlement: pending → settlement (no refund, no access change). */
+  acceptCancellationAppealContinue: (id: string) =>
+    adminApiClient.post(`/admin/billing/cancellation-appeals/${id}/accept-continue`, {}),
+  getCancellationAppealSettlement: (id: string) =>
+    adminApiClient.get(`/admin/billing/cancellation-appeals/${id}/settlement`),
+  releaseCancellationAppealFunds: (id: string, refund_amount_cents?: number) =>
+    adminApiClient.post(`/admin/billing/cancellation-appeals/${id}/release-funds`, {
+      refund_amount_cents,
+    }),
+  revokeCancellationAppealAccess: (id: string) =>
+    adminApiClient.post(`/admin/billing/cancellation-appeals/${id}/revoke-access`, { confirm: true }),
 
   // Plans
   getPlans: () => adminApiClient.get('/admin/plans'),
@@ -645,6 +710,26 @@ export const productsApi = {
     api.post('/products', data),
   update: (id: string, data: Record<string, unknown>) => api.put(`/products/${id}`, data),
   delete: (id: string) => api.delete(`/products/${id}`),
+  bulkDelete: (productIds: string[]) => api.post('/products/bulk-delete', { product_ids: productIds }),
+  previewUpload: (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return api.post('/products/upload/preview', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120000,
+    });
+  },
+  uploadFile: (file: File, columnMapping?: Record<string, string>) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (columnMapping && Object.keys(columnMapping).length > 0) {
+      formData.append('column_mapping', JSON.stringify(columnMapping));
+    }
+    return api.post('/products/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120000,
+    });
+  },
 };
 
 // WhatsApp API (tenant-authenticated)

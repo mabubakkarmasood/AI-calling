@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { listApi, campaignApi, leadApi } from '../services/api';
+import { handleApiError } from '../utils/limitReached';
 import { cn, formatDate } from '../lib/utils';
 import type { List, ListDetail, Campaign, Lead } from '../types';
 
@@ -68,7 +69,7 @@ export default function Lists() {
       setCampaigns(data.campaigns || []);
     } catch (err: any) {
       console.error('Failed to load campaigns:', err);
-      toast.error(err.response?.data?.detail || 'Failed to load campaigns');
+      handleApiError(err, 'Failed to load campaigns');
       setCampaigns([]);
     }
   };
@@ -79,7 +80,7 @@ export default function Lists() {
       setSelectedList(data);
       setShowDetailModal(true);
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to load list details');
+      handleApiError(err, 'Failed to load list details');
     }
   };
 
@@ -93,7 +94,7 @@ export default function Lists() {
       const { data } = await leadApi.list(params);
       setAvailableLeads(data.leads || []);
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to load leads');
+      handleApiError(err, 'Failed to load leads');
     } finally {
       setLoadingLeads(false);
     }
@@ -123,7 +124,7 @@ export default function Lists() {
       loadListDetail(selectedList.id); // Reload list details
       loadLists(); // Refresh list count
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to add leads to list');
+      handleApiError(err, 'Failed to add leads to list');
     }
   };
 
@@ -136,7 +137,7 @@ export default function Lists() {
       loadListDetail(selectedList.id); // Reload list details
       loadLists(); // Refresh list count
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to remove lead from list');
+      handleApiError(err, 'Failed to remove lead from list');
     }
   };
 
@@ -149,7 +150,7 @@ export default function Lists() {
       setForm({ name: '', description: '' });
       loadLists();
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to create list');
+      handleApiError(err, 'Failed to create list');
     }
   };
 
@@ -160,7 +161,7 @@ export default function Lists() {
       toast.success('List deleted');
       loadLists();
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to delete list');
+      handleApiError(err, 'Failed to delete list');
     }
   };
 
@@ -179,7 +180,7 @@ export default function Lists() {
       loadLists();
       loadCampaigns();
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to assign list to campaign');
+      handleApiError(err, 'Failed to assign list to campaign');
     }
   };
 

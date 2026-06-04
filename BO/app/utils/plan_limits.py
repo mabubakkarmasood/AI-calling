@@ -8,7 +8,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+# Features that must not receive inventory caps from builder data_limit (flat / unlimited usage).
+_BUILDER_SKIP_DATA_LIMIT_KEYS = frozenset({"ecommerce_orders"})
+
 # Default unit labels for feature_limits JSON (align with frontend FEATURE_LIMIT_UNITS).
+_VOICE_FEATURES = frozenset({"outbound_calling", "inbound_calling", "ivr_mode"})
+
+
 _DEFAULT_LIMIT_UNITS: Dict[str, str] = {
     "outbound_calling": "calls",
     "inbound_calling": "calls",
@@ -20,6 +26,7 @@ _DEFAULT_LIMIT_UNITS: Dict[str, str] = {
     "knowledge_base_chat": "tokens",
     "csv_import": "imports",
     "lists": "lists",
+    "products_catalog": "products",
 }
 
 
@@ -40,12 +47,12 @@ def merge_feature_limits_from_builder(
         out: Dict[str, Any] = {}
         for item in bl:
             fk = item.get("feature_key")
-            if not fk:
+            if not fk or fk in _BUILDER_SKIP_DATA_LIMIT_KEYS:
                 continue
             dl = item.get("data_limit")
             if dl is not None and int(dl) > 0:
                 prev = fl.get(fk) if isinstance(fl.get(fk), dict) else {}
-                unit = prev.get("unit") or _DEFAULT_LIMIT_UNITS.get(fk, "units")
+                unit = _limit_unit_for_builder_line(item, fk, prev.get("unit"))
                 out[fk] = {"value": int(dl), "unit": unit}
         return out
 
@@ -57,11 +64,60 @@ def merge_feature_limits_from_builder(
         dl = item.get("data_limit")
         if dl is not None and int(dl) > 0:
             prev = out.get(fk) if isinstance(out.get(fk), dict) else {}
-            unit = prev.get("unit") or _DEFAULT_LIMIT_UNITS.get(fk, "units")
+            unit = _limit_unit_for_builder_line(item, fk, prev.get("unit"))
             out[fk] = {"value": int(dl), "unit": unit}
         elif fk in out:
             del out[fk]
     return out
+
+
+def _limit_unit_for_builder_line(
+    item: Dict[str, Any],
+    feature_key: str,
+    fallback_unit: Optional[str] = None,
+) -> str:
+    """Resolve limit unit from builder line (data_limit_unit + price_unit)."""
+    dlu = (item.get("data_limit_unit") or "").strip().lower()
+    if dlu in ("minutes", "minute", "min"):
+        return "minutes"
+    if dlu in ("calls", "call"):
+        return "calls"
+    pu = (item.get("price_unit") or "").strip().lower()
+    if pu == "per_minute":
+        return "minutes"
+    if pu == "per_call":
+        return "calls"
+    if fallback_unit:
+        return str(fallback_unit)
+    return _DEFAULT_LIMIT_UNITS.get(feature_key, "units")
+
+
+def get_builder_line_for_feature(plan_data: dict, feature_key: str) -> Optional[Dict[str, Any]]:
+    for item in plan_data.get("builder_line_items") or []:
+        if item.get("feature_key") == feature_key:
+            return item if isinstance(item, dict) else None
+    return None
+
+
+def feature_limit_unit(plan_data: dict, feature_key: str) -> str:
+    """Unit for enforcing/displaying a feature cap (calls, minutes, …)."""
+    item = get_builder_line_for_feature(plan_data, feature_key)
+    if item:
+        return _limit_unit_for_builder_line(item, feature_key)
+    fl = (plan_data.get("feature_limits") or {}).get(feature_key)
+    if isinstance(fl, dict):
+        u = (fl.get("unit") or "").strip().lower()
+        if u in ("minutes", "minute", "min"):
+            return "minutes"
+        if u in ("calls", "call"):
+            return "calls"
+        if u:
+            return u
+    return _DEFAULT_LIMIT_UNITS.get(feature_key, "units")
+
+
+def is_minute_metered_voice(plan_data: dict, feature_key: str) -> bool:
+    return feature_key in _VOICE_FEATURES and feature_limit_unit(plan_data, feature_key) == "minutes"
 
 
 def get_feature_limit_from_plan(plan_data: dict, feature_key: str) -> Optional[int]:
@@ -76,6 +132,15 @@ def get_feature_limit_from_plan(plan_data: dict, feature_key: str) -> Optional[i
                 return int(dl)
     fl = (plan_data.get("feature_limits") or {}).get(feature_key)
     if fl:
+        if isinstance(fl, dict):
+            monthly = fl.get("monthly_value")
+            if monthly is not None:
+                try:
+                    mv = int(monthly)
+                    if mv > 0:
+                        return mv
+                except (TypeError, ValueError):
+                    pass
         val = fl.get("value") if isinstance(fl, dict) else fl
         if val and int(val) > 0:
             return int(val)

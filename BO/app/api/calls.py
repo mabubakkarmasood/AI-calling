@@ -1,6 +1,9 @@
-from time import time
+import logging
+from datetime import datetime
 from typing import Optional, List
 from uuid import UUID
+
+logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session, joinedload
 
@@ -14,10 +17,6 @@ from app.utils.tenant_context import get_current_tenant_id
 router = APIRouter()
 
 ACTIVE_CALL_STATUSES = ("initiated", "ringing", "in_progress")
-
-# Cache Twilio sync: only hit Twilio API every 10s per call (avoids excessive API calls)
-_twilio_sync_cache: dict[str, float] = {}
-_TWILIO_SYNC_CACHE_TTL = 10
 
 
 @router.get("", response_model=CallListResponse)
@@ -54,45 +53,6 @@ def list_calls(
     )
 
 
-def _sync_call_status_with_twilio(call: Call, db: Session) -> bool:
-    """
-    If call has Twilio SID and we think it's active, check Twilio.
-    If Twilio says it ended, update our DB and return True (call is no longer active).
-    """
-    if not call.vapi_call_id:
-        return False
-    cid = str(call.id)
-    now = time()
-    if cid in _twilio_sync_cache and (now - _twilio_sync_cache[cid]) < _TWILIO_SYNC_CACHE_TTL:
-        return False  # Skip; recently synced
-    try:
-        from app.models.tenant import Tenant
-        from app.services.calling_service import CallingService
-        tenant = db.query(Tenant).filter(Tenant.id == call.tenant_id).first()
-        if not tenant:
-            return False
-        svc = CallingService()
-        twilio = svc._client_for_tenant(tenant)
-        twilio_call = twilio.calls(call.vapi_call_id).fetch()
-        twilio_status = (twilio_call.status or "").lower()
-        # Map Twilio terminal statuses to ours
-        if twilio_status in ("completed", "busy", "no-answer", "failed", "canceled"):
-            from datetime import datetime
-            call.status = "completed" if twilio_status == "completed" else (
-                "no_answer" if twilio_status in ("busy", "no-answer") else "failed"
-            )
-            call.ended_at = datetime.utcnow()
-            if twilio_call.duration:
-                call.duration = int(twilio_call.duration)
-            db.commit()
-            _twilio_sync_cache.pop(cid, None)
-            return True
-    except Exception:
-        pass
-    _twilio_sync_cache[cid] = now
-    return False
-
-
 @router.get("/active", response_model=List[dict])
 def list_active_calls(
     tenant_id: UUID = Depends(get_current_tenant_id),
@@ -107,11 +67,12 @@ def list_active_calls(
         .order_by(Call.created_at.desc())
         .all()
     )
-    # Sync with Twilio: if call ended remotely, update DB and exclude from active
+    from app.services.call_reconcile import sync_call_with_twilio
+
     still_active = []
     for c in calls:
-        if _sync_call_status_with_twilio(c, db):
-            continue  # Call was ended in Twilio, exclude
+        if sync_call_with_twilio(c, db):
+            continue
         still_active.append(c)
     calls = still_active
 
@@ -186,14 +147,16 @@ async def initiate_call(
     usage_service = UsageService(db)
     allowed, error_msg, current, limit = usage_service.check_call_limit(tenant_id)
     if not allowed:
-        raise HTTPException(
-            status_code=402,
-            detail={
-                "error": error_msg,
-                "current_usage": current,
-                "limit": limit,
-                "upgrade_url": "/billing",
-            },
+        from app.models.tenant import Tenant
+        from app.utils.feature_limit_http import feature_limit_http_402
+
+        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        raise feature_limit_http_402(
+            "outbound_calling",
+            error_msg or "Plan limit reached",
+            current,
+            limit,
+            tenant=tenant,
         )
 
     lead = db.query(Lead).filter(Lead.id == call_data.lead_id, Lead.tenant_id == tenant_id).first()
@@ -208,6 +171,10 @@ async def initiate_call(
         status="initiated",
     )
     db.add(call)
+    lead.call_attempts = (lead.call_attempts or 0) + 1
+    lead.last_called_at = datetime.utcnow()
+    if lead.status in ("new", "queued"):
+        lead.status = "calling"
     db.commit()
     db.refresh(call)
 
@@ -227,6 +194,10 @@ async def initiate_call(
         call.status = "ringing"
         db.commit()
         db.refresh(call)
+        try:
+            usage_service.increment_calls(tenant_id)
+        except Exception as _ue:
+            logger.warning("initiate_call: failed to increment call usage: %s", _ue)
     except LiveCallCapacityExceeded as e:
         call.status = "failed"
         db.commit()
@@ -423,6 +394,13 @@ Return ONLY valid JSON. For empty arrays use []. For null strings use null. Be s
             )
             call.ai_notes = _json.loads(notes_response.choices[0].message.content)
             db.commit()
+            try:
+                tok = (notes_response.usage.total_tokens or 0) if notes_response.usage else 0
+                if tok > 0:
+                    from app.services.usage_service import UsageService
+                    UsageService(db).increment_tokens(tenant_id, tok)
+            except Exception as _te:
+                logger.warning("backfill_ai_notes: failed to increment token usage: %s", _te)
             processed += 1
         except Exception:
             failed += 1

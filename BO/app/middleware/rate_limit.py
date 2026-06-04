@@ -19,6 +19,8 @@ _SKIP_PATHS = frozenset({
     "/api/health/scale",
 })
 
+# Per-path limits; minute counters are keyed per path (see __call__) so a burst of
+# unrelated API calls from the same IP cannot exhaust the login/register budget.
 _SENSITIVE_PATHS: dict[str, int] = {
     "/api/auth/login": 10,
     "/api/auth/register": 5,
@@ -26,6 +28,7 @@ _SENSITIVE_PATHS: dict[str, int] = {
     "/api/auth/complete-registration": 10,
     "/api/billing/subscribe": 10,
     "/api/billing/webhook": 60,
+    "/api/billing/plans": 120,
     "/api/admin/auth/login": 10,
 }
 
@@ -87,8 +90,13 @@ class RateLimitMiddleware:
 
         try:
             per_minute_cap = _SENSITIVE_PATHS.get(path, settings.RATE_LIMIT_PER_MINUTE)
-
-            minute_key = f"rl:m:{user_key}"
+            # Stricter caps must use their own counter. A shared `rl:m:{user_key}` bucket
+            # meant many normal API calls (401/403 storm from one browser) incremented the
+            # same count as login; then the first POST /auth/login saw count > 10 and 429'd.
+            if path in _SENSITIVE_PATHS:
+                minute_key = f"rl:m:{user_key}:{path}"
+            else:
+                minute_key = f"rl:m:{user_key}"
             count = rc.incr(minute_key)
             if count == 1:
                 rc.expire(minute_key, 60)

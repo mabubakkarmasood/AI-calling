@@ -97,6 +97,12 @@ class CallingService:
             )
 
         webhook_base = settings.WEBHOOK_BASE_URL.strip().rstrip("/")
+        if "localhost" in webhook_base.lower() or "127.0.0.1" in webhook_base:
+            logger.warning(
+                "WEBHOOK_BASE_URL is localhost — Twilio's servers cannot open a WebSocket to your machine. "
+                "The call may ring then drop when answered. Use a public tunnel URL (ngrok, Cloudflare Tunnel) "
+                "or a deployed HTTPS base URL for voice."
+            )
         status_url = f"{webhook_base}/api/voice/status?call_id={call_id}"
         host = webhook_base.replace("https://", "wss://").replace("http://", "ws://")
         stream_url = f"{host}/api/voice/media-stream"

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { emailApi, callApi } from '../services/api';
 import toast from 'react-hot-toast';
+import { handleApiError } from '../utils/limitReached';
 import {
   Mail,
   Send,
@@ -21,6 +22,7 @@ import type { FollowupLead } from '../types';
 
 const STATUS_OPTIONS = [
   { value: '', label: 'All Called Leads' },
+  { value: 'no_answer', label: 'No Answer' },
   { value: 'contacted', label: 'Contacted' },
   { value: 'interested', label: 'Interested' },
   { value: 'meeting_scheduled', label: 'Meeting Scheduled' },
@@ -28,6 +30,7 @@ const STATUS_OPTIONS = [
 ];
 
 const STATUS_COLORS: Record<string, string> = {
+  no_answer: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
   contacted: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
   interested: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
   meeting_scheduled: 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400',
@@ -158,8 +161,8 @@ export default function LeadFollowup() {
         setEmailBody('');
         setSelectedLeads(new Set());
       }
-    } catch (err: any) {
-      toast.error(err?.response?.data?.detail || 'Failed to send emails');
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to send emails');
     } finally {
       setSending(false);
     }
@@ -170,13 +173,8 @@ export default function LeadFollowup() {
       await callApi.initiate({ lead_id: leadId, call_type: 'follow_up' });
       toast.success(`Follow-up calling ${leadName}... Go to Dashboard to monitor.`);
       fetchLeads();
-    } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      if (typeof detail === 'object' && detail?.error) {
-        toast.error(detail.error);
-      } else {
-        toast.error(typeof detail === 'string' ? detail : 'Failed to initiate call');
-      }
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to initiate call');
     }
   };
 
@@ -189,7 +187,7 @@ export default function LeadFollowup() {
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Lead Follow-up</h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Call or email leads you've already contacted for follow-up
+            Call or email leads you've already dialed for follow-up
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -295,7 +293,7 @@ export default function LeadFollowup() {
                   <td colSpan={8} className="px-4 py-12 text-center text-gray-400">
                     <Phone className="w-8 h-8 mx-auto mb-2 opacity-40" />
                     <p className="font-medium">No follow-up leads found</p>
-                    <p className="text-sm mt-1">Leads will appear here after they've been called</p>
+                    <p className="text-sm mt-1">Leads appear here after you've called them</p>
                   </td>
                 </tr>
               ) : (

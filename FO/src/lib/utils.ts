@@ -5,9 +5,28 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** Backend stores UTC; naive ISO strings without Z must not be parsed as local time. */
+export function parseApiUtcDate(iso: string | null | undefined): Date {
+  if (!iso) return new Date(NaN);
+  const s = iso.trim();
+  if (/[zZ]$/.test(s) || /[+-]\d{2}:?\d{2}$/.test(s)) return new Date(s);
+  const normalized = s.includes('T') ? s : `${s}T00:00:00`;
+  return new Date(`${normalized}Z`);
+}
+
+export function formatRelativeTimeAgo(iso: string | null | undefined): string {
+  const d = parseApiUtcDate(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const diff = Date.now() - d.getTime();
+  if (diff < 60_000) return 'Just now';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
+  return d.toLocaleDateString();
+}
+
 export function formatDate(date: string | null | undefined, locale?: string): string {
   if (!date) return '-';
-  return new Date(date).toLocaleDateString(locale || undefined, {
+  return parseApiUtcDate(date).toLocaleDateString(locale || undefined, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',

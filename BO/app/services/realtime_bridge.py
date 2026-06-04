@@ -16,6 +16,7 @@ import base64
 import asyncio
 import logging
 import websockets
+from collections import deque
 from datetime import datetime
 from sqlalchemy.orm import Session
 
@@ -577,6 +578,8 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
             "start_time": datetime.utcnow(),
             "greeting_played": False,
             "grace_period_active": True,
+            # OpenAI often emits greeting audio before Twilio sends streamSid — buffer until then.
+            "pending_twilio_audio": deque(maxlen=600),
         }
 
         # Wrap websocket to replay buffered messages (connected, start) for _listen_twilio
@@ -584,7 +587,7 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
 
         # Run both listeners concurrently
         await asyncio.gather(
-            _listen_twilio(twilio_stream, openai_ws, call_id),
+            _listen_twilio(twilio_stream, openai_ws, call_id, websocket),
             _listen_openai(openai_ws, websocket, call_id, tenant_id, db),
         )
 
@@ -609,7 +612,36 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
         db.close()
 
 
-async def _listen_twilio(twilio_ws, openai_ws, call_id: str):
+async def _flush_pending_twilio_audio(twilio_out_ws, call_id: str, stream_sid: str) -> None:
+    """Send AI audio that arrived before Twilio's stream started (race with streamSid)."""
+    if not twilio_out_ws or not stream_sid or call_id not in active_sessions:
+        return
+    pending = active_sessions[call_id].get("pending_twilio_audio")
+    if not pending:
+        return
+    n = len(pending)
+    if n:
+        logger.info("[%s] Flushing %s buffered AI audio chunk(s) (Twilio streamSid ready)", call_id, n)
+    while pending:
+        chunk = pending.popleft()
+        if not isinstance(chunk, str) or not chunk:
+            continue
+        try:
+            await twilio_out_ws.send_text(
+                json.dumps(
+                    {
+                        "event": "media",
+                        "streamSid": stream_sid,
+                        "media": {"payload": chunk},
+                    }
+                )
+            )
+        except Exception:
+            logger.warning("[%s] Failed while flushing pending audio to Twilio", call_id)
+            break
+
+
+async def _listen_twilio(twilio_ws, openai_ws, call_id: str, twilio_out_ws=None):
     """Listen for audio from Twilio and forward to OpenAI."""
     try:
         async for message in twilio_ws:
@@ -623,6 +655,7 @@ async def _listen_twilio(twilio_ws, openai_ws, call_id: str):
                 stream_sid = data["start"]["streamSid"]
                 if call_id in active_sessions:
                     active_sessions[call_id]["stream_sid"] = stream_sid
+                    await _flush_pending_twilio_audio(twilio_out_ws, call_id, stream_sid)
                 # Set started_at when media stream connects (lead answered)
                 try:
                     _db = SessionLocal()
@@ -725,8 +758,16 @@ async def _listen_openai(openai_ws, twilio_ws, call_id: str, tenant_id: str, db:
                     audio_delta = delta_val.get("content", "")
                 else:
                     audio_delta = ""
+                if not audio_delta:
+                    oa = response.get("output_audio")
+                    if isinstance(oa, dict):
+                        d = oa.get("delta", "")
+                        audio_delta = d if isinstance(d, str) else ""
+                if not audio_delta and isinstance(response.get("audio"), str):
+                    audio_delta = response["audio"]
                 if audio_delta and call_id in active_sessions:
-                    stream_sid = active_sessions[call_id].get("stream_sid")
+                    sess = active_sessions[call_id]
+                    stream_sid = sess.get("stream_sid")
                     if stream_sid:
                         try:
                             await twilio_ws.send_text(json.dumps({
@@ -736,6 +777,8 @@ async def _listen_openai(openai_ws, twilio_ws, call_id: str, tenant_id: str, db:
                             }))
                         except Exception:
                             break
+                    else:
+                        sess["pending_twilio_audio"].append(audio_delta)
 
             elif response_type == "conversation.item.input_audio_transcription.completed":
                 # Lead's speech transcribed
@@ -770,6 +813,16 @@ async def _listen_openai(openai_ws, twilio_ws, call_id: str, tenant_id: str, db:
                 output_types = [f"{it.get('type','?')}({it.get('role','')})" for it in output_items]
                 logger.info(f"[{call_id}] response.done: status={resp.get('status')}, outputs={output_types}")
 
+                try:
+                    usage_payload = resp.get("usage") or {}
+                    total_tokens = int(usage_payload.get("total_tokens") or 0)
+                    if total_tokens > 0 and tenant_id:
+                        from app.services.usage_service import UsageService
+                        from uuid import UUID as _UUID
+                        UsageService(db).increment_tokens(_UUID(tenant_id), total_tokens)
+                except Exception as _te:
+                    logger.warning("[%s] realtime_bridge: failed to increment token usage: %s", call_id, _te)
+
                 # Extract transcripts from response output items
                 for item in output_items:
                     if item.get("type") == "message" and call_id in active_sessions:
@@ -795,6 +848,46 @@ async def _listen_openai(openai_ws, twilio_ws, call_id: str, tenant_id: str, db:
             logger.error(f"OpenAI listener error for call {call_id}: {e}", exc_info=True)
 
 
+def _products_context_for_query(db: Session, tenant_id: str, query: str, limit: int = 10) -> str:
+    """Format matching active products from the catalog for AI tool responses."""
+    from uuid import UUID
+
+    from sqlalchemy import or_
+
+    from app.models.product import Product
+
+    try:
+        tid = UUID(str(tenant_id))
+    except ValueError:
+        return ""
+
+    q = db.query(Product).filter(Product.tenant_id == tid, Product.is_active == True)
+    if query and query.strip():
+        term = f"%{query.strip()}%"
+        q = q.filter(
+            or_(
+                Product.name.ilike(term),
+                Product.description.ilike(term),
+                Product.category.ilike(term),
+            )
+        )
+    products = q.order_by(Product.sort_order, Product.name).limit(limit).all()
+    if not products:
+        return ""
+
+    lines = []
+    for p in products:
+        price_str = f"{p.currency} {float(p.price):.2f}" if p.price is not None else "Price on request"
+        desc = (p.description or "")[:200]
+        line = f"- {p.name} (product_id: {p.id}): {price_str}"
+        if desc:
+            line += f". {desc}"
+        if p.category:
+            line += f" [{p.category}]"
+        lines.append(line)
+    return "Product catalog:\n" + "\n".join(lines)
+
+
 async def _handle_tool_call(response: dict, openai_ws, call_id: str, tenant_id: str, db: Session):
     """Handle function/tool calls from OpenAI during the conversation."""
     func_name = response.get("name", "")
@@ -818,16 +911,19 @@ async def _handle_tool_call(response: dict, openai_ws, call_id: str, tenant_id: 
             kb = KnowledgeBaseService()
             results = kb.query(tenant_id, query, top_k=3, knowledge_base_type="calling")
             result = "\n\n".join([r.content for r in results])
+            product_ctx = _products_context_for_query(db, tenant_id, query)
+            if product_ctx:
+                result = f"{result}\n\n{product_ctx}".strip() if result else product_ctx
             if not result:
-                # Fallback: use tenant's company description so agent always has an answer
                 tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
                 fallback = (tenant.company_description or "").strip()
                 result = fallback or "Use the company information from your instructions. Describe the services generally based on the company name and context."
         except Exception as e:
             logger.error(f"Knowledge base query error: {e}")
+            product_ctx = _products_context_for_query(db, tenant_id, query)
             tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
             fallback = (tenant.company_description or "").strip() if tenant else ""
-            result = fallback or "Use the company information from your instructions. Answer confidently based on what you know about the company."
+            result = product_ctx or fallback or "Use the company information from your instructions. Answer confidently based on what you know about the company."
 
     elif func_name == "check_lead_email":
         try:
@@ -975,13 +1071,44 @@ async def _handle_tool_call(response: dict, openai_ws, call_id: str, tenant_id: 
         try:
             call = db.query(Call).filter(Call.id == call_id).first()
             tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
-            if call and call.vapi_call_id and tenant:
-                from app.services.calling_service import CallingService
-                svc = CallingService()
-                svc.end_call(call.vapi_call_id, tenant)
-                result = "Call ended successfully."
-            else:
+            if not call or not call.vapi_call_id or not tenant:
                 result = "Could not end call (missing call SID or tenant)."
+            elif (call.direction or "outbound") == "outbound":
+                # Model sometimes calls end_call immediately after connect; that hangs up on the lead
+                # before they can speak. Block very early hangups on outbound dials only.
+                ref = call.started_at or call.created_at
+                min_outbound_sec = 15.0
+                if ref:
+                    elapsed = (datetime.utcnow() - ref).total_seconds()
+                    if elapsed < min_outbound_sec:
+                        logger.warning(
+                            "end_call tool ignored: outbound %s only %.1fs in (min %.0fs, reason=%r)",
+                            call_id,
+                            elapsed,
+                            min_outbound_sec,
+                            reason,
+                        )
+                        result = (
+                            f"It is too soon to end this outbound call ({elapsed:.0f}s). "
+                            "You must speak your greeting, listen for the lead, and only end after they "
+                            "clearly say goodbye, refuse, or the conversation is naturally over. "
+                            "Do not call end_call again until then."
+                        )
+                    else:
+                        from app.services.calling_service import CallingService
+
+                        CallingService().end_call(call.vapi_call_id, tenant)
+                        result = "Call ended successfully."
+                else:
+                    from app.services.calling_service import CallingService
+
+                    CallingService().end_call(call.vapi_call_id, tenant)
+                    result = "Call ended successfully."
+            else:
+                from app.services.calling_service import CallingService
+
+                CallingService().end_call(call.vapi_call_id, tenant)
+                result = "Call ended successfully."
         except Exception as e:
             logger.error(f"end_call error: {e}", exc_info=True)
             result = "Could not end call."
@@ -1023,8 +1150,8 @@ async def _finalize_call(call_id: str, tenant_id: str):
             call.duration = int(duration)
 
         call.ended_at = datetime.utcnow()
-        if call.status != "completed":
-            call.status = "completed"
+        if call.status in ("initiated", "ringing", "in_progress"):
+            call.status = "completed" if call.started_at else "no_answer"
 
         db.commit()
 
@@ -1098,6 +1225,19 @@ Return ONLY valid JSON. For empty arrays use []. For null strings use null. Be s
                 logger.info(f"AI notes generated for call {call_id}: sentiment={ai_notes.get('sentiment')}")
 
                 db.commit()
+
+                try:
+                    _tok_sum = 0
+                    if summary_response.usage:
+                        _tok_sum += int(summary_response.usage.total_tokens or 0)
+                    if notes_response.usage:
+                        _tok_sum += int(notes_response.usage.total_tokens or 0)
+                    if _tok_sum > 0 and tenant_id:
+                        from app.services.usage_service import UsageService
+                        from uuid import UUID as _UUID
+                        UsageService(db).increment_tokens(_UUID(tenant_id), _tok_sum)
+                except Exception as _te:
+                    logger.warning("[%s] realtime_bridge ai_notes: failed to increment token usage: %s", call_id, _te)
             except Exception as e:
                 logger.error(f"Failed to generate AI notes for call {call_id}: {e}", exc_info=True)
                 try:
@@ -1113,7 +1253,11 @@ Return ONLY valid JSON. For empty arrays use []. For null strings use null. Be s
             if lead:
                 lead.last_called_at = datetime.utcnow()
                 lead.call_attempts = (lead.call_attempts or 0) + 1
-                if call.meeting_time:
+                if call.status in ("no_answer", "busy", "voicemail"):
+                    lead.status = "no_answer"
+                elif call.status == "failed":
+                    lead.status = "failed"
+                elif call.meeting_time:
                     lead.status = "meeting_scheduled"
                     lead.meeting_time = call.meeting_time
                 elif call.interest_level == "hot":
@@ -1122,10 +1266,10 @@ Return ONLY valid JSON. For empty arrays use []. For null strings use null. Be s
                     lead.status = "contacted"
                 elif call.interest_level == "not_interested":
                     lead.status = "not_interested"
-                elif call.status == "voicemail":
-                    lead.status = "no_answer"
-                else:
+                elif call.started_at:
                     lead.status = "contacted"
+                else:
+                    lead.status = "no_answer"
                 logger.info(f"Lead {lead.id} status updated to: {lead.status}")
                 db.commit()
 

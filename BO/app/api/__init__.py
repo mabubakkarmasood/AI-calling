@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from app.api import auth, tenants, leads, campaigns, calls, documents, voice_webhook, integrations, crm_integrations, billing, ws, phone_numbers, lists, notifications, agent_voices, emails, embed, products, whatsapp, inbound, health_scale
+from app.api import auth, tenants, leads, campaigns, calls, documents, voice_webhook, integrations, crm_integrations, billing, cancel_appeal, ws, phone_numbers, lists, notifications, agent_voices, emails, embed, products, whatsapp, inbound, health_scale
 
 api_router = APIRouter()
 
@@ -17,6 +17,7 @@ api_router.include_router(voice_webhook.router, prefix="/voice", tags=["Voice We
 api_router.include_router(integrations.router, prefix="/integrations", tags=["Integrations"])
 api_router.include_router(crm_integrations.router, prefix="/integrations/crm", tags=["CRM Integrations"])
 api_router.include_router(billing.router, prefix="/billing", tags=["Billing"])
+api_router.include_router(cancel_appeal.router, prefix="/billing", tags=["Billing"])
 api_router.include_router(phone_numbers.router, prefix="/phone-numbers", tags=["Phone Numbers"])
 api_router.include_router(emails.router, prefix="/emails", tags=["Emails"])
 api_router.include_router(embed.router, prefix="/embed", tags=["Embed"])

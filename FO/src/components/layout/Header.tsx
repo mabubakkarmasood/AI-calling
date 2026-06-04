@@ -5,6 +5,7 @@ import { LogOut, User, Bell, Phone, Megaphone, Sun, Moon, X, Menu } from 'lucide
 import { useAuthStore } from '../../store/authStore';
 import { useThemeStore } from '../../store/themeStore';
 import { notificationsApi } from '../../services/api';
+import { formatRelativeTimeAgo } from '../../lib/utils';
 
 interface Notification {
   id: string;
@@ -52,16 +53,6 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
   const handleLogout = () => {
     logout();
     navigate('/login');
-  };
-
-  const formatTime = (iso: string) => {
-    const d = new Date(iso);
-    const now = new Date();
-    const diff = now.getTime() - d.getTime();
-    if (diff < 60000) return 'Just now';
-    if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
-    if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
-    return d.toLocaleDateString();
   };
 
   const getNotificationIcon = (type: string) => {
@@ -182,7 +173,7 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
                             <div className="flex-1 min-w-0">
                               <p className="text-sm font-medium text-gray-900 dark:text-gray-100">{n.title}</p>
                               <p className="text-xs text-gray-500 dark:text-gray-400 line-clamp-2">{n.message}</p>
-                              <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1">{formatTime(n.created_at)}</p>
+                              <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1">{formatRelativeTimeAgo(n.created_at)}</p>
                             </div>
                           </Link>
                         </motion.div>

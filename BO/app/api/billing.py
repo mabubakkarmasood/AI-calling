@@ -4,7 +4,7 @@ Stripe billing endpoints for SaaS subscription management.
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Optional, Set
+from typing import Any, Dict, Optional, Set
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from fastapi.responses import JSONResponse
@@ -49,36 +49,41 @@ def email_has_subscription_bypass(email: Optional[str]) -> bool:
     return email.strip().lower() in _subscription_bypass_emails()
 
 
-def _stripe_product_and_price_for_plan(
-    stripe_mod,
+def _checkout_subscription_line_item(
     *,
+    plan_slug: str,
     plan_name: str,
     features: list,
     unit_amount_cents: int,
     interval_count: int,
-    metadata: Optional[dict] = None,
-):
+) -> Dict[str, Any]:
     """
-    Create Product + Price for subscription checkout.
+    One Checkout ``line_items`` entry with inline ``price_data`` for subscription mode.
 
-    Newer Stripe API versions reject ``price_data.product_data`` on Subscription.create and some
-    Checkout flows; use an explicit Product and Price, then pass ``price`` id.
+    Avoids separate ``Product.create`` + ``Price.create`` calls: Stripe creates the Product and
+    Price implicitly when the Checkout Session is created (one round-trip fewer to Stripe).
     """
     desc = ", ".join(str(x) for x in (features or [])[:8])
     if len(desc) > 500:
         desc = desc[:497] + "..."
-    product = stripe_mod.Product.create(
-        name=f"AI Caller - {plan_name}",
-        description=desc or None,
-        metadata={k: str(v) for k, v in (metadata or {}).items()},
-    )
-    price = stripe_mod.Price.create(
-        product=product.id,
-        unit_amount=unit_amount_cents,
-        currency="usd",
-        recurring={"interval": "month", "interval_count": interval_count},
-    )
-    return product, price
+    item: Dict[str, Any] = {
+        "quantity": 1,
+        "price_data": {
+            "currency": "usd",
+            "unit_amount": int(unit_amount_cents),
+            "recurring": {
+                "interval": "month",
+                "interval_count": int(interval_count),
+            },
+            "product_data": {
+                "name": f"AI Caller - {plan_name}",
+                "metadata": {"plan": str(plan_slug)},
+            },
+        },
+    }
+    if desc:
+        item["price_data"]["product_data"]["description"] = desc
+    return item
 
 
 def _apply_subscription_without_stripe(
@@ -776,13 +781,12 @@ async def create_checkout_session(
     if raw_promo:
         md["promo_code_entered"] = raw_promo[:500]
 
-    _, price_obj = _stripe_product_and_price_for_plan(
-        stripe,
+    subscription_line_item = _checkout_subscription_line_item(
+        plan_slug=plan,
         plan_name=plan_data["name"],
         features=list(plan_data.get("features") or []),
         unit_amount_cents=int(round(cycle_total_checkout * 100)),
         interval_count=interval_count,
-        metadata={"plan": plan},
     )
 
     base_fe = (settings.FRONTEND_URL or "http://localhost:5173").rstrip("/")
@@ -800,7 +804,7 @@ async def create_checkout_session(
         session = stripe.checkout.Session.create(
             customer=tenant.stripe_customer_id,
             mode="subscription",
-            line_items=[{"price": price_obj.id, "quantity": 1}],
+            line_items=[subscription_line_item],
             success_url=success_url,
             cancel_url=cancel_url,
             metadata=md,
@@ -851,8 +855,17 @@ async def create_checkout_session(
                     "customer": tenant.stripe_customer_id,
                     "mode": "subscription",
                     "metadata": md,
-                    "unit_amount_cents": int(round(cycle_total_checkout * 100)),
-                    "interval_count": int(interval_count),
+                    "line_items": [
+                        {
+                            "price_data": {
+                                "currency": "usd",
+                                "unit_amount_cents": int(round(cycle_total_checkout * 100)),
+                                "recurring_interval": "month",
+                                "recurring_interval_count": int(interval_count),
+                                "product_name": f"AI Caller - {plan_data.get('name') or plan}",
+                            }
+                        }
+                    ],
                 },
             },
             response_body={
@@ -937,6 +950,24 @@ async def verify_checkout_session(
         "stripe_customer_id": tenant.stripe_customer_id,
     }
 
+    # Journey: verifying — we are about to ask Stripe for the session
+    try:
+        from app.services.payment_activity_log import narrate_checkout_journey_step
+        _vt, _vd = narrate_checkout_journey_step("verifying", {"stripe_session_id": sid})
+        record_billing_api_activity(
+            tenant.id,
+            http_path="/billing/verify-checkout-session",
+            log_kind="checkout_journey",
+            request_body={**safe_req, "step": "verifying", "stripe_api": "stripe.checkout.Session.retrieve"},
+            response_body={},
+            http_status=200,
+            summary="POST /billing/verify-checkout-session — verifying (contacting Stripe)",
+            audience_title=_vt,
+            audience_description=_vd,
+        )
+    except Exception:
+        pass
+
     try:
         session = stripe.checkout.Session.retrieve(sid)
     except Exception as exc:
@@ -967,6 +998,42 @@ async def verify_checkout_session(
         raise HTTPException(status_code=404, detail="Checkout session not found") from exc
 
     sess_d: Dict[str, Any] = session.to_dict() if hasattr(session, "to_dict") else dict(session)
+
+    # Journey: session_retrieved — Stripe returned data
+    try:
+        from app.services.payment_activity_log import narrate_checkout_journey_step as _njs
+        _rt_payload = {
+            "stripe_session_id": sess_d.get("id") or sid,
+            "status": (sess_d.get("status") or ""),
+            "payment_status": (sess_d.get("payment_status") or ""),
+        }
+        _rt, _rd = _njs("session_retrieved", _rt_payload)
+        record_billing_api_activity(
+            tenant.id,
+            http_path="/billing/verify-checkout-session",
+            log_kind="checkout_journey",
+            request_body={
+                **safe_req,
+                "step": "session_retrieved",
+                "stripe_api": "stripe.checkout.Session.retrieve",
+                "stripe_api_path": "GET https://api.stripe.com/v1/checkout/sessions/:id",
+            },
+            response_body={
+                "stripe_session_id": sess_d.get("id"),
+                "status": sess_d.get("status"),
+                "payment_status": sess_d.get("payment_status"),
+                "amount_total": sess_d.get("amount_total"),
+                "currency": (sess_d.get("currency") or "").upper() or None,
+                "subscription": sess_d.get("subscription"),
+            },
+            http_status=200,
+            summary=f"POST /billing/verify-checkout-session — session retrieved (status={sess_d.get('status')}, payment_status={sess_d.get('payment_status')})",
+            audience_title=_rt,
+            audience_description=_rd,
+        )
+    except Exception:
+        pass
+
     sess_cust_raw = sess_d.get("customer")
     sess_cust = (
         sess_cust_raw if isinstance(sess_cust_raw, str)
@@ -1134,12 +1201,78 @@ async def verify_checkout_session(
             coupon_id_for_redemption,
         )
         db.commit()
+        db.refresh(tenant)
+        try:
+            inv_v = sess_d.get("invoice")
+            if isinstance(inv_v, dict):
+                inv_v = inv_v.get("id")
+            if isinstance(inv_v, str) and inv_v.startswith("in_") and isinstance(
+                tenant.subscription_plan_snapshot, dict
+            ):
+                from app.services.usage_log_order_service import (
+                    build_feature_module_catalog_snapshot,
+                    build_feature_rates_snapshot,
+                    record_usage_log_order,
+                )
+
+                at_c = None
+                try:
+                    at_c = int(sess_d.get("amount_total") or 0)
+                except (TypeError, ValueError):
+                    pass
+                sub_v = new_sub_id if isinstance(new_sub_id, str) else None
+                record_usage_log_order(
+                    db,
+                    tenant_id=tenant.id,
+                    frozen_plan_snapshot=dict(tenant.subscription_plan_snapshot),
+                    feature_rates_snapshot=build_feature_rates_snapshot(db),
+                    feature_module_catalog_snapshot=build_feature_module_catalog_snapshot(db),
+                    source="verify_checkout",
+                    stripe_invoice_id=inv_v,
+                    stripe_subscription_id=sub_v,
+                    order_label=None,
+                    amount_cents=at_c,
+                    currency=str(sess_d.get("currency") or "usd").lower()[:8],
+                    occurred_at=datetime.utcnow(),
+                )
+                db.commit()
+        except Exception as vx:
+            logger.warning("usage_log_order (verify-checkout): %s", vx)
         logger.info(
             "verify-checkout-session: tenant %s upgraded to %s (session %s) ahead of webhook",
             tenant.id,
             meta_plan,
             sess_d.get("id"),
         )
+        # Journey: package_assigned — plan is now active in our DB (browser path)
+        try:
+            from app.services.payment_activity_log import narrate_checkout_journey_step as _njs2
+            _pa_payload = {
+                "plan": meta_plan,
+                "billing_period_months": bpm_i,
+                "source": "browser",
+                "subscription_id": new_sub_id or "",
+                "stripe_session_id": sess_d.get("id") or sid,
+            }
+            _pa_t, _pa_d = _njs2("package_assigned", _pa_payload)
+            record_billing_api_activity(
+                tenant.id,
+                http_path="/billing/verify-checkout-session",
+                log_kind="checkout_journey",
+                request_body={**safe_req, "step": "package_assigned", "source": "browser"},
+                response_body={
+                    "plan": meta_plan,
+                    "billing_period_months": bpm_i,
+                    "subscription_id": new_sub_id,
+                    "stripe_session_id": sess_d.get("id") or sid,
+                },
+                http_status=200,
+                summary=f"POST /billing/verify-checkout-session — package assigned (plan={meta_plan}, source=browser)",
+                audience_title=_pa_t,
+                audience_description=_pa_d,
+            )
+        except Exception:
+            pass
     else:
         # Webhook may have applied the tenant first; still record promo/coupon usage once per session.
         consume_promo_redemptions_if_first_for_session(
@@ -1588,6 +1721,38 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
             tenant = db.query(Tenant).filter(Tenant.id == tenant_uuid).first()
             if tenant:
                 webhook_tenant_hint = tenant.id
+
+                # Journey: webhook_received — server received and matched this event to a tenant
+                try:
+                    from app.services.payment_activity_log import record_billing_api_activity as _rba_wh, narrate_checkout_journey_step as _njs_wh
+                    _wh_eid = event.get("id") or ""
+                    _wh_t, _wh_d = _njs_wh("webhook_received", {
+                        "plan": plan,
+                        "event_type": "checkout.session.completed",
+                        "stripe_event_id": _wh_eid,
+                    })
+                    _rba_wh(
+                        tenant.id,
+                        http_path="/billing/webhook",
+                        log_kind="checkout_journey",
+                        request_body={
+                            "step": "webhook_received",
+                            "stripe_event_id": _wh_eid,
+                            "stripe_event_type": "checkout.session.completed",
+                            "stripe_session_id": str(session.get("id") or ""),
+                            "plan": plan,
+                            "tenant_id": str(tenant.id),
+                            "source": "webhook",
+                        },
+                        response_body={},
+                        http_status=200,
+                        summary=f"Stripe webhook: checkout.session.completed received ({_wh_eid})",
+                        audience_title=_wh_t,
+                        audience_description=_wh_d,
+                    )
+                except Exception:
+                    pass
+
                 from app.models.plan import Plan as PlanModel
                 from app.services.plan_snapshot import apply_subscription_snapshot
                 from app.models.package_promotion import PackagePromotion
@@ -1673,7 +1838,118 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                         promo_id_str,
                         coupon_id_str,
                     )
+                    db.flush()
+                    inv_w = session.get("invoice")
+                    if isinstance(inv_w, dict):
+                        inv_w = inv_w.get("id")
+                    if isinstance(inv_w, str) and inv_w.startswith("in_") and isinstance(
+                        tenant.subscription_plan_snapshot, dict
+                    ):
+                        try:
+                            from app.services.usage_log_order_service import (
+                                build_feature_module_catalog_snapshot,
+                                build_feature_rates_snapshot,
+                                record_usage_log_order,
+                            )
+
+                            at_cents = None
+                            try:
+                                at_cents = int(session.get("amount_total") or 0)
+                            except (TypeError, ValueError):
+                                pass
+                            sub_s = session.get("subscription")
+                            if isinstance(sub_s, dict):
+                                sub_s = sub_s.get("id")
+                            record_usage_log_order(
+                                db,
+                                tenant_id=tenant.id,
+                                frozen_plan_snapshot=dict(tenant.subscription_plan_snapshot),
+                                feature_rates_snapshot=build_feature_rates_snapshot(db),
+                                feature_module_catalog_snapshot=build_feature_module_catalog_snapshot(db),
+                                source="stripe_checkout",
+                                stripe_invoice_id=inv_w,
+                                stripe_subscription_id=str(sub_s) if isinstance(sub_s, str) else None,
+                                order_label=None,
+                                amount_cents=at_cents,
+                                currency=str(session.get("currency") or "usd").lower()[:8],
+                                occurred_at=datetime.utcnow(),
+                            )
+                        except Exception as ul_ex:
+                            logger.warning("usage_log_order (checkout webhook): %s", ul_ex)
                     db.commit()
+
+                    # Journey: paid + package_assigned — webhook confirmed payment and applied plan
+                    try:
+                        from app.services.payment_activity_log import record_billing_api_activity as _rba_wh2, narrate_checkout_journey_step as _njs_wh2
+                        _wh_eid2 = event.get("id") or ""
+                        _bpm_wh = bpm_i if bpm_i is not None else None
+                        _amt_usd = None
+                        try:
+                            _amt_raw = session.get("amount_total")
+                            if isinstance(_amt_raw, (int, float)):
+                                _amt_usd = float(_amt_raw) / 100.0
+                        except Exception:
+                            pass
+                        _sub_id_wh = str(session.get("subscription") or "")
+
+                        _pd_t, _pd_d = _njs_wh2("paid", {
+                            "plan": plan,
+                            "billing_period_months": _bpm_wh,
+                            "source": "webhook",
+                            "amount_total_usd": _amt_usd,
+                        })
+                        _rba_wh2(
+                            tenant.id,
+                            http_path="/billing/webhook",
+                            log_kind="checkout_journey",
+                            request_body={
+                                "step": "paid",
+                                "stripe_event_id": _wh_eid2,
+                                "stripe_session_id": str(session.get("id") or ""),
+                                "plan": plan,
+                                "source": "webhook",
+                            },
+                            response_body={
+                                "plan": plan,
+                                "billing_period_months": _bpm_wh,
+                                "amount_total_usd": _amt_usd,
+                                "subscription_id": _sub_id_wh,
+                            },
+                            http_status=200,
+                            summary=f"Stripe webhook: checkout.session.completed — paid (plan={plan})",
+                            audience_title=_pd_t,
+                            audience_description=_pd_d,
+                        )
+
+                        _pa_t2, _pa_d2 = _njs_wh2("package_assigned", {
+                            "plan": plan,
+                            "billing_period_months": _bpm_wh,
+                            "source": "webhook",
+                            "subscription_id": _sub_id_wh,
+                        })
+                        _rba_wh2(
+                            tenant.id,
+                            http_path="/billing/webhook",
+                            log_kind="checkout_journey",
+                            request_body={
+                                "step": "package_assigned",
+                                "stripe_event_id": _wh_eid2,
+                                "plan": plan,
+                                "source": "webhook",
+                            },
+                            response_body={
+                                "plan": plan,
+                                "subscription_id": _sub_id_wh,
+                                "billing_period_months": _bpm_wh,
+                            },
+                            http_status=200,
+                            summary=f"Stripe webhook: package assigned — plan={plan} (source=webhook)",
+                            audience_title=_pa_t2,
+                            audience_description=_pa_d2,
+                        )
+                    except Exception:
+                        pass
+
                     new_sub_id = session.get("subscription")
                     if new_sub_id and tenant.stripe_customer_id:
                         try:
@@ -1729,6 +2005,8 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
             tenant.stripe_subscription_id = None
             tenant.subscription_plan_snapshot = None
             tenant.subscription_entitlement_id = None
+            tenant.feature_module_rates_snapshot = None
+            tenant.feature_module_rates_captured_at = None
 
             # Release phone number with grace period (30 days)
             try:
@@ -1776,6 +2054,8 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                     tenant.subscription_plan = "free"
                     tenant.subscription_plan_snapshot = None
                     tenant.subscription_entitlement_id = None
+                    tenant.feature_module_rates_snapshot = None
+                    tenant.feature_module_rates_captured_at = None
                     logger.info(f"Tenant {tenant.id} subscription canceled, phone number will be released after grace period")
             
             db.commit()
@@ -1783,7 +2063,11 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
     elif event["type"] == "invoice.payment_succeeded":
         inv_obj = event["data"]["object"]
         subscription = inv_obj.get("subscription")
+        if isinstance(subscription, dict):
+            subscription = subscription.get("id")
         cust_id = inv_obj.get("customer")
+        if isinstance(cust_id, dict):
+            cust_id = cust_id.get("id")
         # If checkout.webhook missed DB update, reconcile from this paid invoice's subscription.
         if cust_id and subscription:
             tenant = db.query(Tenant).filter(Tenant.stripe_customer_id == str(cust_id)).first()
@@ -1808,13 +2092,88 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                 except Exception as ex:
                     logger.warning("invoice.payment_succeeded sync: %s", ex)
         if subscription:
+            sub_norm = subscription
+            if isinstance(sub_norm, dict):
+                sub_norm = sub_norm.get("id")
             tenant = db.query(Tenant).filter(
-                Tenant.stripe_subscription_id == subscription
+                Tenant.stripe_subscription_id == sub_norm
             ).first()
             if tenant:
                 webhook_tenant_hint = tenant.id
-                # Usage resets automatically via month_year tracking, but log renewal
                 logger.info(f"Tenant {tenant.id} subscription renewed successfully")
+        try:
+            if isinstance(inv_obj, dict):
+                inv_id_r = inv_obj.get("id")
+                if isinstance(inv_id_r, str) and inv_id_r.startswith("in_"):
+                    sub_key = inv_obj.get("subscription")
+                    if isinstance(sub_key, dict):
+                        sub_key = sub_key.get("id")
+                    cust_key = inv_obj.get("customer")
+                    if isinstance(cust_key, dict):
+                        cust_key = cust_key.get("id")
+                    t_rec = None
+                    if isinstance(sub_key, str):
+                        t_rec = db.query(Tenant).filter(Tenant.stripe_subscription_id == sub_key).first()
+                    if not t_rec and isinstance(cust_key, str):
+                        t_rec = db.query(Tenant).filter(Tenant.stripe_customer_id == cust_key).first()
+                    if t_rec:
+                        from app.services.stripe_tenant_sync import frozen_plan_snapshot_from_stripe_invoice
+                        from app.services.usage_log_order_service import (
+                            build_feature_module_catalog_snapshot,
+                            build_feature_rates_snapshot,
+                            record_usage_log_order,
+                        )
+
+                        snap_for_log: Optional[Dict[str, Any]] = None
+                        inv_snap = frozen_plan_snapshot_from_stripe_invoice(db, inv_obj)
+                        if isinstance(inv_snap, dict) and inv_snap:
+                            snap_for_log = inv_snap
+
+                        if snap_for_log is None and not isinstance(t_rec.subscription_plan_snapshot, dict):
+                            # Snapshot missing — webhook arrived before checkout completed or re-subscription.
+                            # Attempt a live sync from Stripe so the usage log row can still be written.
+                            try:
+                                from app.services.stripe_tenant_sync import sync_tenant_plan_from_stripe
+
+                                sync_tenant_plan_from_stripe(
+                                    db, t_rec,
+                                    prefer_subscription_id=sub_key if isinstance(sub_key, str) else None,
+                                )
+                                db.refresh(t_rec)
+                            except Exception as _snap_ex:
+                                logger.warning(
+                                    "invoice.payment_succeeded: snapshot sync fallback failed for tenant %s: %s",
+                                    t_rec.id,
+                                    _snap_ex,
+                                )
+
+                        if snap_for_log is None and isinstance(t_rec.subscription_plan_snapshot, dict):
+                            snap_for_log = dict(t_rec.subscription_plan_snapshot)
+
+                        if snap_for_log:
+                            ap = int(inv_obj.get("amount_paid") or 0)
+                            cr = inv_obj.get("created")
+                            try:
+                                occ = datetime.utcfromtimestamp(int(cr)) if cr is not None else datetime.utcnow()
+                            except (TypeError, ValueError, OSError):
+                                occ = datetime.utcnow()
+                            inv_num = inv_obj.get("number")
+                            record_usage_log_order(
+                                db,
+                                tenant_id=t_rec.id,
+                                frozen_plan_snapshot=snap_for_log,
+                                feature_rates_snapshot=build_feature_rates_snapshot(db),
+                                feature_module_catalog_snapshot=build_feature_module_catalog_snapshot(db),
+                                source="stripe_invoice",
+                                stripe_invoice_id=inv_id_r,
+                                stripe_subscription_id=str(sub_key) if isinstance(sub_key, str) else None,
+                                order_label=str(inv_num).strip() if inv_num is not None else None,
+                                amount_cents=ap,
+                                currency=str(inv_obj.get("currency") or "usd").lower()[:8],
+                                occurred_at=occ,
+                            )
+        except Exception as iex:
+            logger.warning("usage_log_order (invoice.payment_succeeded): %s", iex)
     
     elif event["type"] == "customer.subscription.payment_failed":
         # Payment failed - mark as past_due, allow grace period
@@ -1909,6 +2268,14 @@ def get_billing_summary(
 
     if not settings.STRIPE_SECRET_KEY or not tenant.stripe_customer_id:
         return result
+
+    try:
+        from app.services.stripe_tenant_sync import maybe_reconcile_missed_checkout_completion
+
+        if maybe_reconcile_missed_checkout_completion(db, tenant):
+            db.refresh(tenant)
+    except Exception as ex:
+        logger.warning("GET /billing/summary: Stripe reconcile skipped: %s", ex)
 
     import stripe
     stripe.api_key = settings.STRIPE_SECRET_KEY

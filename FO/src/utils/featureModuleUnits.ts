@@ -47,7 +47,7 @@ function perUnitLabelForCategory(category?: string): string {
     case 'Messaging':
       return 'Per message';
     case 'E-commerce':
-      return 'Per order';
+      return 'Per unit';
     default:
       return 'Per unit';
   }

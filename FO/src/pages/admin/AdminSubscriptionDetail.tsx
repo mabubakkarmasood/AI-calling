@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useParams, Link, useLocation } from 'react-router-dom';
+import { useParams, Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, CreditCard, Phone,
   PhoneIncoming, CheckCircle, Package,
   MapPin, User, Mail, BadgeCheck, ReceiptText, ExternalLink, Users,
-  Calculator, Tag, Eye, X, Wallet, Building2,
+  Calculator, Tag, Eye, X, Wallet, Building2, Banknote,
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { adminApi } from '../../services/api';
@@ -32,6 +32,32 @@ const ORDER_PAYMENT_STATUS_OPTIONS = [
   'Paid', 'UnPaid', 'Pending', 'Authorized', 'Refunded',
   'Paid Manually', 'Cancelled', 'Cash Refund', 'Partial Refund',
 ] as const;
+
+interface OrderTransactionStripeIds {
+  customer_id?: string | null;
+  subscription_id?: string | null;
+  invoice_id?: string | null;
+  charge_id?: string | null;
+  payment_intent_id?: string | null;
+  refund_id?: string | null;
+  balance_transaction_id?: string | null;
+  receipt_url?: string | null;
+  hosted_invoice_url?: string | null;
+  failure_reason?: string | null;
+}
+
+interface OrderTransactionRow {
+  kind: string;
+  transaction_type: string;
+  order_id: string;
+  amount: number;
+  currency: string;
+  order_placed_at: string | null;
+  transaction_id: string | null;
+  transaction_date: string | null;
+  status: string;
+  stripe: OrderTransactionStripeIds;
+}
 
 interface SubDetail {
   tenant: { id: string; name: string; domain: string | null; is_active: boolean; created_at: string | null };
@@ -244,6 +270,12 @@ interface SubDetail {
     comment: string;
     admin_email?: string | null;
   }[];
+  /** Stripe-backed invoice + refund rows for the Transactions tab. */
+  order_transactions?: {
+    stripe_available?: boolean;
+    error?: string | null;
+    rows: OrderTransactionRow[];
+  };
   /** Stripe subscription period + active coupon (when linked). */
   stripe_subscription?: {
     status: string | null;
@@ -520,13 +552,29 @@ function statusLabelFromLog(row: PaymentActivityLogRow): string {
   if (et.includes('processing')) return 'Processing';
 
   if (row.log_kind === 'checkout_journey') {
+    // Always resolve step label first so new server-side steps don't bleed into
+    // generic payment_status checks (e.g. session_retrieved has paid in response
+    // but it is NOT a payment confirmation — it is just a data retrieve).
+    const req = row.request_body;
+    const step = req && typeof req === 'object'
+      ? String((req as Record<string, unknown>).step || '').toLowerCase()
+      : '';
+
+    // New server-side journey steps
+    if (step === 'verifying') return 'Verifying';
+    if (step === 'session_retrieved') return 'Session retrieved';
+    if (step === 'package_assigned') return 'Package assigned';
+    if (step === 'webhook_received') return 'Webhook received';
+    if (step === 'paid') return 'Paid (webhook)';
+    if (step === 'redirecting_to_success') return 'Redirecting';
+
     if (hp.includes('verify-checkout-session')) {
+      if (row.http_status != null && row.http_status >= 400) return 'Rejected';
       const rb = row.response_body;
       if (rb && typeof rb === 'object') {
         const r = rb as Record<string, unknown>;
         const ps = String(r.payment_status || '').toLowerCase();
         const st = String(r.status || '').toLowerCase();
-        if (row.http_status != null && row.http_status >= 400) return 'Rejected';
         if (ps === 'paid' && st === 'complete') return 'Paid';
         if (ps === 'unpaid' && st === 'open') return 'Awaiting payment';
         if (st === 'expired') return 'Expired';
@@ -545,20 +593,17 @@ function statusLabelFromLog(row: PaymentActivityLogRow): string {
       }
       return 'Session created';
     }
-    const req = row.request_body;
-    if (req && typeof req === 'object') {
-      const step = String((req as Record<string, unknown>).step || '').toLowerCase();
-      if (step === 'checkout_opened') return 'Checkout opened';
-      if (step === 'going_to_stripe') return 'Paying on Stripe';
-      if (step === 'stripe_returned_success') return 'Returned from Stripe';
-      if (step === 'stripe_returned_cancel') return 'Returned (canceled)';
-      if (step === 'billing_period_changed') return 'Billing changed';
-      if (step === 'promo_applied') return 'Promo applied';
-      if (step === 'checkout_abandoned_hint') return 'Left checkout?';
-      if (step === 'subscribe_started') return 'Card submitted';
-      if (step === 'subscribe_failed') return 'Card declined';
-      if (step === 'subscribe_requires_action') return '3DS required';
-    }
+    // Frontend-sent journey steps
+    if (step === 'checkout_opened') return 'Checkout opened';
+    if (step === 'going_to_stripe') return 'Paying on Stripe';
+    if (step === 'stripe_returned_success') return 'Returned from Stripe';
+    if (step === 'stripe_returned_cancel') return 'Returned (canceled)';
+    if (step === 'billing_period_changed') return 'Billing changed';
+    if (step === 'promo_applied') return 'Promo applied';
+    if (step === 'checkout_abandoned_hint') return 'Left checkout?';
+    if (step === 'subscribe_started') return 'Card submitted';
+    if (step === 'subscribe_failed') return 'Card declined';
+    if (step === 'subscribe_requires_action') return '3DS required';
     return 'Checkout';
   }
   if (row.log_kind === 'payment_leave') return 'Closed';
@@ -676,7 +721,7 @@ function buildLogHistoryRowsFromGateway(
   }));
 }
 
-type MainTab = 'order' | 'package' | 'client' | 'payment' | 'discount' | 'totals' | 'logs';
+type MainTab = 'order' | 'package' | 'client' | 'payment' | 'transactions' | 'discount' | 'totals' | 'logs';
 
 type PackagePromotionRuleRow = {
   discount_mode: string | null;
@@ -1196,6 +1241,9 @@ function PaymentDetailSection({ payment }: { payment: SubDetail['payment'] }) {
 export default function AdminSubscriptionDetail() {
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const historicalOrderId = searchParams.get('order') ?? undefined;
+  const stripeInvoiceId = searchParams.get('invoice') ?? undefined;
   const listPath = location.pathname.startsWith('/admin/orders') ? '/admin/orders' : '/admin/subscriptions';
   const isOrdersRoute = location.pathname.startsWith('/admin/orders');
   const [data, setData] = useState<SubDetail | null>(null);
@@ -1216,7 +1264,7 @@ export default function AdminSubscriptionDetail() {
       setLoading(true);
     }
     return adminApi
-      .getSubscriptionDetail(id)
+      .getSubscriptionDetail(id, { orderId: historicalOrderId, stripeInvoiceId })
       .then(({ data: d }) => setData(d))
       .catch((err: { response?: { data?: { detail?: string } } }) => {
         const msg = typeof err?.response?.data?.detail === 'string' ? err.response.data.detail : 'Failed to load subscription detail';
@@ -1230,7 +1278,7 @@ export default function AdminSubscriptionDetail() {
       .finally(() => {
         if (!bg) setLoading(false);
       });
-  }, [id]);
+  }, [id, historicalOrderId, stripeInvoiceId]);
 
   useEffect(() => {
     void fetchSubscriptionDetail();
@@ -1332,6 +1380,7 @@ export default function AdminSubscriptionDetail() {
     totals,
     purchase_discounts,
     stripe_subscription,
+    order_transactions: orderTransactions,
   } = data;
   const planCap = { max_calls_per_month: plan.max_calls_per_month, max_documents: plan.max_documents };
   const snap = purchased?.snapshot && typeof purchased.snapshot === 'object' ? purchased.snapshot as Record<string, unknown> : null;
@@ -1440,6 +1489,7 @@ export default function AdminSubscriptionDetail() {
         {tabBtn('package', 'Package info')}
         {tabBtn('client', 'Client info')}
         {tabBtn('payment', 'Payments')}
+        {tabBtn('transactions', 'Transactions')}
         {tabBtn('discount', 'Discounts')}
         {tabBtn('totals', 'Totals')}
         {tabBtn('logs', 'Log/history')}
@@ -1751,10 +1801,6 @@ export default function AdminSubscriptionDetail() {
                       <th className="py-2.5 px-2 text-right whitespace-nowrap">Total amount</th>
                       <th className="py-2.5 px-2 text-right whitespace-nowrap">Captured amount</th>
                       <th className="py-2.5 px-2 whitespace-nowrap">Status</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap">Billing mode</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap min-w-[14rem]">Stripe API called</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap min-w-[18rem]">API path</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap min-w-[14rem]">Our endpoint</th>
                       <th className="py-2.5 px-2 whitespace-nowrap">Date</th>
                       <th className="py-2.5 px-2 min-w-[7rem] max-w-[10rem]">Request data</th>
                       <th className="py-2.5 px-2 min-w-[7rem] max-w-[10rem]">Response data</th>
@@ -1776,16 +1822,6 @@ export default function AdminSubscriptionDetail() {
                           <span className="inline-flex rounded-full bg-gray-100 dark:bg-gray-700/80 px-2 py-0.5 text-[10px] font-semibold text-gray-700 dark:text-gray-200">
                             {r.status}
                           </span>
-                        </td>
-                        <td className="py-2 px-2 text-gray-600 dark:text-gray-300 whitespace-nowrap">{r.billingMode}</td>
-                        <td className="py-2 px-2 font-mono text-[10px] text-indigo-700 dark:text-indigo-300 whitespace-nowrap max-w-[16rem] truncate" title={r.stripeApi}>
-                          {r.stripeApi}
-                        </td>
-                        <td className="py-2 px-2 font-mono text-[10px] text-emerald-700 dark:text-emerald-300 whitespace-nowrap max-w-[20rem] truncate" title={r.stripeApiPath}>
-                          {r.stripeApiPath !== 'none' && r.stripeApiPath !== '—' ? r.stripeApiPath : <span className="text-gray-400 dark:text-gray-500">—</span>}
-                        </td>
-                        <td className="py-2 px-2 font-mono text-[10px] text-amber-700 dark:text-amber-300 whitespace-nowrap max-w-[16rem] truncate" title={r.ourApiPath}>
-                          {r.ourApiPath !== '—' ? r.ourApiPath : <span className="text-gray-400 dark:text-gray-500">—</span>}
                         </td>
                         <td className="py-2 px-2 whitespace-nowrap text-gray-600 dark:text-gray-400">{r.dateLabel}</td>
                         <td className="py-2 px-2 font-mono text-[10px] text-gray-600 dark:text-gray-400 max-w-[10rem] break-all" title={r.requestFull}>
@@ -2023,6 +2059,130 @@ export default function AdminSubscriptionDetail() {
 
       {mainTab === 'payment' && (
         <PaymentDetailSection payment={payment} />
+      )}
+
+      {mainTab === 'transactions' && (
+        <div className="rounded-2xl border border-gray-200/80 dark:border-gray-700/80 bg-white dark:bg-gray-800/50 shadow-md overflow-hidden">
+          <div className="border-b border-gray-100 dark:border-gray-700/80 px-6 py-4 bg-slate-50/50 dark:bg-gray-900/30">
+            <h2 className="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+              <Banknote className="w-4 h-4 text-amber-600 shrink-0" />
+              Transactions
+            </h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-3xl">
+              Stripe invoices for this subscription (when linked) plus refund records on this customer&apos;s charges.
+              Amounts match Stripe capture/refund; status includes Paid, Partial Refund, and Refunded where detected.
+            </p>
+            {orderTransactions?.error ? (
+              <p className="text-xs text-amber-800 dark:text-amber-200 mt-2">{orderTransactions.error}</p>
+            ) : null}
+            {orderTransactions && orderTransactions.stripe_available === false && !orderTransactions.error ? (
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Stripe is not configured — no rows loaded.</p>
+            ) : null}
+          </div>
+          <div className="overflow-x-auto">
+            {!orderTransactions?.rows?.length ? (
+              <p className="px-6 py-10 text-center text-sm text-gray-500 dark:text-gray-400">
+                No transactions returned. If this tenant has no Stripe customer id, connect billing first.
+              </p>
+            ) : (
+              <table className="w-full text-left text-xs border-collapse min-w-[1180px]">
+                <thead className="bg-gray-50 dark:bg-gray-900/40 text-[10px] uppercase tracking-wide text-gray-500">
+                  <tr>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Order</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Type</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Amount</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Cur</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Placed</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Transaction id</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Transaction date</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
+                    <th className="py-2.5 px-3 min-w-[320px]">Stripe references</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-gray-700/80">
+                  {orderTransactions.rows.map((row, idx) => {
+                    const st = (row.status || '').toLowerCase();
+                    const badgeClass =
+                      st === 'paid' || st === 'paid manually'
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                        : st.includes('partial')
+                          ? 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
+                          : st.includes('refund')
+                            ? 'bg-slate-200 text-slate-800 dark:bg-gray-600 dark:text-gray-100'
+                            : st === 'failed'
+                              ? 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200'
+                              : st === 'pending' || st === 'authorized'
+                                ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200'
+                                : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200';
+                    const refs: { k: string; v: string }[] = [];
+                    const s = row.stripe || {};
+                    if (s.customer_id) refs.push({ k: 'Customer', v: s.customer_id });
+                    if (s.subscription_id) refs.push({ k: 'Subscription', v: s.subscription_id });
+                    if (s.invoice_id) refs.push({ k: 'Invoice', v: s.invoice_id });
+                    if (s.charge_id) refs.push({ k: 'Charge', v: s.charge_id });
+                    if (s.payment_intent_id) refs.push({ k: 'PaymentIntent', v: s.payment_intent_id });
+                    if (s.refund_id) refs.push({ k: 'Refund', v: s.refund_id });
+                    if (s.balance_transaction_id) refs.push({ k: 'Balance txn', v: s.balance_transaction_id });
+                    const placed = row.order_placed_at ? new Date(row.order_placed_at).toLocaleString() : '—';
+                    const txd = row.transaction_date ? new Date(row.transaction_date).toLocaleString() : '—';
+                    return (
+                      <tr key={`${row.transaction_id || idx}-${row.kind}`} className="align-top hover:bg-gray-50/80 dark:hover:bg-gray-900/20">
+                        <td className="py-2 px-3 font-mono text-[11px] text-gray-800 dark:text-gray-200 whitespace-nowrap">{row.order_id}</td>
+                        <td className="py-2 px-3 text-gray-700 dark:text-gray-300 whitespace-nowrap">{row.transaction_type}</td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-gray-900 dark:text-white whitespace-nowrap">
+                          {typeof row.amount === 'number' ? row.amount.toFixed(2) : '—'}
+                        </td>
+                        <td className="py-2 px-3 text-gray-600 dark:text-gray-400 whitespace-nowrap">{row.currency || 'USD'}</td>
+                        <td className="py-2 px-3 text-gray-600 dark:text-gray-300 whitespace-nowrap">{placed}</td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-primary-700 dark:text-primary-300 break-all max-w-[200px]">
+                          {row.transaction_id || '—'}
+                        </td>
+                        <td className="py-2 px-3 text-gray-600 dark:text-gray-300 whitespace-nowrap">{txd}</td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${badgeClass}`}>
+                            {row.status}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-[10px] text-gray-600 dark:text-gray-400">
+                          <ul className="space-y-0.5 font-mono">
+                            {refs.map((r) => (
+                              <li key={r.k}>
+                                <span className="text-gray-400 dark:text-gray-500">{r.k}: </span>
+                                {r.v}
+                              </li>
+                            ))}
+                            {s.hosted_invoice_url ? (
+                              <li>
+                                <a
+                                  href={s.hosted_invoice_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-primary-600 hover:underline inline-flex items-center gap-0.5"
+                                >
+                                  Hosted invoice <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </li>
+                            ) : null}
+                            {s.receipt_url ? (
+                              <li>
+                                <a href={s.receipt_url} target="_blank" rel="noopener noreferrer" className="text-primary-600 hover:underline inline-flex items-center gap-0.5">
+                                  Receipt <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </li>
+                            ) : null}
+                            {s.failure_reason ? (
+                              <li className="text-red-600 dark:text-red-300">Reason: {String(s.failure_reason)}</li>
+                            ) : null}
+                          </ul>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
       )}
 
       {!isOrdersRoute && plan.features.length > 0 && (

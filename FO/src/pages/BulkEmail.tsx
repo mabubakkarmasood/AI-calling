@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { emailApi, tenantApi } from '../services/api';
+import { handleApiError } from '../utils/limitReached';
 import { cn } from '../lib/utils';
 
 type Tab = 'send' | 'lists';
@@ -93,7 +94,7 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
       await tenantApi.update(payload);
       toast.success('Email settings saved');
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to save');
+      handleApiError(err, 'Failed to save');
     } finally {
       setSavingEmail(false);
     }
@@ -126,7 +127,7 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
       if (data.sent > 0) toast.success(`Sent ${data.sent} emails`);
       if (data.failed > 0) toast.error(`${data.failed} failed`);
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to send bulk emails');
+      handleApiError(err, 'Failed to send bulk emails');
     } finally {
       setSending(false);
     }

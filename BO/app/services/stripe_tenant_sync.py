@@ -270,3 +270,144 @@ def sync_tenant_plan_from_stripe(
         return True
 
     return False
+
+
+def maybe_reconcile_missed_checkout_completion(db: Session, tenant: Tenant) -> bool:
+    """
+    Best-effort repair when payment succeeded in Stripe but the browser never finished
+    ``verify-checkout-session`` (e.g. lost connection during redirect to the success URL)
+    and ``checkout.session.completed`` is delayed or failed.
+
+    Calls ``sync_tenant_plan_from_stripe`` only when the tenant row still looks unpaid or
+    incomplete (cheap no-op when plan + subscription id + snapshot already look consistent).
+
+    Returns True if the tenant was updated and committed inside ``sync_tenant_plan_from_stripe``.
+    """
+    settings = get_settings()
+    if not (settings.STRIPE_SECRET_KEY or "").strip():
+        return False
+    if not tenant or not tenant.stripe_customer_id:
+        return False
+
+    plan = (tenant.subscription_plan or "free").strip().lower()
+    snap = tenant.subscription_plan_snapshot
+    has_snap = isinstance(snap, dict) and bool(snap)
+
+    if plan != "free" and tenant.stripe_subscription_id and has_snap:
+        return False
+
+    return sync_tenant_plan_from_stripe(db, tenant)
+
+
+def _plan_slug_from_stripe_price_dict(price: Dict[str, Any]) -> str:
+    """Match checkout / admin invoice helpers: plan slug on Price or Product metadata."""
+    meta = price.get("metadata") or {}
+    if isinstance(meta, dict):
+        for k in ("plan_slug", "slug", "plan"):
+            v = (meta.get(k) or "").strip()
+            if v:
+                return v
+    prod = price.get("product")
+    if isinstance(prod, dict):
+        pm = prod.get("metadata") or {}
+        if isinstance(pm, dict):
+            for k in ("plan_slug", "slug", "plan"):
+                v = (pm.get(k) or "").strip()
+                if v:
+                    return v
+    return ""
+
+
+def _invoice_recurring_line_candidates(inv: Dict[str, Any]) -> List[tuple]:
+    """(amount_cents, plan_slug, price_dict, line_dict) for recurring invoice lines."""
+    lines = ((inv.get("lines") or {}).get("data")) or []
+    out: List[tuple] = []
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        pr = line.get("price")
+        if not isinstance(pr, dict) or not pr.get("recurring"):
+            continue
+        try:
+            amt = int(line.get("amount") or 0)
+        except (TypeError, ValueError):
+            amt = 0
+        slug = _plan_slug_from_stripe_price_dict(pr)
+        out.append((amt, slug, pr, line))
+    return out
+
+
+def frozen_plan_snapshot_from_stripe_invoice(
+    db: Session,
+    invoice: Dict[str, Any],
+    *,
+    expect_customer_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Build a purchase-time style plan snapshot from **this** Stripe invoice's line items.
+
+    Used when ``invoice.payment_succeeded`` runs after the tenant has already moved to another
+    package: ``tenant.subscription_plan_snapshot`` would be wrong for the older invoice.
+    """
+    from app.services.plan_snapshot import build_plan_snapshot_dict
+
+    settings = get_settings()
+    if not (settings.STRIPE_SECRET_KEY or "").strip():
+        return None
+
+    import stripe
+
+    stripe.api_key = settings.STRIPE_SECRET_KEY
+
+    inv: Dict[str, Any] = invoice if isinstance(invoice, dict) else {}
+    inv_id = inv.get("id")
+    cands = _invoice_recurring_line_candidates(inv)
+
+    missing_slugs = not cands or not any((s or "").strip() for _, s, _, _ in cands)
+    if (not cands or missing_slugs) and isinstance(inv_id, str) and inv_id.startswith("in_"):
+        try:
+            full = stripe.Invoice.retrieve(inv_id, expand=["lines.data.price.product"])
+            inv = full.to_dict() if hasattr(full, "to_dict") else dict(full)
+            cands = _invoice_recurring_line_candidates(inv)
+        except Exception as ex:
+            logger.warning("frozen_plan_snapshot_from_stripe_invoice retrieve %s failed: %s", inv_id, ex)
+            return None
+
+    if expect_customer_id:
+        cust = inv.get("customer")
+        if isinstance(cust, dict):
+            cust = cust.get("id")
+        if cust != expect_customer_id:
+            logger.warning(
+                "frozen_plan_snapshot_from_stripe_invoice: invoice %s customer %r != expected %r",
+                inv_id,
+                cust,
+                expect_customer_id,
+            )
+            return None
+
+    # Largest positive recurring line: main charge on proration / upgrade invoices.
+    pos = [(amt, slug, pr, ln) for amt, slug, pr, ln in cands if amt > 0 and (slug or "").strip()]
+    if not pos:
+        pos = [(amt, slug, pr, ln) for amt, slug, pr, ln in cands if amt >= 0 and (slug or "").strip()]
+    if not pos:
+        return None
+    pos.sort(key=lambda x: x[0], reverse=True)
+    _amt, slug, price, _ln = pos[0]
+    if not slug or str(slug).lower() == "free":
+        return None
+
+    eff_f, bpm_i = _amounts_from_stripe_price(price)
+    if eff_f is None:
+        return None
+    if bpm_i is None or bpm_i < 1:
+        bpm_i = 1
+    lst_f = eff_f
+
+    return build_plan_snapshot_dict(
+        db,
+        str(slug).strip(),
+        price_monthly_effective=eff_f,
+        list_price_monthly=lst_f,
+        billing_period_months=bpm_i,
+    )

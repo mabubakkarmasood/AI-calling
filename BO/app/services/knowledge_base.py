@@ -108,10 +108,14 @@ class KnowledgeBaseService:
         )
 
     def query(
-        self, tenant_id: str, query: str, top_k: int = 5
+        self,
+        tenant_id: str,
+        query: str,
+        top_k: int = 5,
+        knowledge_base_type: str = "calling",
     ) -> List[KnowledgeBaseResult]:
         """Query the knowledge base for relevant information."""
-        namespace = self._get_namespace(tenant_id)
+        namespace = self._get_namespace(tenant_id, knowledge_base_type)
 
         # Generate query embedding
         query_embedding = self._generate_embeddings([query])[0]

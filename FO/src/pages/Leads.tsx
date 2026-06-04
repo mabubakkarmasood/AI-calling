@@ -22,6 +22,7 @@ import { leadApi, callApi, campaignApi, crmApi, listApi, integrationApi } from '
 import { cn, formatDate, getStatusColor } from '../lib/utils';
 import type { Lead, Campaign, List } from '../types';
 import { usePlanFeatures } from '../hooks/usePlanFeatures';
+import { handleApiError } from '../utils/limitReached';
 
 // ── Industry color map (auto-rotates through palette) ───────────────
 const INDUSTRY_COLORS = [
@@ -158,8 +159,8 @@ export default function Leads() {
         const { data } = await integrationApi.syncGoogleSheet();
         toast.success(data.message || `Imported ${data.imported} leads from Google Sheets`);
         loadLeads();
-      } catch (err: any) {
-        toast.error(err.response?.data?.detail || 'Failed to sync from Google Sheets');
+      } catch (err: unknown) {
+        handleApiError(err, 'Failed to sync from Google Sheets');
       } finally {
         setSyncing({ ...syncing, google_sheets: false });
       }
@@ -176,8 +177,8 @@ export default function Leads() {
       );
       loadLeads();
       loadIndustries();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || `Failed to sync from ${integration}`);
+    } catch (err: unknown) {
+      handleApiError(err, `Failed to sync from ${integration}`);
     } finally {
       setSyncing({ ...syncing, [integration]: false });
     }
@@ -235,8 +236,8 @@ export default function Leads() {
       setCustomIndustry('');
       loadLeads();
       loadIndustries(); // Refresh industry list in case a new one was added
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to add lead');
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to add lead');
     }
   };
 
@@ -272,8 +273,8 @@ export default function Leads() {
       setEditingLead(null);
       loadLeads();
       loadIndustries();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to update lead');
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to update lead');
     }
   };
 
@@ -293,8 +294,8 @@ export default function Leads() {
       await callApi.initiate({ lead_id: lead.id });
       toast.success(`Calling ${lead.name}... Go to Dashboard to monitor and end the call.`);
       loadLeads();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to initiate call');
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to initiate call');
     }
   };
 
@@ -321,8 +322,8 @@ export default function Leads() {
       setShowBulkModal(false);
       loadLeads();
       loadIndustries();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Bulk import failed');
+    } catch (err: unknown) {
+      handleApiError(err, 'Bulk import failed');
     }
   };
 
@@ -345,8 +346,8 @@ export default function Leads() {
       setShowBulkModal(false);
       loadLeads();
       loadIndustries();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'File import failed', { duration: 8000 });
+    } catch (err: unknown) {
+      handleApiError(err, 'File import failed', { duration: 8000 });
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -380,8 +381,8 @@ export default function Leads() {
       const { data } = await leadApi.bulkDelete(Array.from(selectedIds));
       toast.success(data.message || `Deleted ${data.count} leads`);
       loadLeads();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Bulk delete failed');
+    } catch (err: unknown) {
+      handleApiError(err, 'Bulk delete failed');
     } finally {
       setDeleting(false);
     }
@@ -396,8 +397,8 @@ export default function Leads() {
       setShowAssignDropdown(false);
       setSelectedIds(new Set());
       loadLeads();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to assign');
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to assign');
     }
   };
 
@@ -410,8 +411,8 @@ export default function Leads() {
       setShowAddToListDropdown(false);
       setSelectedIds(new Set());
       loadLists();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to add to list');
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to add to list');
     }
   };
 

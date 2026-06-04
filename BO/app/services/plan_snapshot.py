@@ -11,27 +11,55 @@ from app.models.plan import Plan
 from app.models.tenant import Tenant
 from app.utils.plan_limits import merge_feature_limits_from_builder
 
-_CHECKOUT_SNAPSHOT_KEYS = (
+# Coupon fields must not carry to a new entitlement / repurchase without an explicit coupon on checkout.
+_COUPON_SNAPSHOT_KEYS = (
     "checkout_promo_code_entered",
     "checkout_coupon_id",
     "checkout_coupon_code",
+)
+_PACKAGE_PROMO_SNAPSHOT_KEYS = (
     "checkout_package_promotion_id",
     "checkout_package_promotion_name",
 )
 
 
-def _merge_checkout_fields_from_previous_snapshot(
+def _clear_coupon_fields(snap: Dict[str, Any]) -> None:
+    for k in _COUPON_SNAPSHOT_KEYS:
+        snap.pop(k, None)
+
+
+def _merge_package_promo_from_previous_snapshot(
     new_snap: Dict[str, Any],
     previous: Optional[Dict[str, Any]],
 ) -> None:
-    """
-    When the snapshot is rebuilt (e.g. Stripe subscription.updated with only plan slug),
-    preserve purchase-time promo/coupon fields so admin Discounts / totals stay correct.
-    New explicit values from build_plan_snapshot_dict always win when truthy.
-    """
+    """Stripe resync on same subscription — preserve package promotion metadata only."""
     if not previous or not isinstance(previous, dict):
         return
-    for k in _CHECKOUT_SNAPSHOT_KEYS:
+    for k in _PACKAGE_PROMO_SNAPSHOT_KEYS:
+        cur = new_snap.get(k)
+        if cur is not None and str(cur).strip():
+            continue
+        old_v = previous.get(k)
+        if old_v is not None and str(old_v).strip():
+            new_snap[k] = old_v
+
+
+def _merge_checkout_fields_from_previous_snapshot(
+    new_snap: Dict[str, Any],
+    previous: Optional[Dict[str, Any]],
+    *,
+    new_entitlement: bool,
+) -> None:
+    """
+    When the snapshot is rebuilt (e.g. Stripe subscription.updated), preserve package promo fields.
+    Never copy coupon fields onto a new entitlement (repurchase without coupon).
+    """
+    if new_entitlement:
+        return
+    _merge_package_promo_from_previous_snapshot(new_snap, previous)
+    if not previous or not isinstance(previous, dict):
+        return
+    for k in _COUPON_SNAPSHOT_KEYS:
         cur = new_snap.get(k)
         if cur is not None and str(cur).strip():
             continue
@@ -108,7 +136,9 @@ def build_plan_snapshot_dict(
         out["checkout_package_promotion_id"] = str(checkout_package_promotion_id).strip()[:80]
     if checkout_package_promotion_name and str(checkout_package_promotion_name).strip():
         out["checkout_package_promotion_name"] = str(checkout_package_promotion_name).strip()[:300]
-    return out
+    from app.services.monthly_usage_buckets import enrich_snapshot_feature_limits
+
+    return enrich_snapshot_feature_limits(out)
 
 
 def apply_subscription_snapshot(
@@ -140,7 +170,32 @@ def apply_subscription_snapshot(
     if not snap:
         return
     prev = tenant.subscription_plan_snapshot if isinstance(tenant.subscription_plan_snapshot, dict) else None
-    _merge_checkout_fields_from_previous_snapshot(snap, prev)
-    tenant.subscription_entitlement_id = uuid.UUID(snap["entitlement_id"])
+    prev_eid = str(prev.get("entitlement_id")) if isinstance(prev, dict) and prev.get("entitlement_id") else None
+    new_eid = str(snap.get("entitlement_id"))
+    new_entitlement = prev_eid is None or prev_eid != new_eid
+    _merge_checkout_fields_from_previous_snapshot(snap, prev, new_entitlement=new_entitlement)
+    if new_entitlement and not (checkout_coupon_id and str(checkout_coupon_id).strip()):
+        _clear_coupon_fields(snap)
+    new_eid = uuid.UUID(snap["entitlement_id"])
+    tenant.subscription_entitlement_id = new_eid
     tenant.subscription_plan_snapshot = snap
     tenant.subscription_plan = plan_slug
+    from app.services.usage_log_order_service import suspend_prior_usage_log_orders
+
+    suspend_prior_usage_log_orders(db, tenant.id, new_eid)
+    # Freeze admin module catalog at same moment as plan snapshot (usage log / refunds).
+    from app.services.usage_log_order_service import (
+        build_feature_rates_snapshot,
+        sync_tenant_feature_module_rates_snapshot,
+    )
+
+    rates = build_feature_rates_snapshot(db)
+    if rates:
+        sync_tenant_feature_module_rates_snapshot(db, tenant.id, rates, datetime.utcnow())
+    else:
+        tenant.feature_module_rates_snapshot = None
+        tenant.feature_module_rates_captured_at = None
+
+    from app.services.feature_usage_registry import FeatureUsageRegistry
+
+    FeatureUsageRegistry(db).ensure_entitlement_usage_on_purchase(tenant, snap)

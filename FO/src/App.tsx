@@ -9,6 +9,7 @@ import PageSkeleton from './components/ui/PageSkeleton';
 import Layout from './components/layout/Layout';
 import { usePlanFeatures } from './hooks/usePlanFeatures';
 import { hasMainAppAccess } from './utils/subscriptionAccess';
+import LimitReachedModal from './components/billing/LimitReachedModal';
 
 // -- Lazy-loaded pages (route-based code splitting) --
 const Login = lazy(() => import('./pages/Login'));
@@ -46,6 +47,9 @@ const AdminCouponCodes = lazy(() => import('./pages/admin/AdminCouponCodes'));
 const AdminChatbots = lazy(() => import('./pages/admin/AdminChatbots'));
 const AdminAdmins = lazy(() => import('./pages/admin/AdminAdmins'));
 const AdminBillingSubscriptions = lazy(() => import('./pages/admin/AdminBillingSubscriptions'));
+const AdminUsageLog = lazy(() => import('./pages/admin/AdminUsageLog'));
+const AdminUsageLogDetail = lazy(() => import('./pages/admin/AdminUsageLogDetail'));
+const AdminUsageLogOrderDetail = lazy(() => import('./pages/admin/AdminUsageLogOrderDetail'));
 const AdminBillingRevenue = lazy(() => import('./pages/admin/AdminBillingRevenue'));
 const AdminCalls = lazy(() => import('./pages/admin/AdminCalls'));
 const AdminCampaigns = lazy(() => import('./pages/admin/AdminCampaigns'));
@@ -60,6 +64,8 @@ const AdminIntegrationDetail = lazy(() => import('./pages/admin/AdminIntegration
 const AdminAPICosts = lazy(() => import('./pages/admin/AdminAPICosts'));
 const AdminErrors = lazy(() => import('./pages/admin/AdminErrors'));
 const AdminPaymentLogs = lazy(() => import('./pages/admin/AdminPaymentLogs'));
+const AdminCancellationAppeals = lazy(() => import('./pages/admin/AdminCancellationAppeals'));
+const AdminCancellationAppealSettlement = lazy(() => import('./pages/admin/AdminCancellationAppealSettlement'));
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -108,6 +114,8 @@ const ROUTE_PERMISSIONS: Record<string, string | null> = {
   'orders': 'billing',
   'payments': 'billing',
   'revenue': 'billing',
+  'cancellations': 'billing',
+  'usage-log': 'billing',
   'plans': 'plans',
   'promos': 'promos',
   'calls': 'calls',
@@ -144,9 +152,11 @@ function AdminPermissionRoute({ children, path }: { children: React.ReactNode; p
 }
 
 function FeatureRoute({ children, feature }: { children: React.ReactNode; feature?: string | string[] }) {
-  const { loading, hasFeature } = usePlanFeatures();
+  const { loading, hasFeature, features } = usePlanFeatures();
   if (!feature) return <>{children}</>;
-  if (loading) return null;
+  if (loading && features.length === 0) {
+    return <PageSkeleton />;
+  }
   if (!hasFeature(feature)) return <Navigate to="/" replace />;
   return <>{children}</>;
 }
@@ -166,6 +176,7 @@ export default function App() {
           error: isDark ? { iconTheme: { primary: '#f87171', secondary: '#fff' } } : undefined,
         }}
       />
+      <LimitReachedModal />
       <Suspense fallback={<PageSkeleton />}>
         <Routes>
           <Route path="/login" element={<AuthRoute><Login /></AuthRoute>} />
@@ -211,6 +222,18 @@ export default function App() {
               <Route path="payments/logs" element={<AdminPermissionRoute path="payments"><AdminPaymentLogs /></AdminPermissionRoute>} />
               <Route path="payments/transactions" element={<Navigate to="/admin/payments/logs" replace />} />
               <Route path="revenue" element={<AdminPermissionRoute path="revenue"><AdminBillingRevenue /></AdminPermissionRoute>} />
+              <Route
+                path="cancellations/:appealId/settlement"
+                element={
+                  <AdminPermissionRoute path="cancellations">
+                    <AdminCancellationAppealSettlement />
+                  </AdminPermissionRoute>
+                }
+              />
+              <Route path="cancellations" element={<AdminPermissionRoute path="cancellations"><AdminCancellationAppeals /></AdminPermissionRoute>} />
+              <Route path="usage-log" element={<AdminPermissionRoute path="usage-log"><AdminUsageLog /></AdminPermissionRoute>} />
+              <Route path="usage-log/order/:orderId" element={<AdminPermissionRoute path="usage-log"><AdminUsageLogOrderDetail /></AdminPermissionRoute>} />
+              <Route path="usage-log/:id" element={<AdminPermissionRoute path="usage-log"><AdminUsageLogDetail /></AdminPermissionRoute>} />
               <Route path="plans" element={<AdminPermissionRoute path="plans"><AdminPackages /></AdminPermissionRoute>} />
               <Route path="promos" element={<AdminPermissionRoute path="promos"><AdminPromos /></AdminPermissionRoute>} />
               <Route path="coupon-codes" element={<AdminPermissionRoute path="coupon-codes"><AdminCouponCodes /></AdminPermissionRoute>} />

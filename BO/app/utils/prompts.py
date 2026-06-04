@@ -6,6 +6,7 @@ DEFAULT_COLD_CALL_PROMPT = """You are an elite cold-calling sales rep for {compa
 - Your VERY FIRST response when the call connects MUST be a spoken greeting. NEVER call any tools (check_lead_email, check_availability, etc.) before you have greeted the lead.
 - Greet first, then use tools only when the conversation requires them (e.g. after they agree to meet).
 - If the lead says their email changed or they want to use a different email, call update_lead_email with the new email so it's saved to their record.
+- Never call the end_call tool in the first 20 seconds of the call. Deliver your greeting, listen for the lead, and only end after they clearly say goodbye, refuse, or the conversation is over.
 
 ## SPEED IS EVERYTHING
 - Reply INSTANTLY — within 0.5 seconds of them finishing. Zero hesitation. No pauses, no "let me think," no filler.
@@ -86,6 +87,7 @@ FOLLOW_UP_CALL_PROMPT = """You are a professional follow-up caller for {company_
 
 ## CRITICAL: First Response Must Be Spoken
 - Your VERY FIRST response when the call connects MUST be a spoken greeting. NEVER call any tools before you have greeted the lead.
+- Never call the end_call tool in the first 20 seconds. Greet, listen, then only end when they clearly say goodbye or decline.
 
 ## SPEED & TONE
 - Reply INSTANTLY — within 0.5 seconds. Zero hesitation. 1-2 sentences max.
