@@ -56,7 +56,13 @@ export default function Settings() {
   const loadPresets = async () => {
     try {
       const { data } = await agentVoicesApi.getPresets();
-      setPresets(data.presets || []);
+      const list = data.presets || [];
+      setPresets(list);
+      if (list.length === 1) {
+        setSelectedPresetId(list[0].id);
+      } else if (list.length > 0 && !list.some((p) => p.id === selectedPresetId)) {
+        setSelectedPresetId(list[0].id);
+      }
     } catch (err) {
       console.error('Failed to load voice presets', err);
     }
@@ -423,7 +429,14 @@ export default function Settings() {
         {/* Voice Preset Picker */}
         <div className="mb-6">
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Agent Voice & Persona</label>
-          <p className="text-xs text-gray-400 dark:text-gray-500 mb-3">Choose how your AI agent sounds and behaves on calls. Each preset has a unique voice and speaking style.</p>
+          <p className="text-xs text-gray-400 dark:text-gray-500 mb-3">
+            Choose how your AI agent sounds and behaves on calls. Only agents included in your package are shown. Token usage is tracked per agent on the Usage page.
+          </p>
+          {presets.length === 0 ? (
+            <p className="text-sm text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
+              No AI agent voices are included in your current package. Add AI Agent modules in Billing or contact your administrator.
+            </p>
+          ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             {presets.map((preset) => {
               const isSelected = selectedPresetId === preset.id;
@@ -457,6 +470,7 @@ export default function Settings() {
               );
             })}
           </div>
+          )}
         </div>
 
         <div>

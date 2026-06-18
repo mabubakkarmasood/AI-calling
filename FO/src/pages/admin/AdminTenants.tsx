@@ -20,7 +20,6 @@ interface TenantRow {
   created_at: string | null;
 }
 
-const PLAN_OPTIONS = ['', 'free', 'starter', 'pro', 'enterprise'];
 const STATUS_OPTIONS: { label: string; value: boolean | undefined }[] = [
   { label: 'All', value: undefined },
   { label: 'Active', value: true },
@@ -159,7 +158,7 @@ export default function AdminTenants() {
           <select value={planFilter} onChange={(e) => setPlanFilter(e.target.value)}
             className="px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-sm focus:ring-2 focus:ring-amber-500/30 outline-none">
             <option value="">All Packages</option>
-            {(adminPlans.length > 0 ? adminPlans.map((p) => p.slug) : PLAN_OPTIONS.filter(Boolean)).map((p) => (
+            {adminPlans.map((p) => p.slug).map((p) => (
               <option key={p} value={p}>{getPlanName(p)}</option>
             ))}
           </select>

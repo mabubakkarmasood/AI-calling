@@ -63,6 +63,21 @@ def update_current_tenant(
                 setattr(tenant, encrypted_field, None)
             del update_dict[secret_key]
     
+    if "agent_voice_preset" in update_dict and update_dict["agent_voice_preset"] is not None:
+        from app.services.agent_entitlements import tenant_may_use_preset
+
+        preset = str(update_dict["agent_voice_preset"]).strip()
+        if preset and not tenant_may_use_preset(tenant, preset, db):
+            raise HTTPException(
+                status_code=402,
+                detail={
+                    "error": "This AI agent voice is not included in your package.",
+                    "feature": "agent_voice_preset",
+                    "preset": preset,
+                    "upgrade_url": "/billing",
+                },
+            )
+
     for key, value in update_dict.items():
         setattr(tenant, key, value)
 

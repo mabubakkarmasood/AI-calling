@@ -28,6 +28,9 @@ class CancellationAppeal(Base):
     settlement_remaining_snapshot = Column(JSONB, nullable=True)
     funds_released_at = Column(DateTime, nullable=True)
     access_revoked_at = Column(DateTime, nullable=True)
+    # Frozen at appeal time — cancellations list must not show live tenant plan after revoke (free).
+    cancelled_subscription_plan = Column(String(80), nullable=True)
+    cancelled_plan_name = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     messages = relationship(

@@ -18,6 +18,7 @@ import {
   mergeBuilderLinesForDisplay,
   limitUsedMetrics,
   FeatureLimitBar,
+  limitBarValues,
 } from './adminPlanUsageHelpers';
 import {
   CATEGORY_ICONS,
@@ -2193,14 +2194,16 @@ export default function AdminSubscriptionDetail() {
           </div>
           <div className="overflow-hidden divide-y divide-gray-200/70 dark:divide-gray-700/80">
             {plan.features.map((f, i) => {
-              const { limit, used, limitNum, usedNum } = limitUsedMetrics(
+              const metrics = limitUsedMetrics(
                 f,
                 featureLimits,
                 purchasedLinesMerged,
                 current_usage,
                 planCap,
               );
-              const showBar = limitNum > 0 && usedNum != null;
+              const { limit, used } = metrics;
+              const barVals = limitBarValues(metrics);
+              const showBar = barVals != null;
               const limitEmpty = limit === '—';
               const usedEmpty = used === '—';
               return (
@@ -2229,14 +2232,14 @@ export default function AdminSubscriptionDetail() {
                         </p>
                       </div>
                     </div>
-                    {showBar ? <FeatureLimitBar used={usedNum} limit={limitNum} /> : null}
+                    {showBar && barVals ? <FeatureLimitBar used={barVals.used} limit={barVals.limit} /> : null}
                   </div>
                 </div>
               );
             })}
           </div>
           <p className="px-6 py-3 text-center text-[11px] leading-relaxed text-gray-400 dark:text-gray-500 border-t border-gray-100 dark:border-gray-700/80">
-            “Used” is this month’s tenant total where the unit matches (calls, documents, tokens, imports).
+            “Used” is this entitlement period’s total. Per-minute voice is billable seconds (short calls may bill a minimum block).
           </p>
         </div>
       )}

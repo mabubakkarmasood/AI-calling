@@ -19,7 +19,11 @@ class Call(Base):
     call_type = Column(String(50), default="cold_call", index=True)
     status = Column(String(50), default="initiated")
     # Statuses: initiated, ringing, in_progress, completed, failed, no_answer, busy, voicemail
-    duration = Column(Integer, nullable=True)  # Duration in seconds
+    duration = Column(Integer, nullable=True)  # Talk time in seconds (UI / analytics)
+    twilio_duration_sec = Column(Integer, nullable=True)  # Raw CallDuration from Twilio
+    twilio_billable_duration_sec = Column(
+        Integer, nullable=True
+    )  # Per-minute package billing (min charge + 60s blocks)
     cost = Column(Float, nullable=True)  # Cost of the call
     transcript = Column(Text, nullable=True)
     summary = Column(Text, nullable=True)

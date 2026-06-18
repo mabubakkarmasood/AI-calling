@@ -4,8 +4,8 @@ import {
   LayoutDashboard, Building2, DollarSign, Tag,
   Phone, Megaphone, Plug, Database, Bot, Settings, Shield,
   Mail, LogOut, Link2, ChevronDown, ChevronRight, MessageCircle,
-  AlertTriangle, Activity, Layers, ShoppingCart,   Package, Ticket,
-  CreditCard, UserX, ClipboardList,
+  AlertTriangle, Activity, Layers, ShoppingCart, Package, Ticket,
+  CreditCard, UserX, ClipboardList, SlidersHorizontal,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useAdminStore } from '../../store/adminStore';
@@ -50,6 +50,17 @@ const navStructure: (NavItem | NavGroup)[] = [
   },
   { name: 'Modules', href: '/admin/modules', icon: Layers, permission: 'tenants' },
   { name: 'Providers', href: '/admin/providers', icon: Plug, permission: 'tenants' },
+
+  {
+    name: 'Config',
+    href: '/admin/config/twilio',
+    icon: SlidersHorizontal,
+    permission: 'system',
+    children: [
+      { name: 'Twilio & SendGrid', href: '/admin/config/twilio', icon: Phone, permission: 'system' },
+      { name: 'OpenAI', href: '/admin/config/openai', icon: Bot, permission: 'system' },
+    ],
+  },
 
   {
     label: 'Monitoring',

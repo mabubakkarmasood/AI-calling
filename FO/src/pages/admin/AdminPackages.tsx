@@ -1,13 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Plus, Pencil, Trash2, Check, X, Search, Package, BookOpen,
   Phone, Megaphone, Users, FileText, Globe, Database, MessageCircle,
-  ShoppingCart, Headphones, Zap, ChevronDown, ChevronRight, Tag, Eye,
+  ShoppingCart, Headphones, Zap, ChevronDown, ChevronRight, Tag, Eye, Bot,
 } from 'lucide-react';
 import { adminApi } from '../../services/api';
 import toast from 'react-hot-toast';
 import { labelForBillingUnitContext } from '../../utils/featureModuleUnits';
 import { getEnabledPackageOptions, getLinePriceAndLimitForRow } from '../../utils/billingOptions';
+import { computePackageLineSellPrice, isQuantityMultipliedBillingUnit } from '../../utils/packageLinePricing';
+import { formatUnitPriceUsd } from '../../utils/providerPricing';
+import { isVoiceBillingFeatureKey } from '../../utils/voiceBillingRules';
+import { resolvePackageLimitUnit } from '../../utils/packageLimitUnits';
 import { clampDataLimitForPackage, getMaxDataLimitCap } from '../../utils/propertyLimits';
 import { termTotalFromMonthly } from '../../utils/planLimitDisplay';
 
@@ -29,7 +33,7 @@ export const FEATURES_CATALOG: CatalogFeature[] = [
   { key: 'ai_notes',              label: 'AI Call Notes & Summaries',      category: 'Calling',           description: 'Auto-generated call summaries with interest level scoring per call' },
   // Campaigns
   { key: 'campaigns',             label: 'Campaign Engine',                category: 'Campaigns',         description: 'Run automated multi-lead calling campaigns with scheduling and rate control' },
-  { key: 'follow_up_calls',       label: 'Follow-Up Call Campaigns',       category: 'Campaigns',         description: 'AI-powered follow-up campaigns for previously contacted leads' },
+  { key: 'follow_up_calls',       label: 'Follow-Up Call Campaigns',       category: 'Campaigns',         description: 'Outbound follow-up calls placed from the Lead Follow-Up board or follow-up campaigns' },
   { key: 'campaign_scheduling',   label: 'Campaign Scheduling',            category: 'Campaigns',         description: 'Schedule campaigns by allowed days, time windows, and timezone' },
   { key: 'custom_agent_prompt',   label: 'Custom Agent Prompt per Campaign', category: 'Campaigns',       description: 'Override the default AI system prompt on a per-campaign basis' },
   // Leads & Lists
@@ -61,8 +65,17 @@ export const FEATURES_CATALOG: CatalogFeature[] = [
   { key: 'customer_support_mode', label: 'Customer Support AI Mode',       category: 'Customer Support',  description: 'AI preset and prompt tuned for inbound customer support interactions' },
   // Phone
   { key: 'dedicated_phone_number',label: 'Dedicated Phone Number',         category: 'Phone',             description: 'Auto-provisioned dedicated Twilio phone number assigned on subscription' },
+  // AI Agents (per-preset entitlement + token metering)
+  { key: 'agent_marketing_pro',         label: 'Marketing Pro Agent',            category: 'AI Agents',         description: 'Fast, intelligent B2B marketing voice agent (OpenAI voice: shimmer)' },
+  { key: 'agent_cold_caller',           label: 'Cold Caller Agent',              category: 'AI Agents',         description: 'Confident, direct cold-calling voice agent (OpenAI voice: echo)' },
+  { key: 'agent_warm_outreach',         label: 'Warm Outreach Agent',            category: 'AI Agents',         description: 'Friendly follow-up and warm-lead voice agent (OpenAI voice: coral)' },
+  { key: 'agent_consultant',            label: 'Consultant Agent',               category: 'AI Agents',         description: 'Authoritative consultant voice for complex sales (OpenAI voice: echo)' },
+  { key: 'agent_sales_ace',             label: 'Sales Ace Agent',                category: 'AI Agents',         description: 'Energetic, persuasive top-performer voice agent (OpenAI voice: coral)' },
+  { key: 'agent_executive',             label: 'Executive Brief Agent',          category: 'AI Agents',         description: 'Polished C-level briefing voice agent (OpenAI voice: sage)' },
+  { key: 'agent_customer_support',      label: 'Customer Support Agent',         category: 'AI Agents',         description: 'Patient support voice agent for chat and inbound (OpenAI voice: coral)' },
+  { key: 'agent_ecommerce_order_taker', label: 'Ecommerce Order Taker Agent',    category: 'AI Agents',         description: 'Product-focused order-taking voice agent (OpenAI voice: shimmer)' },
   // Advanced
-  { key: 'custom_voice_preset',   label: 'Custom AI Voice Preset',         category: 'Advanced',          description: 'Choose from multiple AI voice personalities, tones, and speaking styles' },
+  { key: 'custom_voice_preset',   label: 'All AI Agents (Legacy bundle)',  category: 'Advanced',          description: 'Legacy: grants all voice presets — prefer individual AI Agent modules' },
   { key: 'white_label',           label: 'White Label / Custom Branding',  category: 'Advanced',          description: 'Remove platform branding and use the client\'s own brand identity' },
 ];
 
@@ -77,6 +90,7 @@ export const CATEGORY_ICONS: Record<string, typeof Phone> = {
   'E-commerce': ShoppingCart,
   'Customer Support': Headphones,
   Phone,
+  'AI Agents': Bot,
   Advanced: Zap,
 };
 
@@ -104,13 +118,22 @@ export const FEATURE_LIMIT_UNITS: Record<string, string> = {
   inbound_calling:        'calls',
   lead_management:        'leads',
   campaigns:              'campaigns',
+  follow_up_calls:        'calls',
   whatsapp:               'messages',
   bulk_email:             'emails',
-  knowledge_base_calling: 'tokens',
-  knowledge_base_chat:    'tokens',
+  knowledge_base_calling: 'documents',
+  knowledge_base_chat:    'documents',
   csv_import:             'imports',
   lists:                  'lists',
   products_catalog:       'products',
+  agent_marketing_pro:         'tokens',
+  agent_cold_caller:           'tokens',
+  agent_warm_outreach:         'tokens',
+  agent_consultant:            'tokens',
+  agent_sales_ace:             'tokens',
+  agent_executive:             'tokens',
+  agent_customer_support:      'tokens',
+  agent_ecommerce_order_taker: 'tokens',
 };
 
 /** Package builder limit column — catalog/inventory caps only (not order volume). */
@@ -119,6 +142,7 @@ export const FEATURES_WITH_PACKAGE_LIMIT = new Set<string>([
   'inbound_calling',
   'lead_management',
   'campaigns',
+  'follow_up_calls',
   'whatsapp',
   'bulk_email',
   'knowledge_base_calling',
@@ -126,6 +150,14 @@ export const FEATURES_WITH_PACKAGE_LIMIT = new Set<string>([
   'csv_import',
   'lists',
   'products_catalog',
+  'agent_marketing_pro',
+  'agent_cold_caller',
+  'agent_warm_outreach',
+  'agent_consultant',
+  'agent_sales_ace',
+  'agent_executive',
+  'agent_customer_support',
+  'agent_ecommerce_order_taker',
 ]);
 
 interface FeatureLimit { value: number; unit: string; }
@@ -348,7 +380,7 @@ function PackageForm({
 }: {
   title: string;
   form: PackageFormState;
-  setForm: (f: PackageFormState) => void;
+  setForm: React.Dispatch<React.SetStateAction<PackageFormState>>;
   onSubmit: (e: React.FormEvent) => void;
   onCancel: () => void;
   submitLabel: string;
@@ -380,8 +412,8 @@ function PackageForm({
   const [moduleCategories, setModuleCategories] = useState<string[]>([]);
   const [moduleLoaded, setModuleLoaded] = useState(false);
 
-  useEffect(() => {
-    adminApi
+  const loadModuleProperties = useCallback(() => {
+    return adminApi
       .getFeatureModuleProperties()
       .then(({ data }) => {
         const bycat: ModuleByCategory = {};
@@ -392,11 +424,49 @@ function PackageForm({
         });
         setModuleByCategory(bycat);
         setModuleCategories(cats);
-        setBuilderTab(cats[0] || '');
+        setBuilderTab((prev) => prev || cats[0] || '');
         setModuleLoaded(true);
       })
       .catch(() => setModuleLoaded(true));
   }, []);
+
+  useEffect(() => {
+    loadModuleProperties();
+  }, [loadModuleProperties]);
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') loadModuleProperties();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [loadModuleProperties]);
+
+  /** Refresh package builder line costs when voice module rates change (Config → Modules). */
+  useEffect(() => {
+    if (!moduleLoaded) return;
+    setForm((prev) => {
+      if (!prev.builder_line_items.length) return prev;
+      let changed = false;
+      const newLines = prev.builder_line_items.map((line) => {
+        if (!isVoiceBillingFeatureKey(line.feature_key)) return line;
+        let row: ModuleRow | undefined;
+        for (const rows of Object.values(moduleByCategory)) {
+          row = rows.find((r) => r.feature_key === line.feature_key);
+          if (row) break;
+        }
+        if (!row) return line;
+        const unit = line.price_unit ?? row.price_unit;
+        const { line_price } = getLinePriceAndLimitForRow(row, unit, row.category || '');
+        if (Math.abs(Number(line.line_price) - line_price) < 1e-9) return line;
+        changed = true;
+        const updated = { ...line, line_price };
+        return { ...updated, sell_price: computePackageLineSellPrice(updated) };
+      });
+      if (!changed) return prev;
+      return { ...prev, builder_line_items: newLines };
+    });
+  }, [moduleByCategory, moduleLoaded]);
 
   /**
    * Billing units per row — Calling: call/minute; Messaging: message/email units;
@@ -572,22 +642,28 @@ function PackageForm({
         row.category || '',
       );
       const data_limit = clampDataLimitForPackage(row, rawDl);
+      const newLine = {
+        feature_key: row.feature_key,
+        line_price,
+        label: row.label,
+        price_unit: unit,
+        data_limit,
+        data_limit_unit: optLimitUnit || null,
+      };
       newLines = [
         ...form.builder_line_items,
         {
-          feature_key: row.feature_key,
-          line_price,
-          sell_price: line_price,
-          label: row.label,
-          price_unit: unit,
-          data_limit,
-          data_limit_unit: optLimitUnit || null,
+          ...newLine,
+          sell_price: computePackageLineSellPrice(newLine),
         },
       ];
       newFeatures = form.features.includes(row.feature_key)
         ? form.features
         : [...form.features, row.feature_key];
-      const limitUnit = FEATURE_LIMIT_UNITS[row.feature_key] || optLimitUnit || row.data_limit_unit || null;
+      const limitUnit =
+        resolvePackageLimitUnit(row, unit, { data_limit_unit: optLimitUnit }) ||
+        FEATURE_LIMIT_UNITS[row.feature_key] ||
+        null;
       if (
         FEATURES_WITH_PACKAGE_LIMIT.has(row.feature_key) &&
         limitUnit &&
@@ -619,17 +695,16 @@ function PackageForm({
   const patchLineDataLimit = (row: ModuleRow, feature_key: string, raw: number) => {
     if (!FEATURES_WITH_PACKAGE_LIMIT.has(feature_key)) return;
     const v = clampDataLimitForPackage(row, raw);
-    const newLines = form.builder_line_items.map((li) =>
-      li.feature_key === feature_key ? { ...li, data_limit: v } : li
-    );
+    const newLines = form.builder_line_items.map((li) => {
+      if (li.feature_key !== feature_key) return li;
+      const updated = { ...li, data_limit: v };
+      return { ...updated, sell_price: computePackageLineSellPrice(updated) };
+    });
     const newLimits = { ...form.feature_limits };
     const line = form.builder_line_items.find((li) => li.feature_key === feature_key);
     const unit = line?.price_unit ?? row.price_unit;
     const limitUnit =
-      FEATURE_LIMIT_UNITS[row.feature_key] ||
-      getLinePriceAndLimitForRow(row, unit, row.category || '').data_limit_unit ||
-      row.data_limit_unit ||
-      null;
+      resolvePackageLimitUnit(row, unit, line) || FEATURE_LIMIT_UNITS[row.feature_key] || null;
     if (limitUnit != null && v != null && v > 0) {
       newLimits[row.feature_key] = { value: v, unit: limitUnit };
     } else {
@@ -648,20 +723,22 @@ function PackageForm({
     );
     const data_limit = clampDataLimitForPackage(row, rawDl);
     if (line) {
-      const newLines = form.builder_line_items.map((li) =>
-        li.feature_key === row.feature_key
-          ? {
-              ...li,
-              price_unit: unit,
-              line_price,
-              data_limit,
-              sell_price: line_price,
-              data_limit_unit: optLimitUnit || null,
-            }
-          : li,
-      );
+      const newLines = form.builder_line_items.map((li) => {
+        if (li.feature_key !== row.feature_key) return li;
+        const updated = {
+          ...li,
+          price_unit: unit,
+          line_price,
+          data_limit,
+          data_limit_unit: optLimitUnit || null,
+        };
+        return { ...updated, sell_price: computePackageLineSellPrice(updated) };
+      });
       const newLimits = { ...form.feature_limits };
-      const limUnit = FEATURE_LIMIT_UNITS[row.feature_key] || optLimitUnit || null;
+      const limUnit =
+        resolvePackageLimitUnit(row, unit, { data_limit_unit: optLimitUnit }) ||
+        FEATURE_LIMIT_UNITS[row.feature_key] ||
+        null;
       if (
         FEATURES_WITH_PACKAGE_LIMIT.has(row.feature_key) &&
         limUnit != null &&
@@ -725,7 +802,7 @@ function PackageForm({
               <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Package Name <span className="text-red-500">*</span></label>
               <input
                 type="text"
-                placeholder="e.g. Starter, Professional"
+                placeholder="e.g. Growth Pack, Business"
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 className="input-field w-full"
@@ -805,7 +882,8 @@ function PackageForm({
                   <>per package, capped by each property&apos;s max in Modules</>
                 )}
                 , then <strong className="text-gray-600 dark:text-gray-300">Cost</strong> (from Modules), then{' '}
-                <strong className="text-gray-600 dark:text-gray-300">Sell price</strong> — sell amounts sum to list price.
+                <strong className="text-gray-600 dark:text-gray-300">Sell price</strong> — for per min / per call / per unit,
+                auto-fills as <strong className="text-gray-600 dark:text-gray-300">limit × unit cost</strong>; sums to list price.
               </p>
             </div>
             <button
@@ -931,9 +1009,9 @@ function PackageForm({
                           const selectedUnit = line?.price_unit || row.price_unit;
                           const billingForSelected = getLinePriceAndLimitForRow(row, selectedUnit, row.category || '');
                           const limitUnit =
+                            resolvePackageLimitUnit(row, selectedUnit, line) ||
                             billingForSelected.data_limit_unit ||
                             FEATURE_LIMIT_UNITS[row.feature_key] ||
-                            row.data_limit_unit ||
                             null;
                           const radioUnit = displayUnitForRadios(row, line);
                           const limitCap = getMaxDataLimitCap(row);
@@ -1048,15 +1126,22 @@ function PackageForm({
                                 </div>
                               ) : null}
 
-                              {/* Cost price from Modules (read-only) */}
+                              {/* Cost price from Modules — per unit (read-only) */}
                               <div className="text-center">
                                 {checked && line ? (
-                                  <span className="text-xs font-medium text-gray-700 dark:text-gray-200">
-                                    ${Number(line.line_price).toFixed(2)}
+                                  <span
+                                    className="text-xs font-medium text-gray-700 dark:text-gray-200 tabular-nums"
+                                    title={
+                                      line.price_unit
+                                        ? `${formatUnitPriceUsd(Number(line.line_price))} per ${labelForBillingUnitContext(line.price_unit, row.category || '', row.feature_key).toLowerCase()}`
+                                        : undefined
+                                    }
+                                  >
+                                    {formatUnitPriceUsd(Number(line.line_price))}
                                   </span>
                                 ) : (
-                                  <span className="text-xs text-gray-400">
-                                    {row.base_price_usd > 0 ? `$${row.base_price_usd.toFixed(2)}` : '—'}
+                                  <span className="text-xs text-gray-400 tabular-nums">
+                                    {row.base_price_usd > 0 ? formatUnitPriceUsd(row.base_price_usd) : '—'}
                                   </span>
                                 )}
                               </div>
@@ -1069,7 +1154,11 @@ function PackageForm({
                                     <input
                                       type="number"
                                       min={0}
-                                      step={0.01}
+                                      step={
+                                        line.price_unit && isQuantityMultipliedBillingUnit(line.price_unit)
+                                          ? 0.0001
+                                          : 0.01
+                                      }
                                       value={line.sell_price ?? line.line_price}
                                       onChange={(e) => patchLineSellPrice(row.feature_key, +e.target.value)}
                                       className="w-[4.5rem] text-xs text-center px-1.5 py-1 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-gray-800 focus:ring-1 focus:ring-amber-500 outline-none font-semibold text-amber-700 dark:text-amber-300"

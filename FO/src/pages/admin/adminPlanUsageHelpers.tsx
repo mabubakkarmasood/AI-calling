@@ -82,10 +82,10 @@ export function usedForLimitUnit(unit: string, cu: CurrentUsageRow, featureKey?:
   }
   if (featureKey === 'knowledge_base_calling' || featureKey === 'knowledge_base_chat') {
     const u = (unit || '').toLowerCase();
-    if (u === 'imports' || u === 'documents' || u === 'document' || u === 'docs') {
-      return cu.documents_used;
+    if (u === 'tokens' || u === 'token') {
+      return cu.tokens_used;
     }
-    return cu.tokens_used;
+    return cu.documents_used;
   }
 
   if (featureKey && feats && !AGGREGATE_ONLY_FEATURE_KEYS.has(featureKey) && Object.prototype.hasOwnProperty.call(feats, featureKey)) {
@@ -235,6 +235,48 @@ export function limitUsedMetrics(
   };
 }
 
+export type LimitUsedMetricsResult = ReturnType<typeof limitUsedMetrics>;
+
+/** Denominator for % and progress bars — seconds when minute-metered voice. */
+export function utilizationCapacity(metrics: LimitUsedMetricsResult): number {
+  if (metrics.limitCapacity > 0) return metrics.limitCapacity;
+  return metrics.limitNum;
+}
+
+/** Utilization 0–100 for bars and usage-log cells. */
+export function utilizationPercent(metrics: LimitUsedMetricsResult): number | null {
+  const cap = utilizationCapacity(metrics);
+  if (cap <= 0 || metrics.usedNum == null) return null;
+  return Math.min(100, Math.round((metrics.usedNum / cap) * 1000) / 10);
+}
+
+/** Values for FeatureLimitBar — same units on both axes. */
+export function limitBarValues(metrics: LimitUsedMetricsResult): { used: number; limit: number } | null {
+  const cap = utilizationCapacity(metrics);
+  if (cap <= 0 || metrics.usedNum == null) return null;
+  return { used: metrics.usedNum, limit: cap };
+}
+
+export function catalogDescription(key: string): string | null {
+  const d = FEATURES_CATALOG.find((f) => f.key === key)?.description;
+  return d?.trim() ? d : null;
+}
+
+/** Metering note for usage-log rows (e.g. follow-up campaigns vs outbound minutes). */
+export function usageLogFeatureMeterNote(featureKey: string, pkgUnitRaw: string): string | null {
+  const pkgU = (pkgUnitRaw || '').toLowerCase();
+  if (featureKey === 'follow_up_calls') {
+    return 'Counts follow-up outbound calls placed (Lead Follow-Up board or follow-up campaigns), not campaign records created.';
+  }
+  if (
+    (featureKey === 'outbound_calling' || featureKey === 'inbound_calling') &&
+    (pkgU === 'per_minute' || pkgU.includes('minute'))
+  ) {
+    return 'Per-minute voice: usage is billable seconds (short calls may use a minimum block, e.g. 60 sec).';
+  }
+  return null;
+}
+
 export function packageIdFromDetail(
   purchased: { snapshot: Record<string, unknown> | null } | undefined,
   planId: string | null | undefined,
@@ -367,16 +409,17 @@ function _usedUnitSuffix(usedDisplay: string): string {
  * with fallbacks aligned to pkg sell ÷ limit and flat-pool wording.
  */
 export function usageLogMultiplyExplanation(
-  metrics: { limitNum: number; usedNum: number | null; used: string },
+  metrics: LimitUsedMetricsResult,
   line: BuilderLineSnap | undefined,
   pkgUnitRaw: string,
   usedCents: number | null,
   remainingCents: number | null,
+  rate?: FeatureModuleRateSnap,
 ): string {
   const pkgU = (pkgUnitRaw || '').toLowerCase();
   const flatPkg = pkgU.includes('flat') || pkgU.includes('per_package');
 
-  const cap = (metrics as { limitCapacity?: number }).limitCapacity ?? metrics.limitNum;
+  const cap = utilizationCapacity(metrics);
   if (cap <= 0 && metrics.limitNum <= 0) return '—';
 
   const u = metrics.usedNum;
@@ -388,6 +431,32 @@ export function usageLogMultiplyExplanation(
     usedCents != null && remainingCents != null && Number.isFinite(usedCents) && Number.isFinite(remainingCents)
       ? Math.round(usedCents + remainingCents) / 100
       : null;
+
+  if (metrics.isMinuteVoice && metrics.limitNum > 0) {
+    const minutesUsed = u / 60;
+    let ratePerMin: number | null = null;
+    const meter = Number(rate?.individual_price_usd ?? 0);
+    if (Number.isFinite(meter) && meter > 0) {
+      ratePerMin = meter;
+    } else if (u > 0 && usedUsd != null && usedUsd > 0) {
+      ratePerMin = usedUsd / minutesUsed;
+    } else if (sliceUsd != null && sliceUsd > 0) {
+      ratePerMin = sliceUsd / metrics.limitNum;
+    } else {
+      const sp = line?.sell_price;
+      if (sp != null && Number.isFinite(Number(sp)) && Number(sp) > 0) {
+        ratePerMin = Number(sp) / metrics.limitNum;
+      }
+    }
+    if (ratePerMin != null && ratePerMin > 0) {
+      const tot =
+        usedUsd != null && usedUsd >= 0
+          ? _fmtUsdCompact(usedUsd)
+          : _fmtUsdCompact(minutesUsed * ratePerMin);
+      const qtyLabel = metrics.used && metrics.used !== '—' ? metrics.used : formatDurationSeconds(u);
+      return `${qtyLabel} × ${_fmtUsdCompact(ratePerMin)}/min ≈ ${tot}`;
+    }
+  }
 
   let rateUsd: number | null = null;
   if (u > 0 && usedUsd != null && usedUsd > 0) {

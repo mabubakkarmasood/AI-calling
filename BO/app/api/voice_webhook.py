@@ -185,9 +185,11 @@ async def status_callback(request: Request, call_id: str = Query("")):
             logger.info(f"Call {call_id} went to voicemail")
         elif call_status in ("completed", "busy", "no-answer", "failed", "canceled"):
             from app.services.call_reconcile import apply_terminal_status_from_twilio
+            from app.utils.voice_billing_rules import rules_for_call_direction
 
             dur = int(call_duration) if call_duration else None
-            apply_terminal_status_from_twilio(call, call_status, dur)
+            rules = rules_for_call_direction(db, call.direction or "outbound")
+            apply_terminal_status_from_twilio(call, call_status, dur, voice_billing_rules=rules)
             new_status = call.status
         else:
             call.status = new_status

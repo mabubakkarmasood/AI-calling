@@ -8,7 +8,7 @@ from app.services.feature_usage_registry import FeatureUsageRegistry, tenant_has
 
 
 def test_tenant_has_active_paid_plan():
-    assert tenant_has_active_paid_plan(SimpleNamespace(subscription_plan="pro")) is True
+    assert tenant_has_active_paid_plan(SimpleNamespace(subscription_plan="paid-pack")) is True
     assert tenant_has_active_paid_plan(SimpleNamespace(subscription_plan="free")) is False
     assert tenant_has_active_paid_plan(SimpleNamespace(subscription_plan=None)) is False
 

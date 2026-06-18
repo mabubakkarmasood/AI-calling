@@ -20,13 +20,22 @@ _DEFAULT_LIMIT_UNITS: Dict[str, str] = {
     "inbound_calling": "calls",
     "lead_management": "leads",
     "campaigns": "campaigns",
+    "follow_up_calls": "calls",
     "whatsapp": "messages",
     "bulk_email": "emails",
-    "knowledge_base_calling": "tokens",
-    "knowledge_base_chat": "tokens",
+    "knowledge_base_calling": "documents",
+    "knowledge_base_chat": "documents",
     "csv_import": "imports",
     "lists": "lists",
     "products_catalog": "products",
+    "agent_marketing_pro": "tokens",
+    "agent_cold_caller": "tokens",
+    "agent_warm_outreach": "tokens",
+    "agent_consultant": "tokens",
+    "agent_sales_ace": "tokens",
+    "agent_executive": "tokens",
+    "agent_customer_support": "tokens",
+    "agent_ecommerce_order_taker": "tokens",
 }
 
 
@@ -82,11 +91,19 @@ def _limit_unit_for_builder_line(
         return "minutes"
     if dlu in ("calls", "call"):
         return "calls"
+    if dlu in ("documents", "document", "docs"):
+        return "documents"
+    if dlu in ("tokens", "token"):
+        return "tokens"
     pu = (item.get("price_unit") or "").strip().lower()
     if pu == "per_minute":
         return "minutes"
     if pu == "per_call":
         return "calls"
+    if pu == "per_unit" and feature_key in ("knowledge_base_calling", "knowledge_base_chat"):
+        return "documents"
+    if pu == "per_unit" and feature_key.startswith("agent_"):
+        return "tokens"
     if fallback_unit:
         return str(fallback_unit)
     return _DEFAULT_LIMIT_UNITS.get(feature_key, "units")

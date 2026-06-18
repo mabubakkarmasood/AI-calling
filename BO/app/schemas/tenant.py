@@ -29,6 +29,7 @@ class TenantResponse(BaseModel):
     billing_address_country: Optional[str] = None
     product_display_country: Optional[str] = None
     agent_voice_preset: Optional[str] = None
+    agent_system_prompt: Optional[str] = None
     agent_name: Optional[str] = None
     email_provider: Optional[str] = None  # gmail, smtp, sendgrid, brevo
     sending_email: Optional[str] = None  # Email address to send bulk emails from

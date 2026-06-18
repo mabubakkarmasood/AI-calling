@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
-from sqlalchemy import func, and_
+from sqlalchemy import and_, case, func
 from sqlalchemy.orm import Session
 
 from app.models.call import Call
@@ -140,10 +140,22 @@ def _aggregate_calls(
     ]
     if direction:
         filters.append(Call.direction == direction)
+    terminal = ("completed", "no_answer", "busy", "failed", "voicemail")
+    legacy_talk = case(
+        (
+            (Call.status == "completed")
+            & Call.started_at.isnot(None)
+            & Call.duration.isnot(None)
+            & (Call.duration > 0),
+            Call.duration,
+        ),
+        else_=0,
+    )
+    billable = func.coalesce(Call.twilio_billable_duration_sec, legacy_talk)
     q = db.query(
-        func.coalesce(func.sum(Call.duration), 0),
+        func.coalesce(func.sum(billable), 0),
         func.count(Call.id),
-    ).filter(and_(*filters))
+    ).filter(and_(*filters), Call.status.in_(terminal))
     row = q.one()
     secs = float(row[0] or 0)
     cnt = int(row[1] or 0)

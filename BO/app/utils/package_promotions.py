@@ -17,6 +17,153 @@ def utc_now_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def normalize_promo_token(value: Optional[str]) -> str:
+    """Case/space-insensitive token for matching promotion name or description at checkout."""
+    return (value or "").strip().lower().replace(" ", "")
+
+
+def promotion_matches_entered_code(p: PackagePromotion, code: str) -> bool:
+    """True when customer-entered text matches promotion name or description."""
+    needle = normalize_promo_token(code)
+    if not needle:
+        return False
+    if normalize_promo_token(p.name) == needle:
+        return True
+    desc = (p.description or "").strip()
+    return bool(desc) and normalize_promo_token(desc) == needle
+
+
+def primary_usable_promotion(
+    promos: List[PackagePromotion],
+    now: Optional[datetime] = None,
+) -> Optional[PackagePromotion]:
+    """First usable promotion — same order as catalog pricing in GET /billing/plans."""
+    now = now or utc_now_naive()
+    for pr in promos:
+        if is_promotion_usable(pr, now):
+            return pr
+    return None
+
+
+def package_promotion_block_reason(
+    db: Session,
+    promo_code: str,
+    *,
+    plan_row: Any,
+    billing_period_months: Optional[int] = None,
+) -> Optional[str]:
+    """
+    When a package promotion exists for this plan but cannot be used, return a specific message.
+    Used by POST /billing/validate-promo (before generic 'invalid').
+    """
+    if not plan_row or not (promo_code or "").strip():
+        return None
+    raw = (promo_code or "").strip()
+    promos = (
+        db.query(PackagePromotion)
+        .filter(PackagePromotion.plan_id == plan_row.id)
+        .order_by(PackagePromotion.starts_at.desc())
+        .all()
+    )
+    matched = [p for p in promos if promotion_matches_entered_code(p, raw)]
+    if not matched:
+        return None
+    now = utc_now_naive()
+    for pr in matched:
+        if pr.is_active is False:
+            return f'Promotion "{pr.name}" is disabled in admin.'
+        st = promotion_status(pr, now)
+        if st == "upcoming":
+            start = pr.starts_at.isoformat() if pr.starts_at else "its start date"
+            return f'Promotion "{pr.name}" is not active yet (starts {start}).'
+        if st == "expired":
+            return f'Promotion "{pr.name}" has expired.'
+        cap = pr.max_redemptions
+        if cap is not None and (pr.redemptions_used or 0) >= cap:
+            return f'Promotion "{pr.name}" has reached its maximum redemptions ({cap}).'
+        if billing_period_months is not None:
+            pd = getattr(pr, "period_discounts", None)
+            if isinstance(pd, dict) and pd:
+                sk = str(max(1, int(billing_period_months)))
+                if sk not in pd:
+                    return (
+                        f'Promotion "{pr.name}" does not include a discount for '
+                        f"{billing_period_months}-month billing."
+                    )
+        return None
+    return f'Promotion "{matched[0].name}" cannot be used right now.'
+
+
+def resolve_checkout_package_promotion(
+    db: Session,
+    plan_row: Any,
+    plan_data: Optional[dict],
+    interval_count: int,
+    list_row: float,
+    sale_row: float,
+    price_monthly: float,
+    *,
+    raw_promo: str = "",
+    explicit_id: str = "",
+) -> Tuple[Optional[PackagePromotion], str]:
+    """
+    Resolve package promotion for Stripe checkout metadata + redemption counting.
+
+    Order: explicit UUID → typed name/description → catalog sale promo (sale < list) → price infer.
+    """
+    if not plan_row:
+        return None, ""
+
+    now = utc_now_naive()
+    promos = (
+        db.query(PackagePromotion)
+        .filter(PackagePromotion.plan_id == plan_row.id, PackagePromotion.is_active == True)
+        .order_by(PackagePromotion.starts_at.desc())
+        .all()
+    )
+
+    ex = (explicit_id or "").strip()
+    if ex:
+        pr = package_promotion_by_explicit_id(db, plan_row, ex)
+        if pr:
+            return pr, str(pr.id)
+
+    raw = (raw_promo or "").strip()
+    if raw:
+        for pr in promos:
+            if not is_promotion_usable(pr, now):
+                continue
+            if promotion_matches_entered_code(pr, raw):
+                return pr, str(pr.id)
+
+    try:
+        list_f = float(list_row)
+        sale_f = float(sale_row)
+        target = float(price_monthly)
+    except (TypeError, ValueError):
+        list_f = sale_f = target = 0.0
+
+    if sale_f < list_f - 1e-4:
+        pr = primary_usable_promotion(promos, now)
+        if pr:
+            sk = str(max(1, int(interval_count)))
+            try:
+                cand = float(compute_effective_prices_for_list_price(pr, list_f, sk))
+                eff = min(cand, sale_f)
+                if abs(eff - target) <= 0.05 or abs(eff - sale_f) <= 0.05:
+                    return pr, str(pr.id)
+            except Exception:
+                pass
+            return pr, str(pr.id)
+
+    pr = infer_package_promotion_for_target_monthly(
+        db, plan_row, interval_count, list_f, sale_f, target
+    )
+    if pr:
+        return pr, str(pr.id)
+    return None, ""
+
+
 def promotion_status(p: PackagePromotion, now: Optional[datetime] = None) -> str:
     """inactive | upcoming | active | expired"""
     if not p.is_active:

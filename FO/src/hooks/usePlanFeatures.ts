@@ -3,6 +3,7 @@ import { tenantApi } from '../services/api';
 import { clearBillingPlansCache, fetchBillingPlansCached } from '../utils/billingPlansCache';
 import { useAuthStore } from '../store/authStore';
 import { FEATURES_CATALOG } from '../pages/admin/AdminPackages';
+import { AGENT_FEATURE_KEYS, LEGACY_ALL_AGENTS_FEATURE } from '../utils/agentFeatureKeys';
 
 let cachedPlanSlug: string | null = null;
 let cachedFeatures: string[] | null = null;
@@ -19,10 +20,8 @@ async function fetchPlanFeatures() {
       tenantApi.getCurrent(),
       fetchBillingPlansCached(),
     ]);
-    const tenantPlan = tenantRes.data?.subscription_plan || 'free';
-    const authPlan = useAuthStore.getState().user?.subscription_plan || 'free';
-    const planSlug =
-      tenantPlan !== 'free' ? tenantPlan : authPlan !== 'free' ? authPlan : 'free';
+    // Tenant row from API is authoritative — never fall back to stale auth store after revocation.
+    const planSlug = tenantRes.data?.subscription_plan || 'free';
     const snap = tenantRes.data?.subscription_plan_snapshot as Record<string, unknown> | null | undefined;
     const plans: Record<string, { features?: string[] }> = plansRes.data?.plans || {};
     let features: string[] = [];
@@ -87,9 +86,8 @@ export function usePlanFeatures() {
       setLoading(false);
       return;
     }
-    const auth = subscriptionPlan ?? 'free';
     const cached = cachedPlanSlug ?? 'free';
-    if (auth !== cached) {
+    if ((subscriptionPlan ?? 'free') !== cached) {
       clearPlanFeaturesCache();
     }
     let active = true;
@@ -139,13 +137,19 @@ export function usePlanFeatures() {
     return aliases[required] || [required];
   };
 
+  const featureEntitled = (key: string) => {
+    if (featureSet.has(key)) return true;
+    if (AGENT_FEATURE_KEYS.includes(key) && featureSet.has(LEGACY_ALL_AGENTS_FEATURE)) return true;
+    return requiredFeatureKeys(key).some((alias) => featureSet.has(alias));
+  };
+
   const hasFeature = (required?: string | string[]) => {
     if (fullPlatformAccess) return true;
     if (!required) return true;
     if (Array.isArray(required)) {
-      return required.some((k) => requiredFeatureKeys(k).some((alias) => featureSet.has(alias)));
+      return required.some((k) => featureEntitled(k));
     }
-    return requiredFeatureKeys(required).some((alias) => featureSet.has(alias));
+    return featureEntitled(required);
   };
 
   return { loading, planSlug, features, hasFeature };

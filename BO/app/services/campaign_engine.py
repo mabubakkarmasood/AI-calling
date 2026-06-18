@@ -73,18 +73,24 @@ class CampaignEngine:
 
     def should_call_now(self, campaign: Campaign, lead: Lead) -> bool:
         """Check if it's appropriate to call right now based on schedule config."""
-        now = datetime.utcnow()
-
         if campaign.schedule_config:
             config = campaign.schedule_config
             allowed_days = config.get("days", [0, 1, 2, 3, 4])  # Default: Mon-Fri
             start_hour = config.get("start_hour", 9)
             end_hour = config.get("end_hour", 17)
+            tz_name = config.get("timezone") or "UTC"
+            try:
+                from zoneinfo import ZoneInfo
+                now = datetime.now(ZoneInfo(str(tz_name)))
+            except Exception:
+                now = datetime.utcnow()
 
             if now.weekday() not in allowed_days:
                 return False
             if now.hour < start_hour or now.hour >= end_hour:
                 return False
+        else:
+            now = datetime.utcnow()
 
         # Don't call too frequently
         if lead.last_called_at:
@@ -139,10 +145,13 @@ class CampaignEngine:
             chunk.append(lead)
 
         for i, lead in enumerate(chunk):
+            from app.utils.follow_up_call_metering import default_call_type_for_campaign
+
             call = Call(
                 tenant_id=campaign.tenant_id,
                 campaign_id=campaign.id,
                 lead_id=lead.id,
+                call_type=default_call_type_for_campaign(campaign),
                 status="initiated",
             )
             self.db.add(call)
@@ -190,10 +199,13 @@ class CampaignEngine:
                 break
 
             try:
+                from app.utils.follow_up_call_metering import default_call_type_for_campaign
+
                 call = Call(
                     tenant_id=campaign.tenant_id,
                     campaign_id=campaign.id,
                     lead_id=lead.id,
+                    call_type=default_call_type_for_campaign(campaign),
                     status="initiated",
                 )
                 self.db.add(call)

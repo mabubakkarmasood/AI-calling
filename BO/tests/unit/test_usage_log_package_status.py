@@ -19,11 +19,11 @@ from app.services.usage_log_order_service import (
 )
 
 
-def _snap(eid: str, slug: str = "pro") -> dict:
+def _snap(eid: str, slug: str = "paid-pack") -> dict:
     return {
         "entitlement_id": eid,
         "plan_slug": slug,
-        "plan_name": "Pro",
+        "plan_name": "Paid Pack",
         "captured_at": "2025-01-01T00:00:00Z",
         "billing_period_months": 1,
         "price_monthly": 99.0,
@@ -33,7 +33,7 @@ def _snap(eid: str, slug: str = "pro") -> dict:
 
 
 def test_suspend_prior_orders_on_second_purchase(db_session):
-    tenant = Tenant(name="Test 96", subscription_plan="pro")
+    tenant = Tenant(name="Test 96", subscription_plan="paid-pack")
     db_session.add(tenant)
     db_session.flush()
 
@@ -76,7 +76,7 @@ def test_suspend_prior_orders_on_second_purchase(db_session):
 
 
 def test_historical_usage_does_not_use_active_entitlement(db_session):
-    tenant = Tenant(name="Hist", subscription_plan="pro")
+    tenant = Tenant(name="Hist", subscription_plan="paid-pack")
     db_session.add(tenant)
     db_session.flush()
 

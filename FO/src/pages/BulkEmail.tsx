@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Mail,
   Send,
@@ -145,9 +146,10 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Bulk Email</h1>
+        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Bulk Email Campaigns</h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-          Send personalized emails to up to 1000 recipients. AI customizes name, company, and industry per recipient.
+          Send bulk personalized email campaigns to lead lists or industries. For one-to-one warm follow-ups after calls, use{' '}
+          <a href="/leads/followup" className="text-primary-600 hover:underline">Followups</a> instead.
         </p>
       </div>
 
@@ -343,7 +345,7 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
                   </button>
                 ))}
                 {lists.filter((l) => l.leads_with_email > 0).length === 0 && (
-                  <p className="text-sm text-gray-500">No lists with email addresses. Create lists in <a href="/app/lists" className="text-primary-600 hover:underline">Lists</a> and add leads with emails.</p>
+                  <p className="text-sm text-gray-500">No lists with email addresses. Create lists in <Link to="/lists" className="text-primary-600 hover:underline">Lists</Link> and add leads with emails.</p>
                 )}
               </div>
             )}
@@ -458,11 +460,11 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
                       {list.leads_with_email} with email • {list.total_leads} total
                     </p>
                   </div>
-                  <a href="/app/lists" className="text-sm text-primary-600 hover:underline">Manage</a>
+                  <Link to="/lists" className="text-sm text-primary-600 hover:underline">Manage</Link>
                 </div>
               ))}
               {lists.length === 0 && (
-                <p className="text-sm text-gray-500">No lists yet. Create lists in <a href="/app/lists" className="text-primary-600 hover:underline">Lists</a>.</p>
+                <p className="text-sm text-gray-500">No lists yet. Create lists in <Link to="/lists" className="text-primary-600 hover:underline">Lists</Link>.</p>
               )}
             </div>
           </div>

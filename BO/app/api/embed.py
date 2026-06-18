@@ -75,15 +75,20 @@ def embed_chat(
         else:
             context = "\n\n".join(r.content for r in results)
             client = OpenAI(api_key=settings.OPENAI_API_KEY)
+            custom_support_prompt = getattr(tenant, "agent_system_prompt", None)
+            if custom_support_prompt and str(custom_support_prompt).strip():
+                system_content = str(custom_support_prompt).strip()
+            else:
+                system_content = f"""You are a helpful customer support agent for {tenant.name or 'the company'}.
+Answer ONLY using the following knowledge base content. Be concise and helpful.
+If the content doesn't contain the answer, say "I don't have that information in our docs. Please contact us directly."
+Never make up information."""
             response = client.chat.completions.create(
                 model="gpt-4o-mini",
                 messages=[
                     {
                         "role": "system",
-                        "content": f"""You are a helpful customer support agent for {tenant.name or 'the company'}.
-Answer ONLY using the following knowledge base content. Be concise and helpful.
-If the content doesn't contain the answer, say "I don't have that information in our docs. Please contact us directly."
-Never make up information.""",
+                        "content": system_content,
                     },
                     {"role": "user", "content": f"Knowledge base:\n{context}\n\nCustomer question: {body.message.strip()}"},
                 ],
@@ -94,7 +99,7 @@ Never make up information.""",
                 tokens_used = (response.usage.total_tokens or 0) if response.usage else 0
                 if tokens_used > 0:
                     from app.services.usage_service import UsageService
-                    UsageService(db).increment_tokens(tenant_id, tokens_used)
+                    UsageService(db).increment_tokens(tenant_id, tokens_used, feature_key="embed_chat_widget")
             except Exception as _te:
                 logger.warning("embed chat: failed to increment token usage: %s", _te)
 

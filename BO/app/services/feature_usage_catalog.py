@@ -32,14 +32,14 @@ FEATURE_LIMIT_UNITS: Dict[str, str] = {
     "call_recording": "calls",
     "ai_notes": "minutes",
     "campaigns": "campaigns",
-    "follow_up_calls": "campaigns",
+    "follow_up_calls": "calls",
     "campaign_scheduling": "campaigns",
     "custom_agent_prompt": "campaigns",
     "lead_management": "leads",
     "lists": "lists",
     "csv_import": "imports",
     "lead_followup_page": "leads",
-    "knowledge_base_calling": "tokens",
+    "knowledge_base_calling": "documents",
     "knowledge_base_chat": "documents",
     "google_sheets": "syncs",
     "google_calendar": "bookings",
@@ -58,6 +58,14 @@ FEATURE_LIMIT_UNITS: Dict[str, str] = {
     "dedicated_phone_number": "numbers",
     "custom_voice_preset": "presets",
     "white_label": "brands",
+    "agent_marketing_pro": "tokens",
+    "agent_cold_caller": "tokens",
+    "agent_warm_outreach": "tokens",
+    "agent_consultant": "tokens",
+    "agent_sales_ace": "tokens",
+    "agent_executive": "tokens",
+    "agent_customer_support": "tokens",
+    "agent_ecommerce_order_taker": "tokens",
 }
 
 PRICE_UNITS = frozenset({"flat", "per_call", "per_minute", "per_month", "per_unit"})
@@ -71,7 +79,7 @@ class FeatureUsageSpec:
     limit_unit: str
     orm_table: str | None = None  # campaigns | leads | lists | products
     integration_provider: str | None = None  # crm/google filter
-    calls_table_mode: str | None = None  # minutes_outbound | minutes_inbound | with_recording | with_ai_notes
+    calls_table_mode: str | None = None  # minutes_outbound | minutes_inbound | follow_up_outbound | with_recording | with_ai_notes
 
 
 def _specs() -> Tuple[FeatureUsageSpec, ...]:
@@ -90,7 +98,11 @@ def _specs() -> Tuple[FeatureUsageSpec, ...]:
         # Campaigns
         FeatureUsageSpec("campaigns", "Campaigns", MeasureType.ORM_CREATE_COUNT, u["campaigns"], orm_table="campaigns"),
         FeatureUsageSpec(
-            "follow_up_calls", "Campaigns", MeasureType.ORM_CREATE_COUNT, u["follow_up_calls"], orm_table="campaigns"
+            "follow_up_calls",
+            "Campaigns",
+            MeasureType.CALLS_TABLE,
+            u["follow_up_calls"],
+            calls_table_mode="follow_up_outbound",
         ),
         FeatureUsageSpec("campaign_scheduling", "Campaigns", MeasureType.NOT_TRACKED, u["campaign_scheduling"]),
         FeatureUsageSpec("custom_agent_prompt", "Campaigns", MeasureType.NOT_TRACKED, u["custom_agent_prompt"]),
@@ -123,8 +135,17 @@ def _specs() -> Tuple[FeatureUsageSpec, ...]:
         FeatureUsageSpec("customer_support_mode", "Customer Support", MeasureType.BOOLEAN, u["customer_support_mode"]),
         # Phone & Advanced
         FeatureUsageSpec("dedicated_phone_number", "Phone", MeasureType.BOOLEAN, u["dedicated_phone_number"]),
-        FeatureUsageSpec("custom_voice_preset", "Advanced", MeasureType.BOOLEAN, u["custom_voice_preset"]),
+        FeatureUsageSpec("custom_voice_preset", "Advanced", MeasureType.NOT_TRACKED, u["custom_voice_preset"]),
         FeatureUsageSpec("white_label", "Advanced", MeasureType.BOOLEAN, u["white_label"]),
+        # AI Agents (per-preset token metering)
+        FeatureUsageSpec("agent_marketing_pro", "AI Agents", MeasureType.TOKENS, u["agent_marketing_pro"]),
+        FeatureUsageSpec("agent_cold_caller", "AI Agents", MeasureType.TOKENS, u["agent_cold_caller"]),
+        FeatureUsageSpec("agent_warm_outreach", "AI Agents", MeasureType.TOKENS, u["agent_warm_outreach"]),
+        FeatureUsageSpec("agent_consultant", "AI Agents", MeasureType.TOKENS, u["agent_consultant"]),
+        FeatureUsageSpec("agent_sales_ace", "AI Agents", MeasureType.TOKENS, u["agent_sales_ace"]),
+        FeatureUsageSpec("agent_executive", "AI Agents", MeasureType.TOKENS, u["agent_executive"]),
+        FeatureUsageSpec("agent_customer_support", "AI Agents", MeasureType.TOKENS, u["agent_customer_support"]),
+        FeatureUsageSpec("agent_ecommerce_order_taker", "AI Agents", MeasureType.TOKENS, u["agent_ecommerce_order_taker"]),
     )
 
 

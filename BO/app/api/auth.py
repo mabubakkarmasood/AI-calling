@@ -17,6 +17,7 @@ from app.utils.auth_utils import (
     decode_refresh_token, get_current_user,
 )
 from app.utils.full_platform import user_has_full_platform_access
+from app.utils.subscription_access import build_user_subscription_fields
 from app.services.email_service import EmailService
 
 logger = logging.getLogger(__name__)
@@ -197,17 +198,14 @@ def complete_registration(request: CompleteRegistrationRequest, db: Session = De
     refresh_token = create_refresh_token(data=token_data)
 
     user_resp = UserResponse.model_validate(user)
-    user_resp.subscription_plan = tenant.subscription_plan or "free"
-    user_resp = user_resp.model_copy(
-        update={"full_platform_access": user_has_full_platform_access(user)}
-    )
+    sub_fields = build_user_subscription_fields(db, user)
+    user_resp = user_resp.model_copy(update=sub_fields)
 
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
         user=user_resp,
-        requires_plan_selection=(user_resp.subscription_plan == "free")
-        and not user_resp.full_platform_access,
+        requires_plan_selection=user_resp.requires_plan_selection,
     )
 
 
@@ -257,17 +255,14 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
     refresh_token = create_refresh_token(data=token_data)
 
     user_resp = UserResponse.model_validate(user)
-    user_resp.subscription_plan = sub_plan
-    user_resp = user_resp.model_copy(
-        update={"full_platform_access": user_has_full_platform_access(user)}
-    )
+    sub_fields = build_user_subscription_fields(db, user)
+    user_resp = user_resp.model_copy(update=sub_fields)
 
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
         user=user_resp,
-        requires_plan_selection=(user_resp.subscription_plan == "free")
-        and not user_resp.full_platform_access,
+        requires_plan_selection=user_resp.requires_plan_selection,
     )
 
 
@@ -326,12 +321,7 @@ def get_me(
             logger.warning("GET /auth/me: Stripe reconcile skipped: %s", ex)
 
     resp = UserResponse.model_validate(current_user)
-    return resp.model_copy(
-        update={
-            "full_platform_access": user_has_full_platform_access(current_user),
-            "subscription_plan": sub_plan,
-        }
-    )
+    return resp.model_copy(update=build_user_subscription_fields(db, current_user))
 
 
 @router.delete("/me")

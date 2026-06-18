@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { MessageCircle, FileText, Code, Copy, Loader2, Send, Wand2 } from 'lucide-react';
+import { MessageCircle, FileText, Code, Copy, Loader2, Send, Wand2, Bot, Headphones } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { tenantApi } from '../services/api';
 import { handleApiError } from '../utils/limitReached';
 import type { Tenant } from '../types';
+import { usePlanFeatures } from '../hooks/usePlanFeatures';
 
 export default function CustomerSupport() {
+  const { hasFeature } = usePlanFeatures();
+  const canSupportAgent = hasFeature('agent_customer_support');
   const [tenant, setTenant] = useState<Tenant | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -15,6 +18,9 @@ export default function CustomerSupport() {
   const [embedTemplate, setEmbedTemplate] = useState('template_1');
   const [embedAgentName, setEmbedAgentName] = useState('Support');
   const [generatedCode, setGeneratedCode] = useState<{ iframe: string; webComponent: string } | null>(null);
+  const [supportModeEnabled, setSupportModeEnabled] = useState(true);
+  const [supportPrompt, setSupportPrompt] = useState('');
+  const [savingAiMode, setSavingAiMode] = useState(false);
 
   useEffect(() => {
     loadTenant();
@@ -28,6 +34,8 @@ export default function CustomerSupport() {
       setEmbedColor(data.embed_color || '#6366f1');
       setEmbedTemplate(data.embed_template || 'template_1');
       setEmbedAgentName(data.embed_agent_name || 'Support');
+      setSupportModeEnabled((data.agent_voice_preset || '') === 'customer_support');
+      setSupportPrompt(data.agent_system_prompt || '');
     } catch (err) {
       toast.error('Failed to load settings');
     } finally {
@@ -66,6 +74,30 @@ export default function CustomerSupport() {
       handleApiError(err, 'Failed to save');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveAiMode = async () => {
+    if (!tenant) return;
+    setSavingAiMode(true);
+    try {
+      if (supportModeEnabled && !canSupportAgent) {
+        toast.error('Customer Support Agent is not included in your package');
+        return;
+      }
+      const update: Record<string, unknown> = {
+        agent_system_prompt: supportPrompt.trim() || null,
+      };
+      if (canSupportAgent && supportModeEnabled) {
+        update.agent_voice_preset = 'customer_support';
+      }
+      await tenantApi.update(update);
+      toast.success('Customer Support AI settings saved');
+      loadTenant();
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to save AI mode settings');
+    } finally {
+      setSavingAiMode(false);
     }
   };
 
@@ -110,6 +142,73 @@ export default function CustomerSupport() {
           {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
           {saving ? 'Saving...' : 'Save Embed Settings'}
         </button>
+      </div>
+
+      {/* Customer Support AI Mode */}
+      <div className="card border-2 border-indigo-200 dark:border-indigo-800 bg-indigo-50/30 dark:bg-indigo-900/20">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 mb-4">
+          <div className="flex items-start gap-3">
+            <div className="flex items-center justify-center w-12 h-12 rounded-xl bg-indigo-100 dark:bg-indigo-900/40 shrink-0">
+              <Headphones className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-gray-900 dark:text-white">Customer Support AI Mode</h3>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
+                Tune the support AI preset and custom instructions used by your embed chat widget.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={handleSaveAiMode}
+            disabled={savingAiMode}
+            className="btn-primary flex items-center gap-2 self-start shrink-0"
+          >
+            {savingAiMode ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bot className="w-4 h-4" />}
+            {savingAiMode ? 'Saving...' : 'Save AI Mode'}
+          </button>
+        </div>
+
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-4 p-3 rounded-lg bg-white/60 dark:bg-gray-900/40">
+            <div>
+              <p className="text-sm font-medium text-gray-900 dark:text-white">Use Customer Support preset</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                Applies the patient, knowledge-base-focused support voice style.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={supportModeEnabled}
+              onClick={() => setSupportModeEnabled((v) => !v)}
+              className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 ${
+                supportModeEnabled ? 'bg-indigo-600' : 'bg-gray-200 dark:bg-gray-600'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow ring-0 transition ${
+                  supportModeEnabled ? 'translate-x-5' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+              Support AI instructions (optional)
+            </label>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
+              Custom system prompt for the embed chatbot. Leave blank to use the default support behavior.
+            </p>
+            <textarea
+              value={supportPrompt}
+              onChange={(e) => setSupportPrompt(e.target.value)}
+              className="input-field font-mono text-sm"
+              rows={5}
+              placeholder="You are a helpful support agent for [Company]. Answer only from the knowledge base. Escalate billing issues to..."
+            />
+          </div>
+        </div>
       </div>
 
       {/* Enable/disable chat support toggle */}

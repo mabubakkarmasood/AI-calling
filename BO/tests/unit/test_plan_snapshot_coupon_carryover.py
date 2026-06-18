@@ -7,7 +7,7 @@ from app.services.plan_snapshot import (
 
 
 def test_merge_does_not_copy_coupon_on_new_entitlement():
-    new_snap = {"entitlement_id": "new-eid", "plan_slug": "pro"}
+    new_snap = {"entitlement_id": "new-eid", "plan_slug": "paid-pack"}
     prev = {
         "entitlement_id": "old-eid",
         "checkout_coupon_id": "11111111-1111-1111-1111-111111111111",
@@ -21,7 +21,7 @@ def test_merge_does_not_copy_coupon_on_new_entitlement():
 
 
 def test_merge_preserves_coupon_on_same_entitlement_resync():
-    new_snap = {"entitlement_id": "same-eid", "plan_slug": "pro"}
+    new_snap = {"entitlement_id": "same-eid", "plan_slug": "paid-pack"}
     prev = {
         "entitlement_id": "same-eid",
         "checkout_coupon_id": "11111111-1111-1111-1111-111111111111",

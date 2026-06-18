@@ -13,6 +13,7 @@ import {
   limitUsedMetrics,
   packageIdFromDetail,
   FeatureLimitBar,
+  limitBarValues,
 } from './adminPlanUsageHelpers';
 
 interface TenantDetail {
@@ -259,14 +260,16 @@ export default function AdminTenantDetail() {
 
                 <div className="overflow-hidden rounded-xl border border-gray-200/70 dark:border-gray-700/80 bg-gray-50/50 dark:bg-gray-900/20 divide-y divide-gray-200/70 dark:divide-gray-700/80">
                   {tenant.plan.features.map((f, i) => {
-                    const { limit, used, remaining, limitNum, usedNum } = limitUsedMetrics(
+                    const metrics = limitUsedMetrics(
                       f,
                       featureLimitsMerged,
                       purchasedLinesMerged,
                       currentUsageRow,
                       planCap,
                     );
-                    const showBar = limitNum > 0 && usedNum != null;
+                    const { limit, used, remaining } = metrics;
+                    const barVals = limitBarValues(metrics);
+                    const showBar = barVals != null;
                     const limitEmpty = limit === '—';
                     const usedEmpty = used === '—';
                     const remEmpty = remaining === '—';
@@ -303,7 +306,7 @@ export default function AdminTenantDetail() {
                               </p>
                             </div>
                           </div>
-                          {showBar ? <FeatureLimitBar used={usedNum!} limit={limitNum} /> : null}
+                          {showBar && barVals ? <FeatureLimitBar used={barVals.used} limit={barVals.limit} /> : null}
                         </div>
                       </div>
                     );

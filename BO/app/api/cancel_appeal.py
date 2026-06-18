@@ -15,6 +15,7 @@ from app.database import get_db
 from app.models.cancellation_appeal import CancellationAppeal, CancellationAppealMessage
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.services.cancellation_accept import capture_cancelled_plan_fields
 from app.utils.auth_utils import get_current_user
 
 logger = logging.getLogger(__name__)
@@ -92,11 +93,14 @@ def submit_cancel_appeal(
     if pending:
         raise HTTPException(status_code=400, detail="You already have a pending cancellation appeal")
 
+    plan_fields = capture_cancelled_plan_fields(tenant, db)
     a = CancellationAppeal(
         tenant_id=tenant.id,
         user_id=current_user.id,
         reason=body.reason.strip(),
         status="pending",
+        cancelled_subscription_plan=plan_fields.get("cancelled_subscription_plan"),
+        cancelled_plan_name=plan_fields.get("cancelled_plan_name"),
         created_at=datetime.utcnow(),
     )
     db.add(a)

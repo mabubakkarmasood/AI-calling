@@ -127,9 +127,21 @@ def end_call(
 
     call.status = "completed"
     from datetime import datetime
+    from app.services.call_reconcile import compute_twilio_billable_duration_seconds
+    from app.utils.voice_billing_rules import rules_for_call_direction
+
     call.ended_at = datetime.utcnow()
     if call.started_at:
-        call.duration = int((call.ended_at - call.started_at).total_seconds())
+        talk = int((call.ended_at - call.started_at).total_seconds())
+        rules = rules_for_call_direction(db, call.direction or "outbound")
+        call.duration = talk
+        call.twilio_duration_sec = talk
+        call.twilio_billable_duration_sec = compute_twilio_billable_duration_seconds(
+            "completed",
+            talk,
+            had_connection=True,
+            rules=rules,
+        )
     db.commit()
     db.refresh(call)
     return CallResponse.model_validate(call)
@@ -142,15 +154,35 @@ async def initiate_call(
     db: Session = Depends(get_db),
 ):
     """Manually initiate a call to a lead."""
-    # Check call limit before initiating
     from app.services.usage_service import UsageService
+    from app.utils.follow_up_call_metering import is_follow_up_call_request
+
     usage_service = UsageService(db)
+    is_follow_up = is_follow_up_call_request(
+        call_data.call_type,
+        call_data.campaign_id,
+        db,
+        tenant_id,
+    )
+
+    from app.models.tenant import Tenant
+    from app.utils.feature_limit_http import feature_limit_http_402
+
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+
+    if is_follow_up:
+        fu_allowed, fu_msg, fu_cur, fu_lim = usage_service.check_follow_up_call_limit(tenant_id)
+        if not fu_allowed:
+            raise feature_limit_http_402(
+                "follow_up_calls",
+                fu_msg or "Follow-up call limit reached",
+                fu_cur,
+                fu_lim,
+                tenant=tenant,
+            )
+
     allowed, error_msg, current, limit = usage_service.check_call_limit(tenant_id)
     if not allowed:
-        from app.models.tenant import Tenant
-        from app.utils.feature_limit_http import feature_limit_http_402
-
-        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
         raise feature_limit_http_402(
             "outbound_calling",
             error_msg or "Plan limit reached",
@@ -196,6 +228,7 @@ async def initiate_call(
         db.refresh(call)
         try:
             usage_service.increment_calls(tenant_id)
+            usage_service.record_follow_up_call_placed(tenant_id, call)
         except Exception as _ue:
             logger.warning("initiate_call: failed to increment call usage: %s", _ue)
     except LiveCallCapacityExceeded as e:
@@ -398,7 +431,14 @@ Return ONLY valid JSON. For empty arrays use []. For null strings use null. Be s
                 tok = (notes_response.usage.total_tokens or 0) if notes_response.usage else 0
                 if tok > 0:
                     from app.services.usage_service import UsageService
-                    UsageService(db).increment_tokens(tenant_id, tok)
+                    from app.services.agent_feature_keys import feature_key_for_preset
+                    from app.models.tenant import Tenant
+
+                    tenant_row = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+                    agent_fk = feature_key_for_preset(
+                        getattr(tenant_row, "agent_voice_preset", None) if tenant_row else None
+                    )
+                    UsageService(db).increment_tokens(tenant_id, tok, feature_key=agent_fk)
             except Exception as _te:
                 logger.warning("backfill_ai_notes: failed to increment token usage: %s", _te)
             processed += 1

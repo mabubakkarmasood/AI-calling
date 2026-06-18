@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Outlet, useLocation } from 'react-router-dom';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import Sidebar from './Sidebar';
 import Header from './Header';
@@ -9,28 +9,39 @@ import { authApi } from '../../services/api';
 import { clearPlanFeaturesCache } from '../../hooks/usePlanFeatures';
 import type { User } from '../../types';
 import { clearPendingCheckoutPlanSlug } from '../../utils/checkoutPlanMerge';
+import { requiresPackageSelection } from '../../utils/subscriptionAccess';
 
 export default function Layout() {
   const location = useLocation();
+  const navigate = useNavigate();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const closeMobileNav = useCallback(() => setMobileNavOpen(false), []);
   const openMobileNav = useCallback(() => setMobileNavOpen(true), []);
 
   // Refresh profile from the server — the only authoritative source of subscription_plan.
-  // The previous URL-merge fallback was removed because it allowed a checkout bypass via ?plan=
-  // (see utils/checkoutPlanMerge.ts SECURITY NOTE).
+  // Re-fetch on mount and when the tab regains focus (e.g. admin revoked access while user was logged in).
   useEffect(() => {
     if (!useAuthStore.getState().isAuthenticated) return;
-    authApi
-      .getMe()
-      .then(({ data }) => {
-        if (!data) return;
-        useAuthStore.getState().updateUser(data as User);
-        clearPlanFeaturesCache();
-        clearPendingCheckoutPlanSlug();
-      })
-      .catch(() => {});
-  }, []);
+
+    const refreshProfile = () => {
+      authApi
+        .getMe()
+        .then(({ data }) => {
+          if (!data) return;
+          useAuthStore.getState().updateUser(data as User);
+          clearPlanFeaturesCache();
+          clearPendingCheckoutPlanSlug();
+          if (requiresPackageSelection(data as User)) {
+            navigate('/onboarding', { replace: true });
+          }
+        })
+        .catch(() => {});
+    };
+
+    refreshProfile();
+    window.addEventListener('focus', refreshProfile);
+    return () => window.removeEventListener('focus', refreshProfile);
+  }, [navigate]);
 
   return (
     <div className="flex h-screen overflow-hidden bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-white">

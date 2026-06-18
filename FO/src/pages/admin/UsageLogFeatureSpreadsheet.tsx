@@ -4,8 +4,10 @@ import {
   computeUsageLogPackagePoolMoney,
   formatUsdFromCents,
   limitUsedMetrics,
+  usageLogFeatureMeterNote,
   usageLogMultiplyExplanation,
   usageLogRowTotalBalanceUsd,
+  utilizationPercent,
   type BuilderLineSnap,
   type CurrentUsageRow,
   type FeatureModuleRateSnap,
@@ -171,12 +173,17 @@ export function UsageLogFeatureSpreadsheet({
     const rate = ratesByFeature[f];
     const cat = catalogCols(rate);
     const pkg = packageCols(line);
-    const pct =
-      metrics.limitNum > 0 && metrics.usedNum != null
-        ? Math.min(100, Math.round((metrics.usedNum / metrics.limitNum) * 1000) / 10)
-        : null;
+    const pct = utilizationPercent(metrics);
     const money = packageMoney.byFeature[f] || { usedCents: null, remainingCents: null };
-    const multiplyLabel = usageLogMultiplyExplanation(metrics, line, pkg.unit, money.usedCents, money.remainingCents);
+    const multiplyLabel = usageLogMultiplyExplanation(
+      metrics,
+      line,
+      pkg.unit,
+      money.usedCents,
+      money.remainingCents,
+      rate,
+    );
+    const meterNote = usageLogFeatureMeterNote(f, pkg.unit);
     const balanceUsd = usageLogRowTotalBalanceUsd(line, money.usedCents, money.remainingCents);
     return {
       f,
@@ -188,17 +195,16 @@ export function UsageLogFeatureSpreadsheet({
       remainingCents: money.remainingCents,
       multiplyLabel,
       balanceUsd,
+      meterNote,
     };
   });
 
   const sumSell = sumPackageSellForFeatures(features, purchasedLinesMerged);
-  const utilRows = rows.filter((r) => r.metrics.limitNum > 0 && r.metrics.usedNum != null);
+  const utilRows = rows.filter((r) => utilizationPercent(r.metrics) != null);
   const avgUtil =
     utilRows.length > 0
       ? Math.round(
-          (utilRows.reduce((a, r) => a + Math.min(100, (r.metrics.usedNum! / r.metrics.limitNum) * 100), 0) /
-            utilRows.length) *
-            10,
+          (utilRows.reduce((a, r) => a + (utilizationPercent(r.metrics) ?? 0), 0) / utilRows.length) * 10,
         ) / 10
       : null;
 
@@ -289,14 +295,21 @@ export function UsageLogFeatureSpreadsheet({
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ f, metrics, cat, pkg, pct, usedCents, remainingCents, multiplyLabel, balanceUsd }, i) => {
+            {rows.map(({ f, metrics, cat, pkg, pct, usedCents, remainingCents, multiplyLabel, balanceUsd, meterNote }, i) => {
               const limitEmpty = metrics.limit === '—';
               const usedEmpty = metrics.used === '—';
               const stripe = i % 2 === 0 ? rowEven : rowOdd;
               return (
                 <tr key={`${f}-${i}`} className={`${stripe} hover:bg-amber-50/50 dark:hover:bg-amber-950/25 transition-colors`}>
                   <td className={`${tdMono} text-center text-gray-500`}>{i + 1}</td>
-                  <td className={`${td} font-medium break-words hyphens-auto`}>{catalogLabel(f)}</td>
+                  <td className={`${td} font-medium break-words hyphens-auto`}>
+                    <span>{catalogLabel(f)}</span>
+                    {meterNote ? (
+                      <p className="mt-0.5 text-[10px] font-normal leading-snug text-gray-500 dark:text-gray-400">
+                        {meterNote}
+                      </p>
+                    ) : null}
+                  </td>
                   <td className={`${tdMono} text-[11px] break-all`}>{cat.unit}</td>
                   <td className={`${tdMono} text-right`}>{cat.base}</td>
                   <td className={`${tdMono} text-right text-amber-900 dark:text-amber-200`}>{pkg.sell}</td>

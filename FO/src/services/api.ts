@@ -1,6 +1,10 @@
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import { handleLimitError, markLimitHandled } from '../utils/limitReached';
+import { useAuthStore } from '../store/authStore';
+import { clearPlanFeaturesCache } from '../hooks/usePlanFeatures';
+import type { User } from '../types';
+import type { TenantBillingOrderRow, TenantOrderDetailResponse } from '../types/billingOrders';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -83,6 +87,39 @@ api.interceptors.response.use(
       localStorage.removeItem('user');
       window.location.href = '/login';
       return Promise.reject(error);
+    }
+
+    if (error.response?.status === 403) {
+      const detail = error.response?.data?.detail;
+      const msg = typeof detail === 'string' ? detail : '';
+      const isSubscriptionBlock =
+        msg.includes('Choose a package') || msg.includes('subscription was cancelled');
+      const path = window.location.pathname;
+      const onPackagesFlow = path === '/onboarding' || path.startsWith('/checkout');
+      if (
+        isSubscriptionBlock
+        && !isAuthRoute
+        && !originalRequest._subscriptionRedirect
+        && !onPackagesFlow
+      ) {
+        originalRequest._subscriptionRedirect = true;
+        try {
+          const token = localStorage.getItem('access_token');
+          if (token) {
+            const { data } = await axios.get<User>(`${API_BASE_URL}/auth/me`, {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (data) {
+              useAuthStore.getState().updateUser(data);
+              clearPlanFeaturesCache();
+            }
+          }
+        } catch {
+          /* profile refresh optional */
+        }
+        window.location.href = '/onboarding';
+        return Promise.reject(error);
+      }
     }
 
     if (error.response?.status === 402) {
@@ -380,6 +417,9 @@ export const billingApi = {
   getPlans: () => api.get('/billing/plans'),
   getAddons: () => api.get('/billing/addons'),
   getUsage: () => api.get('/billing/usage'),
+  getCurrentUsage: () => api.get('/billing/current-usage'),
+  getOrders: () => api.get<{ rows: TenantBillingOrderRow[]; total: number }>('/billing/orders'),
+  getOrderDetail: (orderId: string) => api.get<TenantOrderDetailResponse>(`/billing/orders/${orderId}`),
   getSummary: () => api.get('/billing/summary'),
   setAutoRenewal: (enabled: boolean) => api.post('/billing/auto-renewal', null, { params: { enabled } }),
   createCheckout: (
@@ -547,6 +587,8 @@ export const adminApi = {
     adminApiClient.post(`/admin/billing/cancellation-appeals/${id}/release-funds`, {
       refund_amount_cents,
     }),
+  completeCancellationAppealFundsNoRefund: (id: string) =>
+    adminApiClient.post(`/admin/billing/cancellation-appeals/${id}/complete-funds-no-refund`, {}),
   revokeCancellationAppealAccess: (id: string) =>
     adminApiClient.post(`/admin/billing/cancellation-appeals/${id}/revoke-access`, { confirm: true }),
 
@@ -559,6 +601,8 @@ export const adminApi = {
     adminApiClient.post('/admin/billing-periods', data),
   deleteBillingPeriod: (id: string) => adminApiClient.delete(`/admin/billing-periods/${id}`),
   seedFeatureModules: () => adminApiClient.post('/admin/feature-modules/seed'),
+  /** Adds new catalog modules (e.g. AI Agents) and refreshes labels on existing rows. */
+  seedMissingFeatureModules: () => adminApiClient.post('/admin/feature-modules/seed-missing'),
   updateFeatureModuleProperty: (id: string, data: Record<string, unknown>) =>
     adminApiClient.put(`/admin/feature-modules/properties/${id}`, data),
   getServiceProviders: () => adminApiClient.get('/admin/service-providers'),
@@ -673,6 +717,7 @@ export const adminApi = {
 
   // System
   getSystemConfig: () => adminApiClient.get('/admin/system/config'),
+  getProviderPricing: () => adminApiClient.get('/admin/system/provider-pricing'),
   updateSystemConfig: (key: string, data: { value: any }) =>
     adminApiClient.put(`/admin/system/config/${key}`, data),
   toggleKillSwitch: () => adminApiClient.post('/admin/system/kill-switch'),

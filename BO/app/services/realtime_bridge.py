@@ -62,7 +62,25 @@ class _TwilioMessageStream:
             yield msg
 
 
-def _get_system_prompt(tenant: Tenant, call_type: str = "cold_call", lead: Lead = None, db: Session = None, preset_id: str = "") -> str:
+def _finalize_system_prompt(
+    base: str,
+    preset: dict,
+    campaign_prompt_override: str | None = None,
+) -> str:
+    prompt = base + "\n\n## PRESET STYLE (FOLLOW STRICTLY)\n" + preset["style_instructions"]
+    if campaign_prompt_override and str(campaign_prompt_override).strip():
+        prompt += "\n\n## CAMPAIGN-SPECIFIC INSTRUCTIONS (FOLLOW STRICTLY)\n" + str(campaign_prompt_override).strip()
+    return prompt
+
+
+def _get_system_prompt(
+    tenant: Tenant,
+    call_type: str = "cold_call",
+    lead: Lead = None,
+    db: Session = None,
+    preset_id: str = "",
+    campaign_prompt_override: str | None = None,
+) -> str:
     """Build the system prompt for the AI agent, including preset style instructions."""
     preset = get_preset(tenant.agent_voice_preset or "") or get_default_preset()
     preset_id = preset_id or preset.get("id", "")
@@ -83,7 +101,7 @@ def _get_system_prompt(tenant: Tenant, call_type: str = "cold_call", lead: Lead 
                 company_description=tenant.company_description or "A professional services company.",
                 knowledge_context="Use the get_company_info function to search the knowledge base for ANY question.",
             )
-        return base + "\n\n## PRESET STYLE (FOLLOW STRICTLY)\n" + preset["style_instructions"]
+        return _finalize_system_prompt(base, preset, campaign_prompt_override)
 
     if preset_id == "customer_support":
         base = CUSTOMER_SUPPORT_PROMPT.format(
@@ -132,7 +150,7 @@ def _get_system_prompt(tenant: Tenant, call_type: str = "cold_call", lead: Lead 
             knowledge_context="Use the get_company_info function to look up specific company details when asked.",
         )
 
-    return base + "\n\n## PRESET STYLE (FOLLOW STRICTLY)\n" + preset["style_instructions"]
+    return _finalize_system_prompt(base, preset, campaign_prompt_override)
 
 
 def _get_tools(call_type: str = "cold_call", preset_id: str = "") -> list:
@@ -473,9 +491,23 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
         preset = get_preset(tenant.agent_voice_preset or "") or get_default_preset()
         preset_id = preset.get("id", "")
 
+        campaign_prompt_override = None
+        if call and call.campaign_id:
+            from app.models.campaign import Campaign
+            campaign = db.query(Campaign).filter(Campaign.id == call.campaign_id).first()
+            if campaign and campaign.agent_prompt_override:
+                campaign_prompt_override = campaign.agent_prompt_override
+
         session_dict = {
             "modalities": ["text", "audio"],
-            "instructions": _get_system_prompt(tenant, call_type=call_type, lead=lead, db=db, preset_id=preset_id),
+            "instructions": _get_system_prompt(
+                tenant,
+                call_type=call_type,
+                lead=lead,
+                db=db,
+                preset_id=preset_id,
+                campaign_prompt_override=campaign_prompt_override,
+            ),
             "voice": preset["voice"],
             "input_audio_format": "g711_ulaw",
             "output_audio_format": "g711_ulaw",
@@ -818,8 +850,12 @@ async def _listen_openai(openai_ws, twilio_ws, call_id: str, tenant_id: str, db:
                     total_tokens = int(usage_payload.get("total_tokens") or 0)
                     if total_tokens > 0 and tenant_id:
                         from app.services.usage_service import UsageService
+                        from app.services.agent_feature_keys import feature_key_for_preset
                         from uuid import UUID as _UUID
-                        UsageService(db).increment_tokens(_UUID(tenant_id), total_tokens)
+                        _agent_fk = feature_key_for_preset(getattr(tenant, "agent_voice_preset", None) if tenant else None)
+                        UsageService(db).increment_tokens(
+                            _UUID(tenant_id), total_tokens, feature_key=_agent_fk
+                        )
                 except Exception as _te:
                     logger.warning("[%s] realtime_bridge: failed to increment token usage: %s", call_id, _te)
 
@@ -1234,8 +1270,12 @@ Return ONLY valid JSON. For empty arrays use []. For null strings use null. Be s
                         _tok_sum += int(notes_response.usage.total_tokens or 0)
                     if _tok_sum > 0 and tenant_id:
                         from app.services.usage_service import UsageService
+                        from app.services.agent_feature_keys import feature_key_for_preset
                         from uuid import UUID as _UUID
-                        UsageService(db).increment_tokens(_UUID(tenant_id), _tok_sum)
+                        _agent_fk = feature_key_for_preset(getattr(tenant, "agent_voice_preset", None) if tenant else None)
+                        UsageService(db).increment_tokens(
+                            _UUID(tenant_id), _tok_sum, feature_key=_agent_fk
+                        )
                 except Exception as _te:
                     logger.warning("[%s] realtime_bridge ai_notes: failed to increment token usage: %s", call_id, _te)
             except Exception as e:

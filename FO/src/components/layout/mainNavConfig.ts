@@ -8,6 +8,7 @@ import {
   FileText,
   Plug,
   CreditCard,
+  Gauge,
   Settings,
   List,
   Sparkles,
@@ -31,10 +32,11 @@ export const MAIN_NAV: MainNavItem[] = [
     name: 'Calling',
     href: '/leads',
     icon: Phone,
-    feature: ['lead_management', 'outbound_calling'],
+    feature: ['lead_management', 'outbound_calling', 'lead_followup_page', 'bulk_email', 'campaigns', 'lists', 'inbound_calling'],
     children: [
       { name: 'Leads', href: '/leads', icon: Users, feature: ['lead_management', 'outbound_calling'] },
       { name: 'Followups', href: '/leads/followup', icon: MailCheck, feature: 'lead_followup_page' },
+      { name: 'Bulk Email', href: '/bulk-email', icon: MailCheck, feature: 'bulk_email' },
       { name: 'Call History', href: '/calls', icon: Phone, feature: 'outbound_calling' },
       { name: 'Campaign', href: '/campaigns', icon: Megaphone, feature: 'campaigns' },
       { name: 'List', href: '/lists', icon: List, feature: 'lists' },
@@ -54,6 +56,7 @@ export const MAIN_NAV: MainNavItem[] = [
     ],
   },
   { name: 'Billing', href: '/billing', icon: CreditCard },
+  { name: 'Usage', href: '/usage', icon: Gauge },
   {
     name: 'Integrations',
     href: '/integrations',

@@ -51,25 +51,11 @@ export function planSlugsEqual(a: string | null | undefined, b: string | null | 
  */
 export function resolveEffectiveSubscriptionPlanSlug(
   tenant: Tenant | null | undefined,
-  authSubscriptionPlan?: string | null,
+  _authSubscriptionPlan?: string | null,
 ): string {
-  const tenantRaw = (tenant?.subscription_plan ?? '').trim();
-  if (tenantRaw && tenantRaw.toLowerCase() !== 'free') {
-    return tenantRaw;
+  if (tenant != null) {
+    const tenantRaw = (tenant.subscription_plan ?? '').trim();
+    return tenantRaw || 'free';
   }
-
-  const authRaw = (authSubscriptionPlan ?? '').trim();
-  if (authRaw && authRaw.toLowerCase() !== 'free') {
-    return authRaw;
-  }
-
-  const snap = tenant?.subscription_plan_snapshot;
-  if (snap && typeof snap === 'object') {
-    const slug = String((snap as { plan_slug?: string }).plan_slug ?? '').trim();
-    if (slug && slug.toLowerCase() !== 'free') {
-      return slug;
-    }
-  }
-
-  return tenantRaw || 'free';
+  return 'free';
 }

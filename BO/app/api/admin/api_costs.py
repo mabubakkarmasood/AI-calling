@@ -12,17 +12,19 @@ from app.models.call import Call
 from app.models.tenant_usage import TenantUsage
 from app.models.tenant import Tenant
 from app.utils.admin_auth import require_permission
+from app.utils.provider_pricing import load_provider_pricing
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# Cost constants (USD estimates per unit)
-OPENAI_COST_PER_1K_TOKENS = 0.015   # GPT-4o realtime average
-TWILIO_COST_PER_MINUTE = 0.0085     # Twilio voice per minute (approx)
-TWILIO_COST_PER_SMS = 0.0079
-PINECONE_COST_PER_1K_VECTORS = 0.096  # monthly estimate spread over queries
-OPENAI_STT_COST_PER_MINUTE = 0.006
-OPENAI_TTS_COST_PER_1K_CHARS = 0.015
+
+def _cost_rates(db: Session):
+    cfg = load_provider_pricing(db)
+    twilio_out = cfg.twilio.outbound_usd_per_minute
+    twilio_in = cfg.twilio.inbound_usd_per_minute
+    openai_1k = cfg.openai.cost_per_1k_tokens
+    openai_per_min = cfg.openai.estimated_usd_per_minute_connected
+    return twilio_out, twilio_in, openai_1k, openai_per_min
 
 
 def _period_filter(period: str):
@@ -45,13 +47,15 @@ def cost_summary(
     db: Session = Depends(get_db),
 ):
     since = _period_filter(period)
+    twilio_out, twilio_in, openai_1k, openai_per_min = _cost_rates(db)
+    twilio_rate = (twilio_out + twilio_in) / 2.0
 
     # Twilio: sum of actual call costs + estimated from duration
     twilio_actual = db.query(func.sum(Call.cost)).filter(Call.created_at >= since).scalar() or 0.0
     total_duration_sec = db.query(func.sum(Call.duration)).filter(
         Call.created_at >= since, Call.status == "completed"
     ).scalar() or 0
-    twilio_estimated = round(float(total_duration_sec) / 60 * TWILIO_COST_PER_MINUTE, 4)
+    twilio_estimated = round(float(total_duration_sec) / 60 * twilio_rate, 4)
     twilio_cost = float(twilio_actual) if float(twilio_actual) > 0 else twilio_estimated
 
     # Call counts
@@ -69,8 +73,8 @@ def cost_summary(
     else:
         total_tokens = db.query(func.sum(TenantUsage.tokens_used)).scalar() or 0
 
-    openai_llm_cost = round(float(total_tokens) / 1000 * OPENAI_COST_PER_1K_TOKENS, 4)
-    openai_stt_cost = round(float(total_duration_sec) / 60 * OPENAI_STT_COST_PER_MINUTE, 4)
+    openai_llm_cost = round(float(total_tokens) / 1000 * openai_1k, 4)
+    openai_stt_cost = round(float(total_duration_sec) / 60 * openai_per_min, 4)
     openai_cost = openai_llm_cost + openai_stt_cost
 
     total_cost = round(twilio_cost + openai_cost, 4)
@@ -83,14 +87,16 @@ def cost_summary(
                 "total": round(twilio_cost, 4),
                 "actual_reported": round(float(twilio_actual), 4),
                 "estimated_from_duration": round(twilio_estimated, 4),
-                "per_minute_rate": TWILIO_COST_PER_MINUTE,
+                "per_minute_rate": twilio_rate,
+                "outbound_per_minute_rate": twilio_out,
+                "inbound_per_minute_rate": twilio_in,
             },
             "openai": {
                 "total": round(openai_cost, 4),
                 "llm_tokens": round(openai_llm_cost, 4),
                 "stt_transcription": round(openai_stt_cost, 4),
-                "per_1k_tokens_rate": OPENAI_COST_PER_1K_TOKENS,
-                "stt_per_minute_rate": OPENAI_STT_COST_PER_MINUTE,
+                "per_1k_tokens_rate": openai_1k,
+                "stt_per_minute_rate": openai_per_min,
             },
             "total": total_cost,
         },
@@ -112,6 +118,7 @@ def cost_by_tenant(
 ):
     since = _period_filter(period)
     month_year = since.strftime("%Y-%m")
+    twilio_out, _, openai_1k, openai_per_min = _cost_rates(db)
 
     tenants = db.query(Tenant).filter(Tenant.is_active == True).all()
     result = []
@@ -131,8 +138,8 @@ def cost_by_tenant(
         ).first()
         tokens = usage.tokens_used if usage else 0
 
-        twilio = float(actual_cost) if float(actual_cost) > 0 else round(float(duration_sec) / 60 * TWILIO_COST_PER_MINUTE, 4)
-        openai = round(float(tokens) / 1000 * OPENAI_COST_PER_1K_TOKENS + float(duration_sec) / 60 * OPENAI_STT_COST_PER_MINUTE, 4)
+        twilio = float(actual_cost) if float(actual_cost) > 0 else round(float(duration_sec) / 60 * twilio_out, 4)
+        openai = round(float(tokens) / 1000 * openai_1k + float(duration_sec) / 60 * openai_per_min, 4)
         total = round(twilio + openai, 4)
 
         if call_count == 0 and tokens == 0:
@@ -159,6 +166,7 @@ def cost_daily(
     db: Session = Depends(get_db),
 ):
     since = datetime.utcnow() - timedelta(days=days)
+    twilio_out, _, _, openai_per_min = _cost_rates(db)
     rows = db.query(
         cast(Call.created_at, Date).label("day"),
         func.count(Call.id).label("call_count"),
@@ -170,8 +178,8 @@ def cost_daily(
     for r in rows:
         duration_sec = float(r.duration_sec or 0)
         actual = float(r.actual_cost or 0)
-        twilio = actual if actual > 0 else round(duration_sec / 60 * TWILIO_COST_PER_MINUTE, 4)
-        stt = round(duration_sec / 60 * OPENAI_STT_COST_PER_MINUTE, 4)
+        twilio = actual if actual > 0 else round(duration_sec / 60 * twilio_out, 4)
+        stt = round(duration_sec / 60 * openai_per_min, 4)
         result.append({
             "date": r.day.isoformat() if r.day else "",
             "call_count": r.call_count,

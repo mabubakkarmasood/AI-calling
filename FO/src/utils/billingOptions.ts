@@ -1,5 +1,6 @@
 import { labelForBillingUnit, labelForBillingUnitContext } from './featureModuleUnits';
 import { getLimitUnits, getPriceUnits, getTemplateBillingUnits } from './moduleCategoryConfig';
+import { roundUsd } from './providerPricing';
 
 export type BillingOptionRow = {
   id: string;
@@ -27,8 +28,8 @@ function optionId(featureKey: string, unit: string): string {
 }
 
 /** When the UI does not pick a limit unit, derive one from billing unit + category (for APIs that need a unit). */
-export function inferDataLimitUnit(unit: string, category: string): string | null {
-  const limits = getLimitUnits(category);
+export function inferDataLimitUnit(unit: string, category: string, featureKey?: string): string | null {
+  const limits = getLimitUnits(category, featureKey);
   if (!limits.length) return null;
   if (unit === 'per_call' && limits.includes('calls')) return 'calls';
   if (unit === 'per_minute' && limits.includes('minutes')) return 'minutes';
@@ -36,7 +37,18 @@ export function inferDataLimitUnit(unit: string, category: string): string | nul
     if (limits.includes('minutes')) return 'minutes';
     if (limits.includes('calls')) return 'calls';
   }
-  if (unit === 'per_unit') return limits[0] ?? null;
+  if (unit === 'per_unit') {
+    if (
+      featureKey &&
+      (featureKey === 'knowledge_base_calling' || featureKey === 'knowledge_base_chat')
+    ) {
+      return 'documents';
+    }
+    if (featureKey && featureKey.startsWith('agent_')) {
+      return 'tokens';
+    }
+    return limits[0] ?? null;
+  }
   if (unit === 'flat') return limits[0] ?? null;
   return limits[0] ?? null;
 }
@@ -46,10 +58,11 @@ function resolvedLimitUnitForOption(
   category: string,
   data_limit: number | null,
   storedUnit: string | null | undefined,
+  featureKey?: string,
 ): string | null {
   if (data_limit == null) return null;
   if (storedUnit) return storedUnit;
-  return inferDataLimitUnit(unit, category);
+  return inferDataLimitUnit(unit, category, featureKey);
 }
 
 function parseStoredOptions(
@@ -90,11 +103,12 @@ function parseStoredOptions(
 }
 
 function getAllowedUnitsLegacy(row: ModuleRowBilling, category: string): string[] {
+  const template = getTemplateBillingUnits(category, row.feature_key);
   const em = row.extra_metadata as { allowed_price_units?: string[] } | undefined;
   if (Array.isArray(em?.allowed_price_units) && em.allowed_price_units.length > 0) {
-    return [...new Set(em.allowed_price_units)];
+    return [...new Set(em.allowed_price_units.filter((u) => template.includes(u)))];
   }
-  return getTemplateBillingUnits(category);
+  return template;
 }
 
 function getDefaultUnit(row: ModuleRowBilling, category: string): string {
@@ -110,13 +124,13 @@ function getDefaultUnit(row: ModuleRowBilling, category: string): string {
 export function buildBillingOptionsFromRow(row: ModuleRowBilling, category: string): BillingOptionRow[] {
   const stored = parseStoredOptions(row.extra_metadata ?? undefined, category, row.feature_key);
   if (stored) {
-    const template = getTemplateBillingUnits(category);
+    const template = getTemplateBillingUnits(category, row.feature_key);
     const byUnit = new Map(stored.map((s) => [s.unit, s]));
     return template.map((unit) => {
       const existing = byUnit.get(unit);
       if (existing) {
         const dl = existing.data_limit;
-        const limU = resolvedLimitUnitForOption(unit, category, dl, existing.data_limit_unit);
+        const limU = resolvedLimitUnitForOption(unit, category, dl, existing.data_limit_unit, row.feature_key);
         return {
           ...existing,
           id: optionId(row.feature_key, unit),
@@ -137,7 +151,7 @@ export function buildBillingOptionsFromRow(row: ModuleRowBilling, category: stri
     });
   }
 
-  const template = getTemplateBillingUnits(category);
+  const template = getTemplateBillingUnits(category, row.feature_key);
 
   return template.map((unit) => {
     const isDefaultRow = unit === row.price_unit;
@@ -148,7 +162,13 @@ export function buildBillingOptionsFromRow(row: ModuleRowBilling, category: stri
           ? row.base_price_usd
           : 0;
     const dl = isDefaultRow ? row.data_limit_default ?? null : null;
-    const limU = resolvedLimitUnitForOption(unit, category, dl, isDefaultRow ? row.data_limit_unit : null);
+    const limU = resolvedLimitUnitForOption(
+      unit,
+      category,
+      dl,
+      isDefaultRow ? row.data_limit_unit : null,
+      row.feature_key,
+    );
     return {
       id: optionId(row.feature_key, unit),
       unit,
@@ -192,7 +212,7 @@ export function getEnabledPackageOptions(
     label: labelForBillingUnitContext(o.unit, category, row.feature_key),
     price_usd: o.price_usd,
     data_limit: o.data_limit,
-    data_limit_unit: resolvedLimitUnitForOption(o.unit, category, o.data_limit, o.data_limit_unit),
+    data_limit_unit: resolvedLimitUnitForOption(o.unit, category, o.data_limit, o.data_limit_unit, row.feature_key),
   }));
 }
 
@@ -209,13 +229,13 @@ export function getLinePriceAndLimitForRow(
   const opt = findBillingOption(row, unit, category);
   if (opt) {
     return {
-      line_price: opt.price_usd,
+      line_price: roundUsd(opt.price_usd, 4),
       data_limit: opt.data_limit,
-      data_limit_unit: resolvedLimitUnitForOption(unit, category, opt.data_limit, opt.data_limit_unit),
+      data_limit_unit: resolvedLimitUnitForOption(unit, category, opt.data_limit, opt.data_limit_unit, row.feature_key),
     };
   }
   return {
-    line_price: unit === 'individual' ? row.individual_price_usd ?? 0 : row.base_price_usd,
+    line_price: roundUsd(unit === 'individual' ? row.individual_price_usd ?? 0 : row.base_price_usd, 4),
     data_limit: row.data_limit_default ?? null,
     data_limit_unit: row.data_limit_unit ?? null,
   };
@@ -237,7 +257,7 @@ export function applyBillingDraftToRow(
     label: labelForBillingUnitContext(o.unit, category, row.feature_key),
     price_usd: o.price_usd,
     data_limit: o.data_limit,
-    data_limit_unit: resolvedLimitUnitForOption(o.unit, category, o.data_limit, o.data_limit_unit),
+    data_limit_unit: resolvedLimitUnitForOption(o.unit, category, o.data_limit, o.data_limit_unit, row.feature_key),
     enabled: true,
   }));
 
@@ -245,7 +265,7 @@ export function applyBillingDraftToRow(
     ...(typeof row.extra_metadata === 'object' && row.extra_metadata ? row.extra_metadata : {}),
     billing_options,
     default_billing_unit: defaultOpt?.unit ?? draft.defaultUnit,
-    allowed_price_units: enabledUnits.length ? enabledUnits : getPriceUnits(category),
+    allowed_price_units: enabledUnits.length ? enabledUnits : getPriceUnits(category, row.feature_key),
   };
 
   const price_unit = defaultOpt?.unit ?? row.price_unit;
@@ -262,6 +282,7 @@ export function applyBillingDraftToRow(
         category,
         defaultOpt.data_limit,
         defaultOpt.data_limit_unit,
+        row.feature_key,
       )
     : null;
 

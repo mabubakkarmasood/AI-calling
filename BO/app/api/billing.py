@@ -21,8 +21,9 @@ from app.utils.package_promotions import (
     compute_effective_prices,
     compute_effective_prices_for_list_price,
     compute_promo_period_sale_prices,
-    package_promotion_by_explicit_id,
-    infer_package_promotion_for_target_monthly,
+    promotion_matches_entered_code,
+    package_promotion_block_reason,
+    resolve_checkout_package_promotion,
 )
 from app.models.tenant import Tenant
 from app.models.user import User
@@ -102,7 +103,6 @@ def _apply_subscription_without_stripe(
     Mirrors promo handling from create_subscription; skips Stripe entirely.
     """
     from app.models.plan import Plan as PlanModel
-    from app.models.package_promotion import PackagePromotion
     from app.utils.billing_periods import get_stripe_allowed_billing_months_tuple
     from app.services.plan_snapshot import apply_subscription_snapshot
 
@@ -143,32 +143,18 @@ def _apply_subscription_without_stripe(
         if c is not None:
             applied_coupon = c
 
-    if not applied_coupon and promo_code and plan_row:
-        now = utc_now_naive()
-        promos = (
-            db.query(PackagePromotion)
-            .filter(PackagePromotion.plan_id == plan_row.id, PackagePromotion.is_active == True)
-            .all()
-        )
-        for pr in promos:
-            if not is_promotion_usable(pr, now):
-                continue
-            if pr.name.lower().replace(" ", "") == promo_code.lower().replace(" ", ""):
-                applied_promo = pr
-                break
-
-    ex_pid = (package_promotion_id or "").strip()
     if not applied_coupon and plan_row:
-        if not applied_promo and ex_pid:
-            prx = package_promotion_by_explicit_id(db, plan_row, ex_pid)
-            if prx:
-                applied_promo = prx
-        if not applied_promo:
-            prx = infer_package_promotion_for_target_monthly(
-                db, plan_row, interval_count, float(list_row), float(sale_row), float(sale_row)
-            )
-            if prx:
-                applied_promo = prx
+        applied_promo, _ = resolve_checkout_package_promotion(
+            db,
+            plan_row,
+            plan_data,
+            interval_count,
+            float(list_row),
+            float(sale_row),
+            float(sale_row),
+            raw_promo=promo_code,
+            explicit_id=package_promotion_id or "",
+        )
 
     price_monthly = float(sale_row)
     if applied_coupon is not None:
@@ -467,31 +453,6 @@ def _effective_monthly_after_admin_coupon_on_promo_total(
     return float(eff), float(per_mo), float(savings_cycle)
 
 
-# Fallback when plans table is empty
-def _fallback_plan(pm: float, docs: int, calls: int, feats: list) -> dict:
-    return {
-        "name": "",
-        "price_monthly": pm,
-        "price_annually": None,
-        "regular_price_monthly": pm,
-        "regular_price_annually": None,
-        "max_calls_per_month": calls,
-        "max_documents": docs,
-        "features": feats,
-        "promotions": [],
-    }
-
-
-# Internal defaults for limit resolution when a tenant has no snapshot and no DB row (see usage_service).
-# Not exposed via GET /plans when the catalog is empty.
-PLANS_FALLBACK = {
-    "free": {**_fallback_plan(0, 0, 0, ["No calls", "No documents", "Basic features"]), "name": "Free"},
-    "starter": {**_fallback_plan(49, 10, 500, ["500 calls/month", "10 documents", "Google Sheets", "Email support"]), "name": "Starter"},
-    "pro": {**_fallback_plan(149, 50, 2000, ["2,000 calls/month", "50 documents", "All integrations", "Priority support"]), "name": "Professional"},
-    "enterprise": {**_fallback_plan(499, 500, 10000, ["10,000 calls/month", "Unlimited documents", "Custom voice", "Dedicated support", "SLA"]), "name": "Enterprise"},
-}
-
-
 def _billing_periods_offered_from_bpp(bpp: dict, db: Session) -> list[int]:
     """
     Which renewal lengths the package sells (admin Packages → billing lengths checkboxes).
@@ -729,41 +690,29 @@ async def create_checkout_session(
             )
             applied_coupon = c
 
-    if not applied_coupon and raw_promo and plan_row:
-        from app.models.package_promotion import PackagePromotion
-        from app.utils.package_promotions import is_promotion_usable, compute_effective_prices_for_list_price, utc_now_naive
-        now = utc_now_naive()
-        promos = (
-            db.query(PackagePromotion)
-            .filter(PackagePromotion.plan_id == plan_row.id, PackagePromotion.is_active == True)
-            .all()
-        )
-        for pr in promos:
-            if not is_promotion_usable(pr, now):
-                continue
-            if pr.name.lower().replace(" ", "") == raw_promo.lower().replace(" ", ""):
-                price_monthly = min(
-                    float(compute_effective_prices_for_list_price(pr, list_row, str(interval_count))),
-                    float(sale_row),
-                )
-                promo_id = str(pr.id)
-                applied_promo = pr
-                break
-
     if not applied_coupon and plan_row:
-        ex = (package_promotion_id or "").strip()
-        if not promo_id and ex:
-            prx = package_promotion_by_explicit_id(db, plan_row, ex)
-            if prx:
-                promo_id = str(prx.id)
-                applied_promo = prx
-        if not promo_id:
-            prx = infer_package_promotion_for_target_monthly(
-                db, plan_row, interval_count, float(list_row), float(sale_row), float(price_monthly)
+        from app.utils.package_promotions import compute_effective_prices_for_list_price
+
+        applied_promo, promo_id = resolve_checkout_package_promotion(
+            db,
+            plan_row,
+            plan_data,
+            interval_count,
+            float(list_row),
+            float(sale_row),
+            float(price_monthly),
+            raw_promo=raw_promo,
+            explicit_id=package_promotion_id or "",
+        )
+        if applied_promo:
+            price_monthly = min(
+                float(
+                    compute_effective_prices_for_list_price(
+                        applied_promo, list_row, str(interval_count)
+                    )
+                ),
+                float(sale_row),
             )
-            if prx:
-                promo_id = str(prx.id)
-                applied_promo = prx
 
     cycle_total_checkout = float(price_monthly) * float(interval_count)
 
@@ -1513,17 +1462,27 @@ async def validate_promo_code(
     if block:
         return {"valid": False, "message": block}
 
+    pkg_block = package_promotion_block_reason(
+        db,
+        promo_code,
+        plan_row=plan_row,
+        billing_period_months=billing_period,
+    )
+    if pkg_block:
+        return {"valid": False, "message": pkg_block}
+
     now = utc_now_naive()
     promos = (
         db.query(PackagePromotion)
         .filter(PackagePromotion.plan_id == plan_row.id, PackagePromotion.is_active == True)
+        .order_by(PackagePromotion.starts_at.desc())
         .all()
     )
 
     for pr in promos:
         if not is_promotion_usable(pr, now):
             continue
-        if pr.name.lower().replace(" ", "") == promo_code.lower().replace(" ", ""):
+        if promotion_matches_entered_code(pr, promo_code):
             eff_m = float(compute_effective_prices_for_list_price(pr, list_m, str(billing_period)))
             eff_final = min(eff_m, sale_m)
             discount_amount = list_m - eff_final
@@ -2314,3 +2273,54 @@ def get_usage(
     from app.services.usage_service import UsageService
     usage_service = UsageService(db)
     return usage_service.get_usage_summary(tenant_id)
+
+
+@router.get("/orders")
+def list_my_orders(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """All commercial orders for the logged-in tenant (usage_log_orders)."""
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    from app.services.tenant_billing_views import list_tenant_orders
+
+    return list_tenant_orders(db, tenant)
+
+
+@router.get("/orders/{order_id}")
+def get_my_order_detail(
+    order_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Frozen package + usage for one order (tenant must own the row)."""
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    try:
+        oid = UUID(order_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid order id")
+
+    from app.services.tenant_billing_views import build_tenant_order_detail
+
+    payload = build_tenant_order_detail(db, tenant, oid)
+    if not payload:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return payload
+
+
+@router.get("/current-usage")
+def get_current_package_usage(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Active entitlement usage + limits for the Usage page gauges."""
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    from app.services.tenant_billing_views import build_tenant_current_usage
+
+    return build_tenant_current_usage(db, tenant)

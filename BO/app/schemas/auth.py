@@ -32,7 +32,7 @@ class CompleteRegistrationRequest(BaseModel):
     company_name: str
     company_description: Optional[str] = None
     agent_name: Optional[str] = None  # Name AI says when calling: "Hi, this is [agent_name] from [company]"
-    subscription_plan: str = "free"  # free, starter, pro, enterprise
+    subscription_plan: str = "free"
     contact_phone: Optional[str] = None
     billing_address_line1: Optional[str] = None
     billing_address_city: Optional[str] = None
@@ -59,6 +59,8 @@ class UserResponse(BaseModel):
     email_verified: bool
     full_platform_access: bool = False
     subscription_plan: str = "free"
+    subscription_access_revoked: bool = False
+    requires_plan_selection: bool = False
 
     class Config:
         from_attributes = True

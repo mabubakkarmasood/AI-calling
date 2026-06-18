@@ -8,7 +8,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import PageSkeleton from './components/ui/PageSkeleton';
 import Layout from './components/layout/Layout';
 import { usePlanFeatures } from './hooks/usePlanFeatures';
-import { hasMainAppAccess } from './utils/subscriptionAccess';
+import { hasMainAppAccess, requiresPackageSelection } from './utils/subscriptionAccess';
 import LimitReachedModal from './components/billing/LimitReachedModal';
 
 // -- Lazy-loaded pages (route-based code splitting) --
@@ -24,10 +24,12 @@ const AINotetaker = lazy(() => import('./pages/AINotetaker'));
 const Documents = lazy(() => import('./pages/Documents'));
 const Integrations = lazy(() => import('./pages/Integrations'));
 const Billing = lazy(() => import('./pages/Billing'));
+const Usage = lazy(() => import('./pages/Usage'));
 const CheckoutPage = lazy(() => import('./pages/Checkout'));
 const CheckoutSuccess = lazy(() => import('./pages/CheckoutSuccess'));
 const Settings = lazy(() => import('./pages/Settings'));
 const LeadFollowup = lazy(() => import('./pages/LeadFollowup'));
+const BulkEmail = lazy(() => import('./pages/BulkEmail'));
 const CustomerSupport = lazy(() => import('./pages/CustomerSupport'));
 const WhatsAppSettings = lazy(() => import('./pages/WhatsAppSettings'));
 const Products = lazy(() => import('./pages/Products'));
@@ -56,6 +58,8 @@ const AdminCampaigns = lazy(() => import('./pages/admin/AdminCampaigns'));
 const AdminIntegrations = lazy(() => import('./pages/admin/AdminIntegrations'));
 const AdminKnowledgeBase = lazy(() => import('./pages/admin/AdminKnowledgeBase'));
 const AdminAIControl = lazy(() => import('./pages/admin/AdminAIControl'));
+const AdminConfigTwilio = lazy(() => import('./pages/admin/AdminConfigTwilio'));
+const AdminConfigOpenAI = lazy(() => import('./pages/admin/AdminConfigOpenAI'));
 const AdminSystemSettings = lazy(() => import('./pages/admin/AdminSystemSettings'));
 const AdminLogs = lazy(() => import('./pages/admin/AdminLogs'));
 const AdminEmailMonitor = lazy(() => import('./pages/admin/AdminEmailMonitor'));
@@ -77,7 +81,7 @@ function AuthRoute({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const user = useAuthStore((s) => s.user);
   if (isAuthenticated) {
-    if (!hasMainAppAccess(user)) return <Navigate to="/onboarding" replace />;
+    if (requiresPackageSelection(user)) return <Navigate to="/onboarding" replace />;
     return <Navigate to="/" replace />;
   }
   return <>{children}</>;
@@ -85,8 +89,16 @@ function AuthRoute({ children }: { children: React.ReactNode }) {
 
 function SubscribedRoute({ children }: { children: React.ReactNode }) {
   const user = useAuthStore((s) => s.user);
-  if (!hasMainAppAccess(user)) {
+  if (requiresPackageSelection(user) || !hasMainAppAccess(user)) {
     return <Navigate to="/onboarding" replace />;
+  }
+  return <>{children}</>;
+}
+
+function PackagesOnlyRoute({ children }: { children: React.ReactNode }) {
+  const user = useAuthStore((s) => s.user);
+  if (hasMainAppAccess(user)) {
+    return <Navigate to="/" replace />;
   }
   return <>{children}</>;
 }
@@ -123,6 +135,8 @@ const ROUTE_PERMISSIONS: Record<string, string | null> = {
   'integrations': 'integrations',
   'knowledge-base': 'system',
   'ai-control': 'system',
+  'config/twilio': 'system',
+  'config/openai': 'system',
   'settings': 'system',
   'logs': 'system',
   'emails': 'system',
@@ -182,12 +196,13 @@ export default function App() {
           <Route path="/login" element={<AuthRoute><Login /></AuthRoute>} />
           <Route path="/register" element={<AuthRoute><Register /></AuthRoute>} />
           <Route path="/embed/chat/:tenantId" element={<EmbedChat />} />
-          <Route path="/onboarding" element={<ProtectedRoute><Onboarding /></ProtectedRoute>} />
+          <Route path="/onboarding" element={<ProtectedRoute><PackagesOnlyRoute><Onboarding /></PackagesOnlyRoute></ProtectedRoute>} />
           <Route path="/" element={<ProtectedRoute><SubscribedRoute><Layout /></SubscribedRoute></ProtectedRoute>}>
             <Route index element={<Dashboard />} />
             <Route path="leads" element={<FeatureRoute feature={['lead_management', 'outbound_calling']}><Leads /></FeatureRoute>} />
             <Route path="leads/followup" element={<FeatureRoute feature="lead_followup_page"><LeadFollowup /></FeatureRoute>} />
-            <Route path="lists" element={<FeatureRoute feature="lists"><Lists /></FeatureRoute>} />
+            <Route path="bulk-email" element={<FeatureRoute feature="bulk_email"><BulkEmail /></FeatureRoute>} />
+            <Route path="lists" element={<FeatureRoute feature={['lists', 'bulk_email']}><Lists /></FeatureRoute>} />
             <Route path="campaigns" element={<FeatureRoute feature="campaigns"><Campaigns /></FeatureRoute>} />
             <Route path="calls" element={<FeatureRoute feature="outbound_calling"><CallHistory /></FeatureRoute>} />
             <Route path="ai-notes" element={<FeatureRoute feature="ai_notes"><AINotetaker /></FeatureRoute>} />
@@ -195,6 +210,7 @@ export default function App() {
             <Route path="documents" element={<FeatureRoute feature={['knowledge_base_calling', 'knowledge_base_chat']}><Documents /></FeatureRoute>} />
             <Route path="integrations" element={<FeatureRoute feature={['google_sheets', 'google_calendar', 'gmail', 'crm_zoho', 'crm_salesforce', 'crm_hubspot', 'crm_brevo', 'crm_apollo']}><Integrations /></FeatureRoute>} />
             <Route path="billing" element={<Billing />} />
+            <Route path="usage" element={<Usage />} />
             <Route path="products" element={<FeatureRoute feature="products_catalog"><Products /></FeatureRoute>} />
             <Route path="whatsapp" element={<FeatureRoute feature="whatsapp"><WhatsAppSettings /></FeatureRoute>} />
             <Route path="inbound" element={<FeatureRoute feature="inbound_calling"><InboundSettings /></FeatureRoute>} />
@@ -243,6 +259,9 @@ export default function App() {
               <Route path="integrations/:id" element={<AdminPermissionRoute path="integrations"><AdminIntegrationDetail /></AdminPermissionRoute>} />
               <Route path="knowledge-base" element={<AdminPermissionRoute path="knowledge-base"><AdminKnowledgeBase /></AdminPermissionRoute>} />
               <Route path="ai-control" element={<AdminPermissionRoute path="ai-control"><AdminAIControl /></AdminPermissionRoute>} />
+              <Route path="config" element={<Navigate to="/admin/config/twilio" replace />} />
+              <Route path="config/twilio" element={<AdminPermissionRoute path="config/twilio"><AdminConfigTwilio /></AdminPermissionRoute>} />
+              <Route path="config/openai" element={<AdminPermissionRoute path="config/openai"><AdminConfigOpenAI /></AdminPermissionRoute>} />
               <Route path="settings" element={<AdminPermissionRoute path="settings"><AdminSystemSettings /></AdminPermissionRoute>} />
               <Route path="logs" element={<AdminPermissionRoute path="logs"><AdminLogs /></AdminPermissionRoute>} />
               <Route path="emails" element={<AdminPermissionRoute path="emails"><AdminEmailMonitor /></AdminPermissionRoute>} />

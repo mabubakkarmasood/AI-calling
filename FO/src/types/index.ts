@@ -9,6 +9,9 @@ export interface User {
   /** Bypasses package feature gating (nav + routes); use for internal developers */
   full_platform_access?: boolean;
   subscription_plan?: string;
+  /** True after admin revoked access via cancellation appeal (until re-subscribe) */
+  subscription_access_revoked?: boolean;
+  requires_plan_selection?: boolean;
 }
 
 export interface Tenant {
@@ -41,6 +44,7 @@ export interface Tenant {
   google_client_id: string | null; // Customer's own Google OAuth Client ID
   company_description: string | null;
   agent_voice_preset: string | null; // marketing_pro, cold_caller, warm_outreach, etc.
+  agent_system_prompt: string | null; // Custom support chat / AI instructions
   agent_name: string | null; // Name AI says when calling: "Hi, this is [agent_name] from [company]"
   outbound_phone_number: string | null;
   created_at: string;
@@ -54,6 +58,8 @@ export interface AgentVoicePreset {
   avatar: string;
   style_instructions: string;
   show_embed?: boolean;
+  /** Package feature module key (e.g. agent_marketing_pro) */
+  module_key?: string;
 }
 
 export interface PhoneNumberStatus {

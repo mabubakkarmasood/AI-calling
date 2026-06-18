@@ -223,10 +223,29 @@ async def _run_campaign_background(campaign_id: str, tenant_id: str):
                 break
 
             try:
+                from app.utils.follow_up_call_metering import (
+                    default_call_type_for_campaign,
+                    is_follow_up_call_request,
+                )
+                from app.services.usage_service import UsageService
+
+                usage_service = UsageService(db)
+                call_type = default_call_type_for_campaign(campaign)
+                if is_follow_up_call_request(call_type, campaign.id, db, campaign.tenant_id):
+                    fu_allowed, fu_msg, _, _ = usage_service.check_follow_up_call_limit(campaign.tenant_id)
+                    if not fu_allowed:
+                        logger.warning("Campaign %s: follow-up call limit reached: %s", campaign_id, fu_msg)
+                        break
+                ob_allowed, ob_msg, _, _ = usage_service.check_call_limit(campaign.tenant_id)
+                if not ob_allowed:
+                    logger.warning("Campaign %s: outbound call limit reached: %s", campaign_id, ob_msg)
+                    break
+
                 call = Call(
                     tenant_id=campaign.tenant_id,
                     campaign_id=campaign.id,
                     lead_id=lead.id,
+                    call_type=call_type,
                     status="initiated",
                 )
                 db.add(call)
@@ -250,8 +269,8 @@ async def _run_campaign_background(campaign_id: str, tenant_id: str):
                 db.commit()
 
                 try:
-                    from app.services.usage_service import UsageService
-                    UsageService(db).increment_calls(campaign.tenant_id)
+                    usage_service.increment_calls(campaign.tenant_id)
+                    usage_service.record_follow_up_call_placed(campaign.tenant_id, call)
                 except Exception as _ue:
                     logger.warning("Campaign %s: failed to increment call usage: %s", campaign_id, _ue)
 

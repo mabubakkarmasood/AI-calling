@@ -85,18 +85,17 @@ export default function CheckoutSuccess() {
         // Mark this attempt done before touching state so a concurrent Strict-Mode
         // re-run that finishes after us becomes a no-op.
         verifyCompletedAttemptRef.current = verifyAttempt;
-        // Show success as soon as Stripe + backend confirm — do not block on /auth/me (can hang behind proxy / refresh).
-        setState({ kind: 'paid', plan: data.plan || planSlugParam });
-        void (async () => {
-          try {
-            const me = await authApi.getMe();
-            if (cancelled || !me?.data) return;
+        try {
+          const me = await authApi.getMe();
+          if (!cancelled && me?.data) {
             clearPlanFeaturesCache();
             updateUser(me.data as User);
-          } catch {
-            /* verify already applied server-side; user can refresh from dashboard */
           }
-        })();
+        } catch {
+          /* verify already applied server-side; dashboard refresh may still reconcile */
+        }
+        if (cancelled) return;
+        setState({ kind: 'paid', plan: data.plan || planSlugParam });
       } catch (err: unknown) {
         if (cancelled) return;
         const status = (err as { response?: { status?: number } })?.response?.status;
@@ -186,7 +185,18 @@ export default function CheckoutSuccess() {
 
             <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
               <button
-                onClick={() => navigate('/')}
+                onClick={async () => {
+                  try {
+                    const { data: me } = await authApi.getMe();
+                    if (me) {
+                      clearPlanFeaturesCache();
+                      updateUser(me as User);
+                    }
+                  } catch {
+                    /* proceed — verify already upgraded tenant server-side */
+                  }
+                  navigate('/');
+                }}
                 className="flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm transition-colors shadow-lg shadow-indigo-300/30 dark:shadow-indigo-900/50"
               >
                 <LayoutDashboard className="w-4 h-4" />

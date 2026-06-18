@@ -19,6 +19,8 @@ from app.utils.admin_auth import require_permission
 from app.utils.audit import log_admin_action
 from app.services.cancellation_accept import (
     accept_appeal_continue_to_settlement,
+    complete_appeal_funds_no_refund,
+    ensure_appeal_cancelled_plan_snapshot,
     refresh_settlement_remaining_in_db,
     release_appeal_funds,
     revoke_appeal_access,
@@ -27,9 +29,31 @@ from app.services.cancellation_accept import (
 router = APIRouter()
 
 
+def _appeal_plan_for_display(db: Session, a: CancellationAppeal, tenant: Tenant | None) -> tuple[str, str | None]:
+    """Return (slug, display_name) frozen on appeal — not live tenant plan after revoke."""
+    slug = (a.cancelled_subscription_plan or "").strip()
+    name = (a.cancelled_plan_name or "").strip() or None
+    if not slug and tenant:
+        snap = tenant.subscription_plan_snapshot
+        if isinstance(snap, dict) and snap.get("plan_slug"):
+            slug = str(snap["plan_slug"]).strip()
+        else:
+            slug = (tenant.subscription_plan or "free").strip() or "free"
+    if not slug:
+        slug = "free"
+    if not name and slug.lower() != "free":
+        from app.models.plan import Plan
+
+        row = db.query(Plan).filter(Plan.slug == slug).first()
+        if row and row.name:
+            name = str(row.name).strip() or None
+    return slug, name
+
+
 def _serialize_appeal_row(db: Session, a: CancellationAppeal) -> dict[str, Any]:
     tenant = db.query(Tenant).filter(Tenant.id == a.tenant_id).first()
     u = db.query(User).filter(User.id == a.user_id).first() if a.user_id else None
+    plan_slug, plan_name = _appeal_plan_for_display(db, a, tenant)
     return {
         "id": str(a.id),
         "tenant_id": str(a.tenant_id),
@@ -46,7 +70,10 @@ def _serialize_appeal_row(db: Session, a: CancellationAppeal) -> dict[str, Any]:
         "funds_released_at": a.funds_released_at.isoformat() + "Z" if a.funds_released_at else None,
         "access_revoked_at": a.access_revoked_at.isoformat() + "Z" if a.access_revoked_at else None,
         "created_at": a.created_at.isoformat() + "Z" if a.created_at else None,
-        "subscription_plan": (tenant.subscription_plan if tenant else None) or "free",
+        "subscription_plan": plan_slug,
+        "plan_name": plan_name,
+        "cancelled_subscription_plan": a.cancelled_subscription_plan,
+        "cancelled_plan_name": a.cancelled_plan_name,
     }
 
 
@@ -263,6 +290,37 @@ def release_funds(
         admin.id,
         admin.email,
         "cancellation_appeal.release_funds",
+        "cancellation_appeal",
+        str(a.id),
+        result,
+        request.client.host if request.client else None,
+    )
+    return {"ok": True, "appeal": _serialize_appeal_row(db, a), "stripe": result}
+
+
+@router.post("/cancellation-appeals/{appeal_id}/complete-funds-no-refund")
+def complete_funds_no_refund(
+    appeal_id: UUID,
+    request: Request,
+    admin: AdminUser = Depends(require_permission("billing")),
+    db: Session = Depends(get_db),
+):
+    """Step 2 without Stripe refund — mark section complete only."""
+    a = db.query(CancellationAppeal).filter(CancellationAppeal.id == appeal_id).first()
+    if not a:
+        raise HTTPException(status_code=404, detail="Appeal not found")
+    try:
+        result = complete_appeal_funds_no_refund(db, a)
+        db.commit()
+        db.refresh(a)
+    except ValueError as ve:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(ve)) from ve
+    log_admin_action(
+        db,
+        admin.id,
+        admin.email,
+        "cancellation_appeal.complete_funds_no_refund",
         "cancellation_appeal",
         str(a.id),
         result,

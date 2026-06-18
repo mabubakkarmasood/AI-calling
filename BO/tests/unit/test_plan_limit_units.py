@@ -43,3 +43,20 @@ def test_feature_limits_minutes_without_builder_unit_field():
         "feature_limits": {"outbound_calling": {"value": 1, "unit": "minutes"}},
     }
     assert feature_limit_unit(plan, "outbound_calling") == "minutes"
+
+
+def test_knowledge_base_per_document_uses_documents_unit():
+    plan = {
+        "builder_line_items": [
+            {
+                "feature_key": "knowledge_base_calling",
+                "data_limit": 1,
+                "price_unit": "per_unit",
+                "data_limit_unit": "documents",
+            }
+        ],
+        "feature_limits": {},
+    }
+    fl = merge_feature_limits_from_builder(plan["builder_line_items"], plan["feature_limits"])
+    assert fl["knowledge_base_calling"]["unit"] == "documents"
+    assert feature_limit_unit(plan, "knowledge_base_calling") == "documents"

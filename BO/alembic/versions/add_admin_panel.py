@@ -63,17 +63,6 @@ def upgrade():
     )
     op.create_index("ix_promo_codes_code", "promo_codes", ["code"], unique=True)
 
-    # Seed default plans
-    conn = op.get_bind()
-    conn.execute(sa.text("""
-        INSERT INTO plans (id, slug, name, price_monthly, max_calls_per_month, max_documents, features, is_active, sort_order, created_at, updated_at)
-        VALUES
-        (gen_random_uuid(), 'free', 'Free', 0, 0, 0, '["No calls", "No documents", "Basic features"]', true, 0, now(), now()),
-        (gen_random_uuid(), 'starter', 'Starter', 49, 500, 10, '["500 calls/month", "10 documents", "Google Sheets", "Email support"]', true, 1, now(), now()),
-        (gen_random_uuid(), 'pro', 'Professional', 149, 2000, 50, '["2,000 calls/month", "50 documents", "All integrations", "Priority support"]', true, 2, now(), now()),
-        (gen_random_uuid(), 'enterprise', 'Enterprise', 499, 10000, 500, '["10,000 calls/month", "Unlimited documents", "Custom voice", "Dedicated support", "SLA"]', true, 3, now(), now())
-    """))
-
 
 def downgrade():
     op.drop_table("promo_codes")

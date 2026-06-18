@@ -84,6 +84,13 @@ const ACTION_LABELS: Record<string, string> = {
   document_processed: 'Docs Processed',
 };
 
+/** Recharts tooltip values may be string | number — coerce for display. */
+function tooltipNumericValue(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
 export default function Dashboard() {
   const isDark = useThemeStore((s) => s.theme) === 'dark';
   const [callStats, setCallStats] = useState<CallStats | null>(null);
@@ -377,7 +384,7 @@ export default function Dashboard() {
                     {phoneStatus && phoneStatus.status === 'pending' 
                       ? 'Phone number is being provisioned...' 
                       : isFreePlan
-                      ? 'Upgrade to Pro to get a phone number auto-provisioned'
+                      ? 'Upgrade your plan to get a phone number auto-provisioned'
                       : 'Go to Settings to set up a phone number'}
                   </p>
                 </>
@@ -391,7 +398,7 @@ export default function Dashboard() {
                 className="btn-primary flex items-center gap-2 whitespace-nowrap"
               >
                 <ArrowUp className="w-4 h-4" />
-                Upgrade to Pro
+                Upgrade plan
               </Link>
             )}
             {phoneStatus && phoneStatus.phone_number && (
@@ -450,9 +457,9 @@ export default function Dashboard() {
                 <YAxis tick={{ fontSize: 12, fill: isDark ? '#9ca3af' : '#374151' }} />
                 <Tooltip
                   contentStyle={tooltipContentStyle}
-                  formatter={(value: number | undefined, name: string | undefined) => [
-                    value ?? 0,
-                    name === 'records' ? 'Records' : name === 'success' ? 'Success' : 'Failed'
+                  formatter={(value, name) => [
+                    tooltipNumericValue(value),
+                    name === 'records' ? 'Records' : name === 'success' ? 'Success' : 'Failed',
                   ]}
                 />
                 <Bar dataKey="records" radius={[6, 6, 0, 0]}>
@@ -561,7 +568,7 @@ export default function Dashboard() {
                 </Pie>
                 <Tooltip
                   contentStyle={tooltipContentStyle}
-                  formatter={(value: number | undefined) => [`${value ?? 0} records`]}
+                  formatter={(value) => [`${tooltipNumericValue(value)} records`]}
                 />
                 <Legend
                   verticalAlign="bottom"
@@ -595,9 +602,9 @@ export default function Dashboard() {
               <YAxis tick={{ fontSize: 12, fill: isDark ? '#9ca3af' : '#374151' }} />
               <Tooltip
                 contentStyle={tooltipContentStyle}
-                formatter={(value: number | undefined, name: string | undefined) => [
-                  value ?? 0,
-                  name ? (INTEGRATION_LABELS[name] || name) : '',
+                formatter={(value, name) => [
+                  tooltipNumericValue(value),
+                  name ? INTEGRATION_LABELS[String(name)] || String(name) : '',
                 ]}
               />
               {Array.from(allIntegrations).map((intg) => (

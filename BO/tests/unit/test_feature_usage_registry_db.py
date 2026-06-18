@@ -17,7 +17,7 @@ from app.services.feature_usage_registry import (
 def _tenant_with_entitlement(db_session, *, entitlement_id=None):
     eid = entitlement_id or uuid4()
     snap = {
-        "plan_slug": "starter",
+        "plan_slug": "test-pack",
         "entitlement_id": str(eid),
         "captured_at": datetime.utcnow().isoformat() + "Z",
         "billing_period_months": 3,
@@ -26,7 +26,7 @@ def _tenant_with_entitlement(db_session, *, entitlement_id=None):
     }
     tenant = Tenant(
         name="Registry Test Tenant",
-        subscription_plan="starter",
+        subscription_plan="test-pack",
         subscription_entitlement_id=eid,
         subscription_plan_snapshot=snap,
     )
@@ -104,6 +104,62 @@ def test_backfill_copies_legacy_and_splits_outbound(db_session):
     jc = dict(row.feature_usage_counts or {})
     assert jc.get("outbound_calling") == 7
     assert jc.get("inbound_calling") == 0
+
+
+def test_per_minute_outbound_sums_twilio_billable_seconds(db_session):
+    from app.models.call import Call
+
+    snap = {
+        "plan_slug": "minute-pack",
+        "entitlement_id": str(uuid4()),
+        "captured_at": datetime.utcnow().isoformat() + "Z",
+        "billing_period_months": 1,
+        "feature_limits": {"outbound_calling": {"value": 10, "unit": "minutes"}},
+        "builder_line_items": [
+            {
+                "feature_key": "outbound_calling",
+                "data_limit": 10,
+                "price_unit": "per_minute",
+                "data_limit_unit": "minutes",
+            }
+        ],
+    }
+    tenant = Tenant(
+        name="Minute Pack Tenant",
+        subscription_plan="minute-pack",
+        subscription_entitlement_id=uuid4(),
+        subscription_plan_snapshot=snap,
+    )
+    db_session.add(tenant)
+    db_session.commit()
+    db_session.refresh(tenant)
+
+    db_session.add(
+        Call(
+            tenant_id=tenant.id,
+            direction="outbound",
+            status="no_answer",
+            twilio_duration_sec=13,
+            twilio_billable_duration_sec=60,
+        )
+    )
+    db_session.add(
+        Call(
+            tenant_id=tenant.id,
+            direction="outbound",
+            status="completed",
+            started_at=datetime.utcnow(),
+            duration=90,
+            twilio_duration_sec=90,
+            twilio_billable_duration_sec=120,
+        )
+    )
+    db_session.commit()
+
+    reg = FeatureUsageRegistry(db_session)
+    assert reg.measure_usage(tenant, "outbound_calling") == 180
+    reg.increment_voice(tenant.id, direction="outbound", count=1)
+    assert reg.measure_usage(tenant, "outbound_calling") == 180
 
 
 def test_check_allowed_blocks_at_limit(db_session):

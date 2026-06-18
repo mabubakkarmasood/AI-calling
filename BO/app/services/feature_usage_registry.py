@@ -10,10 +10,10 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
-from app.api.billing import PLANS_FALLBACK, _get_plans_dict
+from app.api.billing import _get_plans_dict
 from app.models.call import Call
 from app.models.campaign import Campaign
 from app.models.document import Document
@@ -58,6 +58,17 @@ def tenant_has_active_paid_plan(tenant: Tenant) -> bool:
     return slug not in ("", "free")
 
 
+def _empty_plan_data() -> dict:
+    return {
+        "name": "",
+        "price_monthly": 0,
+        "max_calls_per_month": 0,
+        "max_documents": 0,
+        "features": [],
+        "feature_limits": {},
+    }
+
+
 def _resolve_plan_data(tenant: Tenant, db: Session, snapshot_override: Optional[Dict[str, Any]] = None) -> dict:
     if snapshot_override and isinstance(snapshot_override, dict) and snapshot_override.get("plan_slug"):
         return snapshot_override
@@ -65,7 +76,10 @@ def _resolve_plan_data(tenant: Tenant, db: Session, snapshot_override: Optional[
     if snap and isinstance(snap, dict) and snap.get("plan_slug"):
         return snap
     plans = _get_plans_dict(db)
-    return plans.get(tenant.subscription_plan, plans.get("free", PLANS_FALLBACK["free"]))
+    slug = tenant.subscription_plan
+    if slug and slug in plans:
+        return plans[slug]
+    return _empty_plan_data()
 
 
 def _parse_snapshot_period(snap: Optional[Dict[str, Any]]) -> Tuple[Optional[datetime], Optional[datetime]]:
@@ -298,19 +312,28 @@ class FeatureUsageRegistry:
         *,
         snap: Optional[Dict[str, Any]] = None,
     ) -> int:
-        """Sum ``Call.duration`` (seconds) in the entitlement measurement window."""
+        """Sum Twilio-billable seconds for per_minute voice (all terminal attempts)."""
         start, end = self._measure_period_window(tenant, snap)
+        terminal = ("completed", "no_answer", "busy", "failed", "voicemail")
+        legacy_talk = case(
+            (
+                (Call.status == "completed")
+                & Call.started_at.isnot(None)
+                & Call.duration.isnot(None)
+                & (Call.duration > 0),
+                Call.duration,
+            ),
+            else_=0,
+        )
+        billable = func.coalesce(Call.twilio_billable_duration_sec, legacy_talk)
         secs = (
-            self.db.query(func.coalesce(func.sum(Call.duration), 0))
+            self.db.query(func.coalesce(func.sum(billable), 0))
             .filter(
                 Call.tenant_id == tenant.id,
                 Call.direction == direction,
                 Call.created_at >= start,
                 Call.created_at < end,
-                Call.status == "completed",
-                Call.started_at.isnot(None),
-                Call.duration.isnot(None),
-                Call.duration > 0,
+                Call.status.in_(terminal),
             )
             .scalar()
         )
@@ -429,19 +452,68 @@ class FeatureUsageRegistry:
         if mode == "with_ai_notes":
             return base.filter(Call.ai_notes.isnot(None)).count()
         if mode == "minutes_outbound":
+            terminal = ("completed", "no_answer", "busy", "failed", "voicemail")
+            legacy_talk = case(
+                (
+                    (Call.status == "completed")
+                    & Call.started_at.isnot(None)
+                    & Call.duration.isnot(None)
+                    & (Call.duration > 0),
+                    Call.duration,
+                ),
+                else_=0,
+            )
+            billable = func.coalesce(Call.twilio_billable_duration_sec, legacy_talk)
             secs = (
-                base.filter(Call.direction == "outbound")
-                .with_entities(func.coalesce(func.sum(Call.duration), 0))
+                base.filter(Call.direction == "outbound", Call.status.in_(terminal))
+                .with_entities(func.coalesce(func.sum(billable), 0))
                 .scalar()
             )
             return int((secs or 0) // 60)
         if mode == "minutes_inbound":
+            terminal = ("completed", "no_answer", "busy", "failed", "voicemail")
+            legacy_talk = case(
+                (
+                    (Call.status == "completed")
+                    & Call.started_at.isnot(None)
+                    & Call.duration.isnot(None)
+                    & (Call.duration > 0),
+                    Call.duration,
+                ),
+                else_=0,
+            )
+            billable = func.coalesce(Call.twilio_billable_duration_sec, legacy_talk)
             secs = (
-                base.filter(Call.direction == "inbound")
-                .with_entities(func.coalesce(func.sum(Call.duration), 0))
+                base.filter(Call.direction == "inbound", Call.status.in_(terminal))
+                .with_entities(func.coalesce(func.sum(billable), 0))
                 .scalar()
             )
             return int((secs or 0) // 60)
+        if mode == "follow_up_outbound":
+            from app.utils.follow_up_call_metering import FOLLOWUP_CAMPAIGN_TYPE, FOLLOW_UP_CALL_TYPE
+
+            followup_campaign_ids = (
+                self.db.query(Campaign.id)
+                .filter(
+                    Campaign.tenant_id == tenant_id,
+                    Campaign.campaign_type == FOLLOWUP_CAMPAIGN_TYPE,
+                )
+                .subquery()
+            )
+            from sqlalchemy import or_
+
+            return (
+                base.filter(
+                    Call.direction == "outbound",
+                    Call.status != "failed",
+                    Call.vapi_call_id.isnot(None),
+                    Call.vapi_call_id != "",
+                    or_(
+                        Call.call_type == FOLLOW_UP_CALL_TYPE,
+                        Call.campaign_id.in_(followup_campaign_ids),
+                    ),
+                ).count()
+            )
         return base.count()
 
     def _document_count(
@@ -489,8 +561,6 @@ class FeatureUsageRegistry:
             _, _, ivr = self._voice_split(tenant, snap=snap)
             return ivr
         if mt == MeasureType.ORM_CREATE_COUNT:
-            if feature_key == "follow_up_calls":
-                return self._orm_count(tenant.id, "campaigns", start, end, campaign_type="followup")
             if spec.orm_table:
                 return self._orm_count(tenant.id, spec.orm_table, start, end)
             return 0
@@ -505,9 +575,11 @@ class FeatureUsageRegistry:
                 return int(ent.documents_count or 0)
             return 0
         if mt == MeasureType.TOKENS:
-            if feature_key == "embed_chat_widget":
-                if ent:
-                    return int(ent.tokens_used or 0)
+            per_key = max(0, int(jc.get(feature_key, 0)))
+            if per_key > 0:
+                return per_key
+            if feature_key == "embed_chat_widget" and ent:
+                return int(ent.tokens_used or 0)
             return 0
         if mt == MeasureType.INTEGRATION_EVENTS and spec.integration_provider:
             return int(self._integration_count(tenant.id, spec.integration_provider, start, end))
@@ -816,6 +888,15 @@ class FeatureUsageRegistry:
     ) -> Optional[Tuple[bool, str, int, Optional[int]]]:
         if self._tenant_bypasses_limits(tenant.id):
             return None
+        from app.utils.subscription_access import subscription_access_revoked
+
+        if subscription_access_revoked(self.db, tenant):
+            return (
+                False,
+                "Your subscription was cancelled. Choose a package to continue.",
+                0,
+                0,
+            )
         if tenant_has_active_paid_plan(tenant):
             return None
         spec = FEATURE_USAGE_REGISTRY.get(feature_key)
@@ -1003,13 +1084,19 @@ class FeatureUsageRegistry:
         else:
             self._increment_legacy_documents(tenant_id, count)
 
-    def increment_tokens(self, tenant_id: UUID, tokens: int) -> None:
+    def increment_tokens(self, tenant_id: UUID, tokens: int, *, feature_key: str | None = None) -> None:
+        if tokens <= 0:
+            return
         tenant = self.db.query(Tenant).filter(Tenant.id == tenant_id).first()
         if not tenant:
             return
         ent = self.get_or_create_entitlement_usage(tenant)
         if ent:
             ent.tokens_used = int(ent.tokens_used or 0) + tokens
+            if feature_key:
+                d = dict(ent.feature_usage_counts) if isinstance(ent.feature_usage_counts, dict) else {}
+                d[str(feature_key)] = int(d.get(str(feature_key), 0) or 0) + tokens
+                ent.feature_usage_counts = d
             ent.updated_at = datetime.utcnow()
             self._sync_legacy_month_row(tenant_id, ent)
             self.db.commit()

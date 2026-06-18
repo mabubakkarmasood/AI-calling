@@ -59,6 +59,25 @@ def initiate_single_call_task(self, call_id: str, tenant_id: str, lead_id: str):
             logger.error(f"Call or lead not found: call={call_id}, lead={lead_id}")
             return
 
+        from app.utils.follow_up_call_metering import call_qualifies_as_follow_up
+        from app.services.usage_service import UsageService
+
+        usage_service = UsageService(db)
+        if call_qualifies_as_follow_up(call, db):
+            fu_allowed, fu_msg, _fu_cur, _fu_lim = usage_service.check_follow_up_call_limit(tenant_id)
+            if not fu_allowed:
+                logger.warning("Follow-up call limit reached for tenant %s: %s", tenant_id, fu_msg)
+                call.status = "failed"
+                db.commit()
+                return
+
+        allowed, ob_msg, _ob_cur, _ob_lim = usage_service.check_call_limit(tenant_id)
+        if not allowed:
+            logger.warning("Outbound call limit reached for tenant %s: %s", tenant_id, ob_msg)
+            call.status = "failed"
+            db.commit()
+            return
+
         svc = CallingService()
         
         # Run async function in sync context
@@ -84,10 +103,8 @@ def initiate_single_call_task(self, call_id: str, tenant_id: str, lead_id: str):
             if camp:
                 camp.completed_calls = (camp.completed_calls or 0) + 1
             
-            # Track usage for subscription limits
-            from app.services.usage_service import UsageService
-            usage_service = UsageService(db)
             usage_service.increment_calls(tenant_id)
+            usage_service.record_follow_up_call_placed(tenant_id, call)
             
             db.commit()
         finally:

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models.plan import Plan
 from app.models.tenant import Tenant
+from app.services.cancellation_accept import tenant_has_revoked_cancellation_access
 from app.services.plan_snapshot import apply_subscription_snapshot
 
 logger = logging.getLogger(__name__)
@@ -88,6 +89,8 @@ def sync_tenant_plan_from_stripe(
     """
     settings = get_settings()
     if not (settings.STRIPE_SECRET_KEY or "").strip():
+        return False
+    if tenant_has_revoked_cancellation_access(db, tenant.id):
         return False
     cid = tenant.stripe_customer_id
     if not cid:
@@ -287,6 +290,8 @@ def maybe_reconcile_missed_checkout_completion(db: Session, tenant: Tenant) -> b
     if not (settings.STRIPE_SECRET_KEY or "").strip():
         return False
     if not tenant or not tenant.stripe_customer_id:
+        return False
+    if tenant_has_revoked_cancellation_access(db, tenant.id):
         return False
 
     plan = (tenant.subscription_plan or "free").strip().lower()

@@ -8,7 +8,7 @@ import { fetchBillingPlansCached } from '../utils/billingPlansCache';
 import { useAuthStore } from '../store/authStore';
 import { useThemeStore } from '../store/themeStore';
 import PackagePickCard, { type PackagePickPlan } from '../components/billing/PackagePickCard';
-import { hasMainAppAccess } from '../utils/subscriptionAccess';
+import { hasMainAppAccess, requiresPackageSelection } from '../utils/subscriptionAccess';
 import type { User } from '../types';
 
 export default function Onboarding() {
@@ -59,12 +59,16 @@ export default function Onboarding() {
             docs: p.max_documents ?? 0,
             features: Array.isArray(p.features) ? p.features : [],
             feature_limits: p.feature_limits && typeof p.feature_limits === 'object' ? p.feature_limits : undefined,
-            popular: slug.toLowerCase() === 'pro',
+            popular: false,
             promotions: Array.isArray(p.promotions) ? p.promotions : [],
           };
         });
-        const paid = list.filter((p) => p.id !== 'free').sort((a, b) => a.price - b.price);
-        setPlans(paid);
+        const paid = list.filter((p) => p.price > 0).sort((a, b) => a.price - b.price);
+        const withPopular = paid.map((p, i, arr) => ({
+          ...p,
+          popular: arr.length >= 2 && i === 1,
+        }));
+        setPlans(withPopular);
       } catch {
         toast.error('Failed to load packages');
       } finally {
@@ -82,9 +86,8 @@ export default function Onboarding() {
     navigate('/login', { replace: true });
   };
 
-  const handleGoBack = () => {
-    navigate(-1);
-  };
+  const accessRevoked = !!user?.subscription_access_revoked;
+  const showPackagesOnly = requiresPackageSelection(user ?? undefined);
 
   return (
     <div className="relative min-h-screen overflow-hidden bg-gradient-to-br from-slate-50 via-indigo-50/40 to-violet-100/30 dark:from-slate-950 dark:via-indigo-950/40 dark:to-violet-950/30">
@@ -99,19 +102,21 @@ export default function Onboarding() {
 
       <div className="absolute inset-0 bg-[linear-gradient(to_right,rgba(0,0,0,0.015)_1px,transparent_1px),linear-gradient(to_bottom,rgba(0,0,0,0.015)_1px,transparent_1px)] bg-[size:3rem_3rem] dark:bg-[linear-gradient(to_right,rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.02)_1px,transparent_1px)]" />
 
-      <div className="absolute left-4 top-5 z-20 sm:left-6">
-        <motion.button
-          type="button"
-          whileHover={{ scale: 1.05 }}
-          whileTap={{ scale: 0.95 }}
-          onClick={handleGoBack}
-          className="flex items-center gap-2 rounded-full border border-white/60 bg-white/70 px-3 py-2.5 text-sm font-medium text-slate-600 shadow-sm backdrop-blur-md transition-colors hover:border-indigo-200 hover:text-indigo-700 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:border-indigo-500/40 dark:hover:text-white"
-          title="Go back"
-        >
-          <ArrowLeft className="h-4 w-4 shrink-0" />
-          <span className="hidden sm:inline">Go back</span>
-        </motion.button>
-      </div>
+      {!showPackagesOnly && (
+        <div className="absolute left-4 top-5 z-20 sm:left-6">
+          <motion.button
+            type="button"
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={() => navigate(-1)}
+            className="flex items-center gap-2 rounded-full border border-white/60 bg-white/70 px-3 py-2.5 text-sm font-medium text-slate-600 shadow-sm backdrop-blur-md transition-colors hover:border-indigo-200 hover:text-indigo-700 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:border-indigo-500/40 dark:hover:text-white"
+            title="Go back"
+          >
+            <ArrowLeft className="h-4 w-4 shrink-0" />
+            <span className="hidden sm:inline">Go back</span>
+          </motion.button>
+        </div>
+      )}
 
       <div className="absolute right-4 top-5 z-20 flex items-center gap-2 sm:right-6">
         <motion.button
@@ -167,11 +172,20 @@ export default function Onboarding() {
           className="mx-auto mt-10 max-w-2xl text-center"
         >
           <h2 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
-            Welcome back, {user?.full_name?.split(' ')[0] || 'there'}!
+            {accessRevoked
+              ? `Subscription ended, ${user?.full_name?.split(' ')[0] || 'there'}`
+              : `Welcome back, ${user?.full_name?.split(' ')[0] || 'there'}!`}
           </h2>
           <p className="mt-2 text-base text-slate-600 dark:text-slate-400">
-            Pick the plan that fits your team — upgrade or change anytime.
+            {accessRevoked
+              ? 'Your cancellation appeal was approved and access was revoked. Choose a package below to use the platform again.'
+              : 'Pick the plan that fits your team — upgrade or change anytime.'}
           </p>
+          {accessRevoked && (
+            <p className="mt-3 rounded-xl border border-amber-200/80 bg-amber-50/90 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-amber-100">
+              All app services are turned off until you subscribe again. You can only view packages and checkout from here.
+            </p>
+          )}
         </motion.div>
 
         {loading ? (

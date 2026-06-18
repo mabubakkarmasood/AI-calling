@@ -85,12 +85,16 @@ export default function Register() {
             docs: p.max_documents ?? 0,
             features: Array.isArray(p.features) ? p.features : [],
             feature_limits: p.feature_limits && typeof p.feature_limits === 'object' ? p.feature_limits : undefined,
-            popular: slug.toLowerCase() === 'pro',
+            popular: false,
             promotions: Array.isArray(p.promotions) ? p.promotions : [],
           };
         });
-        const paid = list.filter((p) => p.id !== 'free').sort((a, b) => a.price - b.price);
-        if (!cancelled) setPlans(paid);
+        const paid = list.filter((p) => p.price > 0).sort((a, b) => a.price - b.price);
+        const withPopular = paid.map((p, i, arr) => ({
+          ...p,
+          popular: arr.length >= 2 && i === 1,
+        }));
+        if (!cancelled) setPlans(withPopular);
       } catch (err: unknown) {
         if (!cancelled) {
           setPlans([]);

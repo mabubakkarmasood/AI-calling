@@ -9,6 +9,11 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.models.call import Call
+from app.utils.voice_billing_rules import (
+    DEFAULT_BILLING_BLOCK_SEC,
+    DEFAULT_MIN_BILLABLE_SEC,
+    VoiceBillingRules,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -17,9 +22,39 @@ ACTIVE_CALL_STATUSES = ("initiated", "ringing", "in_progress")
 # Terminal statuses where Twilio duration is often ring/no-connect time, not talk time.
 _UNANSWERED_TERMINAL_STATUSES = frozenset({"no_answer", "busy", "failed"})
 
+TWILIO_MIN_BILLABLE_SEC = DEFAULT_MIN_BILLABLE_SEC
+TWILIO_BILLING_BLOCK_SEC = DEFAULT_BILLING_BLOCK_SEC
+_TERMINAL_STATUSES = frozenset({"completed", "no_answer", "busy", "failed", "voicemail"})
+_MIN_CHARGE_STATUSES = frozenset({"no_answer", "busy", "failed", "voicemail"})
+
 _twilio_sync_cache: dict[str, float] = {}
 TWILIO_SYNC_CACHE_TTL_SEC = 3
 STALE_ACTIVE_CALL_MINUTES = 45
+
+
+def compute_twilio_billable_duration_seconds(
+    status: str,
+    twilio_duration_sec: Optional[int],
+    *,
+    had_connection: bool = False,
+    rules: Optional[VoiceBillingRules] = None,
+) -> int:
+    """
+    Seconds charged on per_minute packages — uses admin module rules (min + block size).
+    """
+    cfg = rules or VoiceBillingRules()
+    min_sec = max(1, int(cfg.min_billable_sec))
+    block = max(1, int(cfg.billing_block_sec))
+    if status not in _TERMINAL_STATUSES:
+        return 0
+    raw = max(0, int(twilio_duration_sec or 0))
+    if status in _MIN_CHARGE_STATUSES:
+        raw = max(raw, min_sec)
+    elif status == "completed" and not had_connection:
+        raw = max(raw, min_sec)
+    if raw <= 0:
+        return 0
+    return ((raw + block - 1) // block) * block
 
 
 def resolve_billable_duration_seconds(
@@ -46,6 +81,8 @@ def apply_terminal_status_from_twilio(
     call: Call,
     twilio_status: str,
     duration_sec: Optional[int] = None,
+    *,
+    voice_billing_rules: Optional[VoiceBillingRules] = None,
 ) -> None:
     """Map Twilio terminal status to our Call row (mutates call, does not commit)."""
     twilio_status = (twilio_status or "").lower()
@@ -60,6 +97,17 @@ def apply_terminal_status_from_twilio(
         call.status = "failed"
     if not call.ended_at:
         call.ended_at = datetime.utcnow()
+    had_connection = bool(call.started_at)
+    if duration_sec is not None:
+        call.twilio_duration_sec = max(0, int(duration_sec))
+    elif call.twilio_duration_sec is None:
+        call.twilio_duration_sec = None
+    call.twilio_billable_duration_sec = compute_twilio_billable_duration_seconds(
+        call.status,
+        call.twilio_duration_sec,
+        had_connection=had_connection,
+        rules=voice_billing_rules,
+    )
     call.duration = resolve_billable_duration_seconds(call, duration_sec)
 
 
@@ -90,8 +138,11 @@ def sync_call_with_twilio(call: Call, db: Session, *, force: bool = False) -> bo
         twilio_call = twilio.calls(call.vapi_call_id).fetch()
         twilio_status = (twilio_call.status or "").lower()
         if twilio_status in ("completed", "busy", "no-answer", "failed", "canceled"):
+            from app.utils.voice_billing_rules import rules_for_call_direction
+
             dur = int(twilio_call.duration) if twilio_call.duration else None
-            apply_terminal_status_from_twilio(call, twilio_status, dur)
+            rules = rules_for_call_direction(db, call.direction or "outbound")
+            apply_terminal_status_from_twilio(call, twilio_status, dur, voice_billing_rules=rules)
             db.commit()
             _twilio_sync_cache.pop(cid, None)
             return True
@@ -114,6 +165,9 @@ def expire_stale_active_calls(db: Session, *, max_age_minutes: int = STALE_ACTIV
     for call in stale:
         call.status = "failed"
         call.ended_at = datetime.utcnow()
+        call.duration = 0
+        call.twilio_duration_sec = 0
+        call.twilio_billable_duration_sec = 0
         n += 1
     if n:
         db.commit()

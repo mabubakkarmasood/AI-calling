@@ -10,6 +10,12 @@ from app.models.admin_user import AdminUser
 from app.models.system_config import SystemConfig
 from app.utils.admin_auth import require_permission, get_current_admin
 from app.utils.audit import log_admin_action
+from app.utils.provider_pricing import (
+    PROVIDER_PRICING_KEY,
+    default_provider_pricing_dict,
+    parse_provider_pricing,
+)
+from app.utils.sync_voice_modules import sync_modules_from_provider_pricing
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -19,6 +25,7 @@ DEFAULT_CONFIGS = {
     "max_calls_per_minute": {"value": 10},
     "max_retries": {"value": 3},
     "default_plan": {"value": "free"},
+    PROVIDER_PRICING_KEY: default_provider_pricing_dict(),
 }
 
 
@@ -39,6 +46,18 @@ def get_all_config(
     return result
 
 
+@router.get("/provider-pricing")
+def get_provider_pricing(
+    admin: AdminUser = Depends(require_permission("system")),
+    db: Session = Depends(get_db),
+):
+    """Normalized Twilio + OpenAI rates for Admin Config and Modules calculator."""
+    _ = admin
+    config = db.query(SystemConfig).filter(SystemConfig.key == PROVIDER_PRICING_KEY).first()
+    raw = config.value if config and isinstance(config.value, dict) else default_provider_pricing_dict()
+    return parse_provider_pricing(raw).to_dict()
+
+
 @router.put("/config/{key}")
 def update_config_value(
     key: str,
@@ -47,6 +66,10 @@ def update_config_value(
     admin: AdminUser = Depends(require_permission("system")),
     db: Session = Depends(get_db),
 ):
+    voice_modules_synced: list[str] = []
+    if key == PROVIDER_PRICING_KEY:
+        normalized = parse_provider_pricing(data.value).to_dict()
+        data = ConfigUpdate(value=normalized)
     config = db.query(SystemConfig).filter(SystemConfig.key == key).first()
     if config:
         config.value = data.value
@@ -55,10 +78,17 @@ def update_config_value(
     else:
         config = SystemConfig(key=key, value=data.value, updated_by=admin.id)
         db.add(config)
+    if key == PROVIDER_PRICING_KEY:
+        voice_modules_synced = sync_modules_from_provider_pricing(
+            db, parse_provider_pricing(data.value)
+        )
     db.commit()
     log_admin_action(db, admin.id, admin.email, f"system.config.update.{key}", "system_config", key,
                      data.value, request.client.host if request.client else None)
-    return {"status": "ok", "key": key, "value": data.value}
+    out: dict = {"status": "ok", "key": key, "value": data.value}
+    if voice_modules_synced:
+        out["voice_modules_synced"] = voice_modules_synced
+    return out
 
 
 @router.post("/kill-switch")

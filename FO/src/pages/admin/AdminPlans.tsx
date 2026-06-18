@@ -96,7 +96,7 @@ export default function AdminPlans() {
         <form onSubmit={handleCreate} className="p-6 bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 space-y-4">
           <h2 className="font-semibold mb-2">Create Package</h2>
           <div className="grid grid-cols-2 gap-4">
-            <input placeholder="Slug (e.g. starter)" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} className="input-field" required />
+            <input placeholder="Slug (e.g. growth-pack)" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} className="input-field" required />
             <input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="input-field" required />
             <input type="number" placeholder="Price" value={form.price_monthly || ''} onChange={(e) => setForm({ ...form, price_monthly: +e.target.value })} className="input-field" />
             <input type="number" placeholder="Max calls" value={form.max_calls_per_month || ''} onChange={(e) => setForm({ ...form, max_calls_per_month: +e.target.value })} className="input-field" />

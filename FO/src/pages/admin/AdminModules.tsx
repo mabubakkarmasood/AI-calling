@@ -1,5 +1,6 @@
-import { useEffect, useState, useCallback } from 'react';
-import { Layers, RefreshCw, Save, Pencil, Table2, Zap, CalendarRange, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { Link } from 'react-router-dom';
+import { Layers, RefreshCw, Save, Pencil, Table2, Zap, CalendarRange, Plus, Trash2, ExternalLink } from 'lucide-react';
 import { adminApi } from '../../services/api';
 import toast from 'react-hot-toast';
 import { labelForBillingUnitContext } from '../../utils/featureModuleUnits';
@@ -12,6 +13,23 @@ import {
   getAllowedPriceUnitsForPersist,
 } from '../../utils/billingOptions';
 import { MAX_PROPERTY_DATA_LIMIT_ABS } from '../../utils/propertyLimits';
+import {
+  DEFAULT_VOICE_MIN_BILLABLE_SEC,
+  DEFAULT_VOICE_BILLING_BLOCK_SEC,
+  isVoiceBillingFeatureKey,
+  voiceBillingRulesToPayload,
+} from '../../utils/voiceBillingRules';
+import {
+  customerRateForFeatureKey,
+  estimateTwilioMinutesMargin,
+  formatProviderUsd,
+  formatProviderUsdExact,
+  roundUsd,
+  markupFromSellPerMinute,
+  parseProviderPricing,
+  twilioRateForFeatureKey,
+  type ProviderPricingConfig,
+} from '../../utils/providerPricing';
 import { sortFeatureCategories, CATEGORY_ICONS } from './AdminPackages';
 
 interface BillingPeriodRow {
@@ -64,6 +82,44 @@ export default function AdminModules() {
   const [savingPricing, setSavingPricing] = useState(false);
   /** Caps per-line limits in Package Builder for this property (1…5000). */
   const [packageLimitCapInput, setPackageLimitCapInput] = useState(MAX_PROPERTY_DATA_LIMIT_ABS);
+  const [calcMinutes, setCalcMinutes] = useState(30);
+  const [providerPricing, setProviderPricing] = useState<ProviderPricingConfig>(() =>
+    parseProviderPricing(null),
+  );
+
+  const voiceContext = useMemo(() => {
+    if (!pricingModal || !isVoiceBillingFeatureKey(pricingModal.feature_key)) return null;
+    const tw = providerPricing.twilio;
+    const featureKey = pricingModal.feature_key;
+    const twilioPerMin = twilioRateForFeatureKey(tw, featureKey);
+    const customerPerMin = customerRateForFeatureKey(tw, featureKey);
+    return {
+      featureKey,
+      direction: featureKey === 'inbound_calling' ? ('Inbound' as const) : ('Outbound' as const),
+      twilioPerMin,
+      customerPerMin,
+    };
+  }, [pricingModal, providerPricing]);
+
+  const voiceMarginOneMin = useMemo(() => {
+    if (!voiceContext) return { margin: 0, pct: 0 };
+    const m = voiceContext.customerPerMin - voiceContext.twilioPerMin;
+    const pct = voiceContext.customerPerMin > 0 ? (m / voiceContext.customerPerMin) * 100 : 0;
+    return { margin: m, pct };
+  }, [voiceContext]);
+
+  const minutesEstimate = useMemo(() => {
+    if (!voiceContext) {
+      return { minutes: 0, twilio_cost_usd: 0, sell_revenue_usd: 0, margin_usd: 0, margin_percent: 0 };
+    }
+    return estimateTwilioMinutesMargin(
+      calcMinutes,
+      voiceContext.twilioPerMin,
+      voiceContext.customerPerMin,
+    );
+  }, [calcMinutes, voiceContext]);
+
+  const skipPerMinSyncRef = useRef(false);
 
   const [billingPeriods, setBillingPeriods] = useState<BillingPeriodRow[]>([]);
   const [bpLoading, setBpLoading] = useState(false);
@@ -84,8 +140,18 @@ export default function AdminModules() {
       .finally(() => setBpLoading(false));
   }, []);
 
+  const loadProviderPricing = useCallback(() => {
+    adminApi
+      .getProviderPricing()
+      .then(({ data }) => setProviderPricing(parseProviderPricing(data)))
+      .catch(() => {
+        /* keep defaults */
+      });
+  }, []);
+
   const load = useCallback(() => {
     setLoading(true);
+    loadProviderPricing();
     adminApi
       .getFeatureModuleProperties()
       .then(({ data }) => {
@@ -97,7 +163,7 @@ export default function AdminModules() {
       })
       .catch(() => toast.error('Failed to load modules'))
       .finally(() => setLoading(false));
-  }, []);
+  }, [loadProviderPricing]);
 
   useEffect(() => {
     load();
@@ -108,6 +174,26 @@ export default function AdminModules() {
   }, [loadBillingPeriods]);
 
   useEffect(() => {
+    if (!pricingModal || !voiceContext) return;
+    if (skipPerMinSyncRef.current) {
+      skipPerMinSyncRef.current = false;
+      return;
+    }
+    const sell = voiceContext.customerPerMin;
+    setPricingDraft((d) => {
+      if (!d) return d;
+      const perMin = d.options.find((o) => o.unit === 'per_minute');
+      if (perMin && perMin.price_usd === sell) return d;
+      return {
+        ...d,
+        options: d.options.map((o) =>
+          o.unit === 'per_minute' ? { ...o, price_usd: sell } : o,
+        ),
+      };
+    });
+  }, [voiceContext, pricingModal]);
+
+  useEffect(() => {
     if (!tab) {
       setLocalRows([]);
       return;
@@ -116,14 +202,30 @@ export default function AdminModules() {
     setLocalRows(rows.map((r) => ({ ...r, extra_metadata: r.extra_metadata ? { ...r.extra_metadata } : {} })));
   }, [tab, byCategory]);
 
-  const seed = async () => {
+  const syncCatalog = async () => {
     try {
-      const { data } = await adminApi.seedFeatureModules();
-      if (data.seeded) toast.success(`Seeded ${data.count} feature properties`);
-      else toast(data.message || 'Already seeded');
+      const { data: initial } = await adminApi.getFeatureModuleProperties();
+      const hasRows = Object.keys(initial.by_category || {}).length > 0;
+      if (!hasRows) {
+        const { data } = await adminApi.seedFeatureModules();
+        if (data.seeded) toast.success(`Seeded ${data.count} feature properties`);
+        else toast(data.message || 'Already seeded');
+      } else {
+        const { data } = await adminApi.seedMissingFeatureModules();
+        const added = Number(data.added ?? 0);
+        const updated = Number(data.updated ?? 0);
+        if (added > 0 || updated > 0) {
+          const parts = [];
+          if (added > 0) parts.push(`${added} new`);
+          if (updated > 0) parts.push(`${updated} updated`);
+          toast.success(`Catalog synced (${parts.join(', ')})`);
+        } else {
+          toast.success(data.message || 'Catalog is up to date');
+        }
+      }
       load();
     } catch {
-      toast.error('Seed failed');
+      toast.error('Catalog sync failed');
     }
   };
 
@@ -133,9 +235,10 @@ export default function AdminModules() {
 
   const openPricing = (row: ModuleProp) => {
     if (!tab) return;
+    const options = buildBillingOptionsFromRow(row, tab);
     setPricingModal(row);
     setPricingDraft({
-      options: buildBillingOptionsFromRow(row, tab),
+      options,
       defaultUnit: getDefaultBillingUnit(row, tab),
     });
     const raw =
@@ -193,14 +296,35 @@ export default function AdminModules() {
     if (!pricingModal || !pricingDraft || !tab) return;
     setSavingPricing(true);
     try {
-      const merged = applyBillingDraftToRow(pricingModal, tab, pricingDraft) as ModuleProp;
+      let draftForSave = pricingDraft;
+      if (isVoiceBillingFeatureKey(pricingModal.feature_key) && voiceContext) {
+        const sell = roundUsd(voiceContext.customerPerMin, 4);
+        draftForSave = {
+          ...pricingDraft,
+          options: pricingDraft.options.map((o) =>
+            o.unit === 'per_minute' ? { ...o, price_usd: sell } : o,
+          ),
+        };
+      }
+      const merged = applyBillingDraftToRow(pricingModal, tab, draftForSave) as ModuleProp;
       const cap = Math.min(
         MAX_PROPERTY_DATA_LIMIT_ABS,
         Math.max(1, Math.floor(Number(packageLimitCapInput) || MAX_PROPERTY_DATA_LIMIT_ABS)),
       );
+      const extraBase: Record<string, unknown> = { ...(merged.extra_metadata || {}), max_data_limit: cap };
+      if (isVoiceBillingFeatureKey(pricingModal.feature_key) && voiceContext) {
+        const twilioPerMin = voiceContext.twilioPerMin;
+        const markup = markupFromSellPerMinute(twilioPerMin, voiceContext.customerPerMin);
+        extraBase.voice_billing_rules = voiceBillingRulesToPayload(
+          DEFAULT_VOICE_MIN_BILLABLE_SEC,
+          DEFAULT_VOICE_BILLING_BLOCK_SEC,
+          twilioPerMin,
+          markup,
+        );
+      }
       const mergedWithCap = {
         ...merged,
-        extra_metadata: { ...(merged.extra_metadata || {}), max_data_limit: cap },
+        extra_metadata: extraBase,
       };
       await saveRow(mergedWithCap);
       setLocalRows((prev) => prev.map((r) => (r.id === mergedWithCap.id ? mergedWithCap : r)));
@@ -245,6 +369,14 @@ export default function AdminModules() {
   };
 
   const updateDraftOption = (unit: string, patch: Partial<BillingOptionRow>) => {
+    if (
+      unit === 'per_minute' &&
+      pricingModal &&
+      isVoiceBillingFeatureKey(pricingModal.feature_key)
+    ) {
+      toast('Customer $/min is set in Config → Twilio', { icon: 'ℹ️' });
+      return;
+    }
     setPricingDraft((d) => {
       if (!d) return d;
       let nextPatch = { ...patch };
@@ -323,8 +455,8 @@ export default function AdminModules() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={seed} className="btn-secondary flex items-center gap-2 text-sm">
-            <RefreshCw className="w-4 h-4" /> Seed from catalog
+          <button type="button" onClick={syncCatalog} className="btn-secondary flex items-center gap-2 text-sm">
+            <RefreshCw className="w-4 h-4" /> Sync catalog
           </button>
           {localRows.length > 0 && !(tab === ADVANCED_CATEGORY && advancedSubView === 'billing') && (
             <button
@@ -340,7 +472,7 @@ export default function AdminModules() {
       </div>
 
       {categories.length === 0 ? (
-        <p className="text-gray-500 text-sm">No properties yet. Click &quot;Seed from catalog&quot; to create rows from the platform feature list.</p>
+        <p className="text-gray-500 text-sm">No properties yet. Click &quot;Sync catalog&quot; to create rows from the platform feature list.</p>
       ) : (
         <div className="rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden bg-white dark:bg-gray-900/40">
           <div className="flex flex-col md:flex-row md:min-h-[min(68vh,560px)]">
@@ -584,14 +716,20 @@ export default function AdminModules() {
                         </span>
                       </td>
                       <td className="py-2 pr-2 align-middle">
-                        <input
-                          type="number"
-                          min={0}
-                          step={0.01}
-                          className="input-field w-full text-xs py-1 text-right"
-                          value={opt.price_usd}
-                          onChange={(e) => updateDraftOption(opt.unit, { price_usd: +e.target.value })}
-                        />
+                        {voiceContext && opt.unit === 'per_minute' ? (
+                          <span className="block text-right text-xs tabular-nums font-medium text-gray-700 dark:text-gray-300">
+                            {formatProviderUsdExact(voiceContext.customerPerMin)}
+                          </span>
+                        ) : (
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.01}
+                            className="input-field w-full text-xs py-1 text-right"
+                            value={opt.price_usd}
+                            onChange={(e) => updateDraftOption(opt.unit, { price_usd: +e.target.value })}
+                          />
+                        )}
                       </td>
                       <td className="py-2 align-middle">
                         <input
@@ -611,6 +749,97 @@ export default function AdminModules() {
                   ))}
                 </tbody>
               </table>
+              {pricingModal && voiceContext && (
+                <div className="mt-4 space-y-4">
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                    {voiceContext.direction} — customer $/min comes from{' '}
+                    <Link
+                      to="/admin/config/twilio"
+                      className="text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-0.5"
+                    >
+                      Config → Twilio <ExternalLink className="w-3 h-3" />
+                    </Link>
+                    . Syncs to <strong>Per min</strong> above when you save.
+                  </p>
+
+                  <div className="rounded-xl border border-emerald-200/70 dark:border-emerald-900/50 bg-emerald-50/20 dark:bg-emerald-950/10 p-4 space-y-3">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+                      Customer charge ($/min) — from Config
+                    </p>
+                    <p className="text-2xl font-bold tabular-nums text-emerald-800 dark:text-emerald-300">
+                      {formatProviderUsdExact(voiceContext.customerPerMin)}
+                      <span className="text-sm font-normal text-gray-500 ml-2">per minute</span>
+                    </p>
+
+                    <div className="rounded-lg bg-slate-50 dark:bg-gray-950/40 border border-slate-200/60 dark:border-slate-700/60 px-3 py-2.5 space-y-1.5 text-xs font-mono text-gray-700 dark:text-gray-300">
+                      <p className="text-[10px] font-sans font-semibold uppercase tracking-wide text-gray-500">
+                        Per 1 billable minute
+                      </p>
+                      <p>Twilio costs us = {formatProviderUsdExact(voiceContext.twilioPerMin)}</p>
+                      <p>
+                        Customer pays ={' '}
+                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                          {formatProviderUsdExact(voiceContext.customerPerMin)}
+                        </span>
+                      </p>
+                      <p>
+                        Margin = {formatProviderUsdExact(voiceContext.customerPerMin)} −{' '}
+                        {formatProviderUsdExact(voiceContext.twilioPerMin)} ={' '}
+                        <span className="font-semibold">
+                          {formatProviderUsdExact(voiceMarginOneMin.margin)}
+                        </span>
+                        {voiceContext.customerPerMin > 0
+                          ? ` (${voiceMarginOneMin.pct.toFixed(1)}%)`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-violet-200/60 dark:border-violet-900/50 bg-violet-50/40 dark:bg-violet-950/20 p-4 space-y-3">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">
+                      Minute calculator (Twilio vs customer)
+                    </p>
+                    <div className="w-28">
+                      <label className="block text-[11px] font-medium text-gray-600 dark:text-gray-400 mb-1">
+                        Minutes
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        className="input-field w-full text-sm py-1.5"
+                        value={calcMinutes}
+                        onChange={(e) => setCalcMinutes(+e.target.value)}
+                      />
+                    </div>
+                    <dl className="space-y-1.5 text-[11px]">
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-gray-500">
+                          Twilio charges us ({calcMinutes} × {formatProviderUsdExact(voiceContext.twilioPerMin)})
+                        </dt>
+                        <dd className="font-medium tabular-nums">
+                          {formatProviderUsd(minutesEstimate.twilio_cost_usd)}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-gray-500">
+                          Customer pays ({calcMinutes} × {formatProviderUsdExact(voiceContext.customerPerMin)})
+                        </dt>
+                        <dd className="font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          {formatProviderUsd(minutesEstimate.sell_revenue_usd)}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2 border-t border-violet-200/50 dark:border-violet-800/50 pt-2">
+                        <dt className="text-gray-600 font-medium">Margin</dt>
+                        <dd className="font-bold tabular-nums">
+                          {formatProviderUsd(minutesEstimate.margin_usd)} (
+                          {minutesEstimate.margin_percent.toFixed(1)}%)
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+                </div>
+              )}
               <div className="mt-4 rounded-xl border border-amber-200/50 dark:border-amber-900/40 bg-amber-50/40 dark:bg-amber-950/20 px-4 py-3">
                 <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
                   Max limit for packages (this property)

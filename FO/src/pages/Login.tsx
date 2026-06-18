@@ -5,7 +5,7 @@ import { Bot, Eye, EyeOff, Mail, Sun, Moon, Phone, Zap, BarChart3 } from 'lucide
 import toast from 'react-hot-toast';
 import { authApi } from '../services/api';
 import { useAuthStore } from '../store/authStore';
-import { hasMainAppAccess } from '../utils/subscriptionAccess';
+import { requiresPackageSelection } from '../utils/subscriptionAccess';
 import { useThemeStore } from '../store/themeStore';
 
 export default function Login() {
@@ -30,7 +30,7 @@ export default function Login() {
       }
       setAuth(data.access_token, data.user, data.refresh_token);
       toast.success('Welcome back!');
-      if (!hasMainAppAccess(data.user)) {
+      if (requiresPackageSelection(data.user)) {
         navigate('/onboarding', { replace: true });
       } else {
         navigate('/', { replace: true });
@@ -67,7 +67,7 @@ export default function Login() {
       }
       setAuth(data.access_token, data.user, data.refresh_token);
       toast.success('Welcome back!');
-      if (!hasMainAppAccess(data.user)) {
+      if (requiresPackageSelection(data.user)) {
         navigate('/onboarding', { replace: true });
       } else {
         navigate('/', { replace: true });

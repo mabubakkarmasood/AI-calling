@@ -31,6 +31,24 @@ def test_json_counter_features():
 def test_boolean_and_not_tracked_features():
     assert FEATURE_USAGE_REGISTRY["white_label"].measure_type.value == "boolean"
     assert FEATURE_USAGE_REGISTRY["campaign_scheduling"].measure_type.value == "not_tracked"
+    assert FEATURE_USAGE_REGISTRY["custom_voice_preset"].measure_type.value == "not_tracked"
+
+
+def test_agent_modules_use_per_preset_tokens():
+    for key in (
+        "agent_marketing_pro",
+        "agent_cold_caller",
+        "agent_warm_outreach",
+        "agent_consultant",
+        "agent_sales_ace",
+        "agent_executive",
+        "agent_customer_support",
+        "agent_ecommerce_order_taker",
+    ):
+        spec = FEATURE_USAGE_REGISTRY[key]
+        assert spec.measure_type.value == "tokens"
+        assert spec.limit_unit == "tokens"
+        assert spec.category == "AI Agents"
 
 
 def test_integration_providers_wired():

@@ -40,8 +40,7 @@ def _get_tenant_usage_and_limits(db: Session, tenant_id: UUID, plan_slug: str) -
         max_calls = plan.max_calls_per_month
         max_docs = plan.max_documents
     else:
-        fallback = {"free": (0, 0), "starter": (500, 10), "pro": (2000, 50), "enterprise": (10000, 500)}
-        max_calls, max_docs = fallback.get(plan_slug, (0, 0))
+        max_calls, max_docs = 0, 0
 
     total_calls = db.query(func.count(Call.id)).filter(Call.tenant_id == tenant_id).scalar() or 0
     total_docs = db.query(func.count(Document.id)).filter(Document.tenant_id == tenant_id).scalar() or 0

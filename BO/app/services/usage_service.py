@@ -10,7 +10,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from app.api.billing import PLANS_FALLBACK, _get_plans_dict
+from app.api.billing import _get_plans_dict
 from app.models.tenant import Tenant
 from app.models.tenant_usage import TenantUsage
 from app.utils.plan_limits import (
@@ -24,15 +24,26 @@ from app.utils.plan_limits import (
 logger = logging.getLogger(__name__)
 
 
+def _empty_plan_data() -> dict:
+    return {
+        "name": "",
+        "price_monthly": 0,
+        "max_calls_per_month": 0,
+        "max_documents": 0,
+        "features": [],
+        "feature_limits": {},
+    }
+
+
 def _resolve_plan_data(tenant: Tenant, db: Session) -> dict:
     snap = tenant.subscription_plan_snapshot
     if snap and isinstance(snap, dict) and snap.get("plan_slug"):
         return snap
     plans = _get_plans_dict(db)
-    return plans.get(
-        tenant.subscription_plan,
-        plans.get("free", PLANS_FALLBACK["free"]),
-    )
+    slug = tenant.subscription_plan
+    if slug and slug in plans:
+        return plans[slug]
+    return _empty_plan_data()
 
 
 class UsageService:
@@ -103,6 +114,19 @@ class UsageService:
     def increment_feature_usage_json(self, tenant_id: UUID, feature_key: str, delta: int = 1) -> None:
         self._registry().increment_json_counter(tenant_id, feature_key, delta)
 
+    def check_follow_up_call_limit(
+        self, tenant_id: UUID
+    ) -> Tuple[bool, Optional[str], int, Optional[int]]:
+        return self._registry().check_allowed(tenant_id, "follow_up_calls")
+
+    def record_follow_up_call_placed(self, tenant_id: UUID, call) -> None:
+        """Sync JSON counter when a follow-up outbound dial reaches Twilio (live measure uses Call table)."""
+        from app.utils.follow_up_call_metering import call_qualifies_as_follow_up
+
+        if not call_qualifies_as_follow_up(call, self.db):
+            return
+        self.increment_feature_usage_json(tenant_id, "follow_up_calls", 1)
+
     def increment_calls(
         self,
         tenant_id: UUID,
@@ -133,9 +157,9 @@ class UsageService:
             self.db.rollback()
             raise
 
-    def increment_tokens(self, tenant_id: UUID, tokens: int) -> None:
+    def increment_tokens(self, tenant_id: UUID, tokens: int, *, feature_key: str | None = None) -> None:
         try:
-            self._registry().increment_tokens(tenant_id, tokens)
+            self._registry().increment_tokens(tenant_id, tokens, feature_key=feature_key)
         except Exception as e:
             logger.error("Failed to increment tokens for tenant %s: %s", tenant_id, e)
             self.db.rollback()

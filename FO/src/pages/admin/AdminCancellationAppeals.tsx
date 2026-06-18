@@ -21,6 +21,7 @@ type AppealRow = {
   access_revoked_at: string | null;
   created_at: string | null;
   subscription_plan: string | null;
+  plan_name?: string | null;
 };
 
 type Msg = {
@@ -181,7 +182,7 @@ export default function AdminCancellationAppeals() {
                 <tr key={a.id} className="hover:bg-gray-50/80 dark:hover:bg-gray-900/30">
                   <td className="px-4 py-3 font-medium text-gray-900 dark:text-white">{a.tenant_name || a.tenant_id}</td>
                   <td className="px-4 py-3 text-gray-600 dark:text-gray-300">{a.user_email || '—'}</td>
-                  <td className="px-4 py-3 capitalize">{a.subscription_plan}</td>
+                  <td className="px-4 py-3">{a.plan_name || a.subscription_plan || '—'}</td>
                   <td className="px-4 py-3">
                     <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${statusBadgeClass(a.status)}`}>
                       {a.status}

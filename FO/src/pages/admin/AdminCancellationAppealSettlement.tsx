@@ -21,6 +21,7 @@ type AppealSummary = {
   access_revoked_at: string | null;
   decided_at: string | null;
   subscription_plan: string | null;
+  plan_name?: string | null;
 };
 
 type UsageLogMirrorPayload = {
@@ -123,8 +124,29 @@ export default function AdminCancellationAppealSettlement() {
     );
   }, [usageMirror]);
 
-  const releaseFunds = async () => {
+  const completeFundsNoRefund = async () => {
     if (!appealId) return;
+    setBusy(true);
+    try {
+      const { data } = await adminApi.completeCancellationAppealFundsNoRefund(appealId);
+      setAppeal(data?.appeal ?? null);
+      toast.success('Section 2 complete — no refund issued');
+      await load();
+    } catch (e: unknown) {
+      const d = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      toast.error(typeof d === 'string' ? d : 'Could not complete section 2');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const issueRefund = async () => {
+    if (!appealId) return;
+    const cap = settlement?.remaining_refundable_cents ?? 0;
+    if (cap <= 0) {
+      toast.error('Nothing refundable in Stripe — use “Complete section 2 (no refund)” instead.');
+      return;
+    }
     setBusy(true);
     try {
       const raw = refundAmountUsd.trim();
@@ -135,7 +157,6 @@ export default function AdminCancellationAppealSettlement() {
         return;
       }
       const cents = parsed.cents;
-      const cap = settlement?.remaining_refundable_cents ?? 0;
       if (cents !== undefined && cents > cap) {
         toast.error(`Refund cannot exceed remaining refundable (${formatMoney(cap)}).`);
         setBusy(false);
@@ -143,11 +164,11 @@ export default function AdminCancellationAppealSettlement() {
       }
       const { data } = await adminApi.releaseCancellationAppealFunds(appealId, cents);
       setAppeal(data?.appeal ?? null);
-      toast.success(data?.stripe?.skipped ? 'Section 2 complete (no Stripe refund required)' : 'Refund issued');
+      toast.success('Stripe refund issued — section 2 complete');
       await load();
     } catch (e: unknown) {
       const d = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      toast.error(typeof d === 'string' ? d : 'Release funds failed');
+      toast.error(typeof d === 'string' ? d : 'Refund failed');
     } finally {
       setBusy(false);
     }
@@ -224,6 +245,13 @@ export default function AdminCancellationAppealSettlement() {
                   <span className="text-gray-500">·</span> {appeal.user_email}
                 </>
               )}
+              {(appeal.plan_name || appeal.subscription_plan) && (
+                <>
+                  {' '}
+                  <span className="text-gray-500">·</span>{' '}
+                  <span className="font-medium">Plan cancelled: {appeal.plan_name || appeal.subscription_plan}</span>
+                </>
+              )}
             </p>
             <div className="mt-3">
               <p className="text-xs font-semibold text-gray-500 uppercase">Reason</p>
@@ -279,42 +307,64 @@ export default function AdminCancellationAppealSettlement() {
           <section className="rounded-xl border border-gray-200 dark:border-gray-700 p-5 space-y-3 bg-white dark:bg-gray-800/40">
             <h2 className="text-lg font-semibold text-gray-900 dark:text-white">2. Release funds</h2>
             <p className="text-sm text-gray-600 dark:text-gray-300">
-              Optional: issue a Stripe refund against the charge above. Leave the amount empty to refund the full remaining
-              balance on the charge, or enter a partial amount in <strong>USD</strong> (e.g. <span className="font-mono">300.98</span>
-              ). If nothing is refundable, use the button to complete this step with no refund. You can skip this entirely and use
-              section 3 to cancel access first — handle any refund in Stripe manually if needed.
+              Use <strong>Complete section 2 (no refund)</strong> when you are not refunding through Stripe here. Use{' '}
+              <strong>Issue refund</strong> only when you want money returned — leave the amount empty for a full refund, or
+              enter a partial amount in <strong>USD</strong> (e.g. <span className="font-mono">300.98</span>).
             </p>
             {fundsDone ? (
               <p className="text-sm text-emerald-700 dark:text-emerald-300">
-                Completed{fundsDone && appeal.stripe_refund_id && ` — refund ${appeal.stripe_refund_id}`}
-                {appeal.refund_amount_cents != null && ` — ${formatMoney(appeal.refund_amount_cents)} recorded`}.
+                Completed
+                {appeal.stripe_refund_id
+                  ? ` — refund ${appeal.stripe_refund_id}${appeal.refund_amount_cents != null ? ` — ${formatMoney(appeal.refund_amount_cents)} recorded` : ''}.`
+                  : ' — no refund issued (section 2 marked complete).'}
               </p>
             ) : (
-              <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
-                <div className="w-full min-w-0 sm:flex-1 sm:max-w-xl space-y-1">
-                  <label htmlFor="refund-usd" className="sr-only">
-                    Refund amount in USD
-                  </label>
-                  <input
-                    id="refund-usd"
-                    type="text"
-                    inputMode="decimal"
-                    autoComplete="off"
-                    value={refundAmountUsd}
-                    onChange={(e) => setRefundAmountUsd(e.target.value)}
-                    placeholder="e.g. 300.98 (optional — empty = full refund)"
-                    className="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-sm font-mono tabular-nums"
-                    disabled={busy}
-                  />
-                  {remaining > 0 ? (
+              <div className="flex flex-col gap-4">
+                {remaining > 0 ? (
+                  <div className="w-full max-w-xl space-y-1">
+                    <label htmlFor="refund-usd" className="text-xs font-medium text-gray-600 dark:text-gray-300">
+                      Refund amount (USD) — optional for partial refund
+                    </label>
+                    <input
+                      id="refund-usd"
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      value={refundAmountUsd}
+                      onChange={(e) => setRefundAmountUsd(e.target.value)}
+                      placeholder="Leave empty for full refund"
+                      className="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-sm font-mono tabular-nums"
+                      disabled={busy}
+                    />
                     <p className="text-xs text-gray-500 dark:text-gray-400">
-                      Max partial refund: {formatMoney(remaining)}
+                      Max refundable: {formatMoney(remaining)}
                     </p>
+                  </div>
+                ) : (
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Nothing refundable in Stripe for this charge — complete section 2 with no refund.
+                  </p>
+                )}
+                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => void completeFundsNoRefund()}
+                    disabled={busy}
+                    className="btn-secondary shrink-0 w-full sm:w-auto"
+                  >
+                    Complete section 2 (no refund)
+                  </button>
+                  {remaining > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => void issueRefund()}
+                      disabled={busy}
+                      className="btn-primary shrink-0 w-full sm:w-auto"
+                    >
+                      Issue refund &amp; complete section 2
+                    </button>
                   ) : null}
                 </div>
-                <button type="button" onClick={() => void releaseFunds()} disabled={busy} className="btn-primary shrink-0 w-full sm:w-auto">
-                  {remaining <= 0 ? 'Complete section 2 (no refund)' : 'Issue refund & complete section 2'}
-                </button>
               </div>
             )}
           </section>
@@ -322,13 +372,16 @@ export default function AdminCancellationAppealSettlement() {
           <section className="rounded-xl border border-gray-200 dark:border-gray-700 p-5 space-y-3 bg-white dark:bg-gray-800/40">
             <h2 className="text-lg font-semibold text-gray-900 dark:text-white">3. Cancel access</h2>
             <p className="text-sm text-gray-600 dark:text-gray-300">
-              Cancels the Stripe subscription if still active, downgrades the tenant to the free plan (same as the subscription
-              deleted webhook), and marks the appeal accepted. This is irreversible from the product perspective. You can do
-              this without completing section 2 if you are not refunding through this screen (refund separately in Stripe if
-              required).
+              Cancels the Stripe subscription if still active, turns off <strong>all app services</strong> (calls, campaigns,
+              leads, integrations, etc.), and marks the appeal accepted. On their next login the customer sees the{' '}
+              <strong>packages page only</strong> — not the dashboard — until they subscribe again. You can complete this
+              without section 2 if you are refunding separately in Stripe.
             </p>
             {accessDone ? (
-              <p className="text-sm text-emerald-700 dark:text-emerald-300">Completed — tenant access has been revoked.</p>
+              <p className="text-sm text-emerald-700 dark:text-emerald-300">
+                Completed — all services cut off. Customer will see packages only on next login (or immediately if already
+                logged in).
+              </p>
             ) : (
               <>
                 <label className="flex items-center gap-2 text-sm text-gray-800 dark:text-gray-200">

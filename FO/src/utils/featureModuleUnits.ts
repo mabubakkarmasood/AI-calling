@@ -17,7 +17,7 @@ export const BILLING_UNIT_LABELS: Record<string, string> = {
 const PER_UNIT_LABEL_BY_FEATURE: Record<string, string> = {
   // Campaigns
   campaigns: 'Per campaign',
-  follow_up_calls: 'Per campaign',
+  follow_up_calls: 'Per call',
   custom_agent_prompt: 'Per campaign',
   campaign_scheduling: 'Per campaign',
   // Messaging
@@ -34,6 +34,15 @@ const PER_UNIT_LABEL_BY_FEATURE: Record<string, string> = {
   // E-commerce
   products_catalog: 'Per product',
   ecommerce_orders: 'Per order',
+  // AI Agents
+  agent_marketing_pro: 'Per token',
+  agent_cold_caller: 'Per token',
+  agent_warm_outreach: 'Per token',
+  agent_consultant: 'Per token',
+  agent_sales_ace: 'Per token',
+  agent_executive: 'Per token',
+  agent_customer_support: 'Per token',
+  agent_ecommerce_order_taker: 'Per token',
 };
 
 function perUnitLabelForCategory(category?: string): string {
@@ -48,6 +57,8 @@ function perUnitLabelForCategory(category?: string): string {
       return 'Per message';
     case 'E-commerce':
       return 'Per unit';
+    case 'AI Agents':
+      return 'Per token';
     default:
       return 'Per unit';
   }

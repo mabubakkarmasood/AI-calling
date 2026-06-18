@@ -8,27 +8,140 @@ import {
   Megaphone,
   Phone,
   MailCheck,
+  Pencil,
+  Clock,
+  Bot,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { campaignApi } from '../services/api';
 import { handleApiError } from '../utils/limitReached';
 import { cn, formatDate, getStatusColor } from '../lib/utils';
+import { usePlanFeatures } from '../hooks/usePlanFeatures';
 import type { Campaign } from '../types';
 
+const WEEKDAYS = [
+  { value: 0, label: 'Mon' },
+  { value: 1, label: 'Tue' },
+  { value: 2, label: 'Wed' },
+  { value: 3, label: 'Thu' },
+  { value: 4, label: 'Fri' },
+  { value: 5, label: 'Sat' },
+  { value: 6, label: 'Sun' },
+];
+
+const TIMEZONES = [
+  'UTC',
+  'America/New_York',
+  'America/Chicago',
+  'America/Denver',
+  'America/Los_Angeles',
+  'Europe/London',
+  'Europe/Paris',
+  'Asia/Kolkata',
+  'Asia/Singapore',
+  'Australia/Sydney',
+];
+
+interface CampaignFormState {
+  name: string;
+  description: string;
+  campaign_type: string;
+  max_calls_per_day: number;
+  max_retries: number;
+  calls_per_minute: number;
+  schedule_enabled: boolean;
+  schedule_days: number[];
+  start_hour: number;
+  end_hour: number;
+  timezone: string;
+  agent_prompt_override: string;
+}
+
+const DEFAULT_FORM: CampaignFormState = {
+  name: '',
+  description: '',
+  campaign_type: 'new_leads',
+  max_calls_per_day: 100,
+  max_retries: 3,
+  calls_per_minute: 2,
+  schedule_enabled: false,
+  schedule_days: [0, 1, 2, 3, 4],
+  start_hour: 9,
+  end_hour: 17,
+  timezone: 'UTC',
+  agent_prompt_override: '',
+};
+
+function campaignToForm(campaign: Campaign): CampaignFormState {
+  const cfg = campaign.schedule_config as Record<string, unknown> | null;
+  const days = Array.isArray(cfg?.days)
+    ? (cfg.days as number[]).map((d) => Number(d))
+    : [0, 1, 2, 3, 4];
+  return {
+    name: campaign.name,
+    description: campaign.description || '',
+    campaign_type: campaign.campaign_type,
+    max_calls_per_day: campaign.max_calls_per_day,
+    max_retries: campaign.max_retries,
+    calls_per_minute: campaign.calls_per_minute,
+    schedule_enabled: Boolean(cfg && Object.keys(cfg).length > 0),
+    schedule_days: days,
+    start_hour: Number(cfg?.start_hour ?? 9),
+    end_hour: Number(cfg?.end_hour ?? 17),
+    timezone: String(cfg?.timezone ?? 'UTC'),
+    agent_prompt_override: campaign.agent_prompt_override || '',
+  };
+}
+
+function formToPayload(form: CampaignFormState, opts: { scheduling: boolean; customPrompt: boolean }) {
+  const payload: Record<string, unknown> = {
+    name: form.name,
+    description: form.description || null,
+    campaign_type: form.campaign_type,
+    max_calls_per_day: form.max_calls_per_day,
+    max_retries: form.max_retries,
+    calls_per_minute: form.calls_per_minute,
+  };
+  if (opts.scheduling && form.schedule_enabled) {
+    payload.schedule_config = {
+      days: form.schedule_days,
+      start_hour: form.start_hour,
+      end_hour: form.end_hour,
+      timezone: form.timezone,
+    };
+  } else if (opts.scheduling) {
+    payload.schedule_config = null;
+  }
+  if (opts.customPrompt) {
+    payload.agent_prompt_override = form.agent_prompt_override.trim() || null;
+  }
+  return payload;
+}
+
+function formatScheduleSummary(cfg: Record<string, unknown> | null): string | null {
+  if (!cfg || Object.keys(cfg).length === 0) return null;
+  const days = Array.isArray(cfg.days) ? (cfg.days as number[]) : [0, 1, 2, 3, 4];
+  const dayLabels = days
+    .map((d) => WEEKDAYS.find((w) => w.value === d)?.label)
+    .filter(Boolean)
+    .join(', ');
+  const start = Number(cfg.start_hour ?? 9);
+  const end = Number(cfg.end_hour ?? 17);
+  const tz = String(cfg.timezone ?? 'UTC');
+  return `${dayLabels || 'Mon–Fri'} · ${start}:00–${end}:00 · ${tz}`;
+}
+
 export default function Campaigns() {
+  const { hasFeature } = usePlanFeatures();
+  const canSchedule = hasFeature('campaign_scheduling');
+  const canCustomPrompt = hasFeature('custom_agent_prompt');
+
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [loading, setLoading] = useState(true);
   const [showTypeSelector, setShowTypeSelector] = useState(false);
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [selectedType, setSelectedType] = useState<'new_leads' | 'followup'>('new_leads');
-  const [form, setForm] = useState({
-    name: '',
-    description: '',
-    campaign_type: 'new_leads' as string,
-    max_calls_per_day: 100,
-    max_retries: 3,
-    calls_per_minute: 2,
-  });
+  const [showFormModal, setShowFormModal] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState<CampaignFormState>(DEFAULT_FORM);
 
   useEffect(() => {
     loadCampaigns();
@@ -38,34 +151,68 @@ export default function Campaigns() {
     try {
       const { data } = await campaignApi.list();
       setCampaigns(data.campaigns || []);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Failed to load campaigns:', err);
-      toast.error(err.response?.data?.detail || 'Failed to load campaigns');
+      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      toast.error(detail || 'Failed to load campaigns');
       setCampaigns([]);
     } finally {
       setLoading(false);
     }
   };
 
-  const openTypeSelector = () => setShowTypeSelector(true);
-
-  const selectCampaignType = (type: 'new_leads' | 'followup') => {
-    setSelectedType(type);
-    setShowTypeSelector(false);
-    setForm({ ...form, campaign_type: type });
-    setShowCreateModal(true);
+  const resetForm = () => {
+    setForm(DEFAULT_FORM);
+    setEditingId(null);
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const openCreate = () => setShowTypeSelector(true);
+
+  const selectCampaignType = (type: 'new_leads' | 'followup') => {
+    resetForm();
+    setForm({ ...DEFAULT_FORM, campaign_type: type });
+    setShowTypeSelector(false);
+    setShowFormModal(true);
+  };
+
+  const openEdit = (campaign: Campaign) => {
+    if (campaign.status === 'active') {
+      toast.error('Pause the campaign before editing');
+      return;
+    }
+    setEditingId(campaign.id);
+    setForm(campaignToForm(campaign));
+    setShowFormModal(true);
+  };
+
+  const toggleDay = (day: number) => {
+    setForm((prev) => ({
+      ...prev,
+      schedule_days: prev.schedule_days.includes(day)
+        ? prev.schedule_days.filter((d) => d !== day)
+        : [...prev.schedule_days, day].sort((a, b) => a - b),
+    }));
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const payload = formToPayload(form, {
+      scheduling: canSchedule,
+      customPrompt: canCustomPrompt,
+    });
     try {
-      await campaignApi.create(form);
-      toast.success('Campaign created');
-      setShowCreateModal(false);
-      setForm({ name: '', description: '', campaign_type: 'new_leads', max_calls_per_day: 100, max_retries: 3, calls_per_minute: 2 });
+      if (editingId) {
+        await campaignApi.update(editingId, payload);
+        toast.success('Campaign updated');
+      } else {
+        await campaignApi.create(payload);
+        toast.success('Campaign created');
+      }
+      setShowFormModal(false);
+      resetForm();
       loadCampaigns();
     } catch (err: unknown) {
-      handleApiError(err, 'Failed to create campaign');
+      handleApiError(err, editingId ? 'Failed to update campaign' : 'Failed to create campaign');
     }
   };
 
@@ -74,8 +221,9 @@ export default function Campaigns() {
       await campaignApi.start(id);
       toast.success('Campaign started');
       loadCampaigns();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to start campaign');
+    } catch (err: unknown) {
+      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      toast.error(detail || 'Failed to start campaign');
     }
   };
 
@@ -119,7 +267,7 @@ export default function Campaigns() {
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Campaigns</h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Manage your calling and follow-up campaigns</p>
         </div>
-        <button onClick={openTypeSelector} className="btn-primary flex items-center gap-2">
+        <button onClick={openCreate} className="btn-primary flex items-center gap-2">
           <Plus className="w-4 h-4" /> New Campaign
         </button>
       </div>
@@ -131,101 +279,125 @@ export default function Campaigns() {
         </div>
       ) : (
         <div className="grid gap-4">
-          {campaigns.map((campaign) => (
-            <div key={campaign.id} className="card">
-              <div className="flex items-start justify-between">
-                <div className="flex-1">
-                  <div className="flex items-center gap-3 mb-2">
-                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{campaign.name}</h3>
-                    {campaign.campaign_type === 'followup' ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400">
-                        <MailCheck className="w-3 h-3" /> Follow-up
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
-                        <Phone className="w-3 h-3" /> Cold Calling
-                      </span>
+          {campaigns.map((campaign) => {
+            const scheduleSummary = formatScheduleSummary(campaign.schedule_config);
+            return (
+              <div key={campaign.id} className="card">
+                <div className="flex items-start justify-between">
+                  <div className="flex-1">
+                    <div className="flex items-center gap-3 mb-2 flex-wrap">
+                      <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{campaign.name}</h3>
+                      {campaign.campaign_type === 'followup' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400">
+                          <MailCheck className="w-3 h-3" /> Follow-up
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
+                          <Phone className="w-3 h-3" /> Cold Calling
+                        </span>
+                      )}
+                      <span className={cn('badge', getStatusColor(campaign.status))}>{campaign.status}</span>
+                    </div>
+                    {campaign.description && (
+                      <p className="text-sm text-gray-500 mb-3">{campaign.description}</p>
                     )}
-                    <span className={cn('badge', getStatusColor(campaign.status))}>{campaign.status}</span>
+                    {(scheduleSummary || campaign.agent_prompt_override) && (
+                      <div className="flex flex-wrap gap-3 mb-3 text-xs">
+                        {scheduleSummary && (
+                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-50 text-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+                            <Clock className="w-3 h-3" /> {scheduleSummary}
+                          </span>
+                        )}
+                        {campaign.agent_prompt_override && (
+                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-50 text-indigo-800 dark:bg-indigo-900/20 dark:text-indigo-300">
+                            <Bot className="w-3 h-3" /> Custom AI prompt
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-6 text-sm">
+                      <div>
+                        <span className="text-gray-500">Total Leads:</span>
+                        <span className="ml-1 font-medium text-gray-700">{campaign.total_leads}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500">Calls Made:</span>
+                        <span className="ml-1 font-medium text-gray-700">{campaign.completed_calls}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500">Meetings:</span>
+                        <span className="ml-1 font-medium text-emerald-600">{campaign.meetings_booked}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500">Max/Day:</span>
+                        <span className="ml-1 font-medium text-gray-700">{campaign.max_calls_per_day}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500">Created:</span>
+                        <span className="ml-1 font-medium text-gray-700">{formatDate(campaign.created_at)}</span>
+                      </div>
+                    </div>
                   </div>
-                  {campaign.description && (
-                    <p className="text-sm text-gray-500 mb-3">{campaign.description}</p>
-                  )}
-                  <div className="flex flex-wrap gap-6 text-sm">
-                    <div>
-                      <span className="text-gray-500">Total Leads:</span>
-                      <span className="ml-1 font-medium text-gray-700">{campaign.total_leads}</span>
-                    </div>
-                    <div>
-                      <span className="text-gray-500">Calls Made:</span>
-                      <span className="ml-1 font-medium text-gray-700">{campaign.completed_calls}</span>
-                    </div>
-                    <div>
-                      <span className="text-gray-500">Meetings:</span>
-                      <span className="ml-1 font-medium text-emerald-600">{campaign.meetings_booked}</span>
-                    </div>
-                    <div>
-                      <span className="text-gray-500">Max/Day:</span>
-                      <span className="ml-1 font-medium text-gray-700">{campaign.max_calls_per_day}</span>
-                    </div>
-                    <div>
-                      <span className="text-gray-500">Created:</span>
-                      <span className="ml-1 font-medium text-gray-700">{formatDate(campaign.created_at)}</span>
-                    </div>
+                  <div className="flex items-center gap-1 ml-4">
+                    {campaign.status !== 'active' && (
+                      <button
+                        onClick={() => openEdit(campaign)}
+                        className="p-2 text-gray-600 hover:bg-gray-50 rounded-lg transition-colors"
+                        title="Edit campaign"
+                      >
+                        <Pencil className="w-5 h-5" />
+                      </button>
+                    )}
+                    {(campaign.status === 'draft' || campaign.status === 'paused') && (
+                      <button
+                        onClick={() => handleStart(campaign.id)}
+                        className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors"
+                        title="Start campaign"
+                      >
+                        <Play className="w-5 h-5" />
+                      </button>
+                    )}
+                    {campaign.status === 'active' && (
+                      <button
+                        onClick={() => handlePause(campaign.id)}
+                        className="p-2 text-yellow-600 hover:bg-yellow-50 rounded-lg transition-colors"
+                        title="Pause campaign"
+                      >
+                        <Pause className="w-5 h-5" />
+                      </button>
+                    )}
+                    {campaign.status !== 'active' && (
+                      <button
+                        onClick={() => handleDelete(campaign.id)}
+                        className="p-2 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                        title="Delete campaign"
+                      >
+                        <Trash2 className="w-5 h-5" />
+                      </button>
+                    )}
                   </div>
                 </div>
-                <div className="flex items-center gap-1 ml-4">
-                  {(campaign.status === 'draft' || campaign.status === 'paused') && (
-                    <button
-                      onClick={() => handleStart(campaign.id)}
-                      className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors"
-                      title="Start campaign"
-                    >
-                      <Play className="w-5 h-5" />
-                    </button>
-                  )}
-                  {campaign.status === 'active' && (
-                    <button
-                      onClick={() => handlePause(campaign.id)}
-                      className="p-2 text-yellow-600 hover:bg-yellow-50 rounded-lg transition-colors"
-                      title="Pause campaign"
-                    >
-                      <Pause className="w-5 h-5" />
-                    </button>
-                  )}
-                  {campaign.status !== 'active' && (
-                    <button
-                      onClick={() => handleDelete(campaign.id)}
-                      className="p-2 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
-                      title="Delete campaign"
-                    >
-                      <Trash2 className="w-5 h-5" />
-                    </button>
-                  )}
-                </div>
-              </div>
 
-              {/* Progress bar */}
-              {campaign.total_leads > 0 && (
-                <div className="mt-4">
-                  <div className="flex justify-between text-xs text-gray-500 mb-1">
-                    <span>Progress</span>
-                    <span>{Math.round((campaign.completed_calls / campaign.total_leads) * 100)}%</span>
+                {campaign.total_leads > 0 && (
+                  <div className="mt-4">
+                    <div className="flex justify-between text-xs text-gray-500 mb-1">
+                      <span>Progress</span>
+                      <span>{Math.round((campaign.completed_calls / campaign.total_leads) * 100)}%</span>
+                    </div>
+                    <div className="w-full bg-gray-100 rounded-full h-2">
+                      <div
+                        className="bg-primary-500 h-2 rounded-full transition-all"
+                        style={{ width: `${Math.min(100, (campaign.completed_calls / campaign.total_leads) * 100)}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="w-full bg-gray-100 rounded-full h-2">
-                    <div
-                      className="bg-primary-500 h-2 rounded-full transition-all"
-                      style={{ width: `${Math.min(100, (campaign.completed_calls / campaign.total_leads) * 100)}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          ))}
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {/* Campaign Type Selector Modal */}
       {showTypeSelector && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-white dark:bg-gray-800 rounded-xl shadow-xl w-full max-w-lg p-6">
@@ -260,7 +432,7 @@ export default function Campaigns() {
                 <div className="text-center">
                   <h4 className="font-semibold text-gray-900 dark:text-white">Lead Follow-up</h4>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                    Send follow-up emails to leads you've already called
+                    Send follow-up emails to leads you&apos;ve already called
                   </p>
                 </div>
               </button>
@@ -269,30 +441,27 @@ export default function Campaigns() {
         </div>
       )}
 
-      {/* Create Modal */}
-      {showCreateModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-xl w-full max-w-md p-6">
+      {showFormModal && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-xl w-full max-w-lg p-6 my-8">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-3">
                 <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
-                  {form.campaign_type === 'followup' ? 'New Follow-up Campaign' : 'New Leads Campaign'}
+                  {editingId
+                    ? 'Edit Campaign'
+                    : form.campaign_type === 'followup'
+                      ? 'New Follow-up Campaign'
+                      : 'New Leads Campaign'}
                 </h3>
-                {form.campaign_type === 'followup' ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400">
-                    <MailCheck className="w-3 h-3" /> Follow-up
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
-                    <Phone className="w-3 h-3" /> Calling
-                  </span>
-                )}
               </div>
-              <button onClick={() => setShowCreateModal(false)} className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded">
+              <button
+                onClick={() => { setShowFormModal(false); resetForm(); }}
+                className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
+              >
                 <X className="w-5 h-5 text-gray-500" />
               </button>
             </div>
-            <form onSubmit={handleCreate} className="space-y-3">
+            <form onSubmit={handleSubmit} className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
               <div>
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Campaign Name *</label>
                 <input
@@ -300,7 +469,6 @@ export default function Campaigns() {
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
                   className="input-field"
-                  placeholder={form.campaign_type === 'followup' ? 'Q1 Follow-up Campaign' : 'Q1 Outreach Campaign'}
                   required
                 />
               </div>
@@ -311,18 +479,15 @@ export default function Campaigns() {
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
                   className="input-field"
                   rows={2}
-                  placeholder={form.campaign_type === 'followup' ? 'Follow up with interested leads from last month...' : 'Campaign description...'}
                 />
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    {form.campaign_type === 'followup' ? 'Max Emails/Day' : 'Max Calls/Day'}
-                  </label>
+                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">Max Calls/Day</label>
                   <input
                     type="number"
                     value={form.max_calls_per_day}
-                    onChange={(e) => setForm({ ...form, max_calls_per_day: parseInt(e.target.value) })}
+                    onChange={(e) => setForm({ ...form, max_calls_per_day: parseInt(e.target.value, 10) || 1 })}
                     className="input-field"
                     min={1}
                   />
@@ -332,29 +497,135 @@ export default function Campaigns() {
                   <input
                     type="number"
                     value={form.max_retries}
-                    onChange={(e) => setForm({ ...form, max_retries: parseInt(e.target.value) })}
+                    onChange={(e) => setForm({ ...form, max_retries: parseInt(e.target.value, 10) || 0 })}
                     className="input-field"
                     min={0}
                     max={10}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    {form.campaign_type === 'followup' ? 'Emails/Min' : 'Calls/Min'}
-                  </label>
+                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">Calls/Min</label>
                   <input
                     type="number"
                     value={form.calls_per_minute}
-                    onChange={(e) => setForm({ ...form, calls_per_minute: parseInt(e.target.value) })}
+                    onChange={(e) => setForm({ ...form, calls_per_minute: parseInt(e.target.value, 10) || 1 })}
                     className="input-field"
                     min={1}
                     max={10}
                   />
                 </div>
               </div>
-              <div className="flex gap-2 pt-2">
-                <button type="button" onClick={() => setShowCreateModal(false)} className="btn-secondary flex-1">Cancel</button>
-                <button type="submit" className="btn-primary flex-1">Create Campaign</button>
+
+              {canSchedule && (
+                <div className="rounded-lg border border-gray-200 dark:border-gray-600 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-amber-600" />
+                      <span className="text-sm font-semibold text-gray-900 dark:text-white">Campaign Scheduling</span>
+                    </div>
+                    <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.schedule_enabled}
+                        onChange={(e) => setForm({ ...form, schedule_enabled: e.target.checked })}
+                        className="rounded border-gray-300 text-primary-600"
+                      />
+                      Enable schedule
+                    </label>
+                  </div>
+                  {form.schedule_enabled && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-2">Allowed days</label>
+                        <div className="flex flex-wrap gap-2">
+                          {WEEKDAYS.map((d) => (
+                            <button
+                              key={d.value}
+                              type="button"
+                              onClick={() => toggleDay(d.value)}
+                              className={cn(
+                                'px-3 py-1 rounded-full text-xs font-medium border transition-colors',
+                                form.schedule_days.includes(d.value)
+                                  ? 'bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-900/30 dark:border-amber-600 dark:text-amber-200'
+                                  : 'bg-gray-50 border-gray-200 text-gray-500 dark:bg-gray-700 dark:border-gray-600',
+                              )}
+                            >
+                              {d.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Start hour (0–23)</label>
+                          <input
+                            type="number"
+                            value={form.start_hour}
+                            onChange={(e) => setForm({ ...form, start_hour: parseInt(e.target.value, 10) || 0 })}
+                            className="input-field"
+                            min={0}
+                            max={23}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">End hour (0–23)</label>
+                          <input
+                            type="number"
+                            value={form.end_hour}
+                            onChange={(e) => setForm({ ...form, end_hour: parseInt(e.target.value, 10) || 1 })}
+                            className="input-field"
+                            min={1}
+                            max={24}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Timezone</label>
+                        <select
+                          value={form.timezone}
+                          onChange={(e) => setForm({ ...form, timezone: e.target.value })}
+                          className="input-field"
+                        >
+                          {TIMEZONES.map((tz) => (
+                            <option key={tz} value={tz}>{tz}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {canCustomPrompt && (
+                <div className="rounded-lg border border-gray-200 dark:border-gray-600 p-4 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Bot className="w-4 h-4 text-indigo-600" />
+                    <span className="text-sm font-semibold text-gray-900 dark:text-white">Custom Agent Prompt</span>
+                  </div>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Override the default AI system prompt for calls in this campaign only.
+                  </p>
+                  <textarea
+                    value={form.agent_prompt_override}
+                    onChange={(e) => setForm({ ...form, agent_prompt_override: e.target.value })}
+                    className="input-field font-mono text-sm"
+                    rows={4}
+                    placeholder="e.g. Focus on booking demos. Mention our 30-day trial..."
+                  />
+                </div>
+              )}
+
+              <div className="flex gap-2 pt-2 sticky bottom-0 bg-white dark:bg-gray-800">
+                <button
+                  type="button"
+                  onClick={() => { setShowFormModal(false); resetForm(); }}
+                  className="btn-secondary flex-1"
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn-primary flex-1">
+                  {editingId ? 'Save Changes' : 'Create Campaign'}
+                </button>
               </div>
             </form>
           </div>

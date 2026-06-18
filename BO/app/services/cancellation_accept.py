@@ -103,6 +103,25 @@ def get_tenant_for_appeal(db: Session, appeal: CancellationAppeal) -> Tenant:
     return tenant
 
 
+def tenant_has_revoked_cancellation_access(db: Session, tenant_id) -> bool:
+    """True when admin revoked access and tenant has not re-subscribed."""
+    from app.services.feature_usage_registry import tenant_has_active_paid_plan
+
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if tenant and tenant_has_active_paid_plan(tenant):
+        return False
+    row = (
+        db.query(CancellationAppeal)
+        .filter(
+            CancellationAppeal.tenant_id == tenant_id,
+            CancellationAppeal.status == "accepted",
+            CancellationAppeal.access_revoked_at.isnot(None),
+        )
+        .first()
+    )
+    return row is not None
+
+
 def assert_tenant_has_stripe_subscription(tenant: Tenant) -> Tuple[str, str]:
     cid = (tenant.stripe_customer_id or "").strip()
     sub_id = (tenant.stripe_subscription_id or "").strip()
@@ -185,6 +204,8 @@ def accept_appeal_continue_to_settlement(
     if appeal.status != "pending":
         raise ValueError("Appeal must be pending to continue to settlement")
     _stripe_client()  # fail fast if Stripe not configured
+    tenant = get_tenant_for_appeal(db, appeal)
+    ensure_appeal_cancelled_plan_snapshot(db, appeal, tenant)
     snap = build_settlement_snapshot(db, appeal)
     appeal.status = "settlement"
     appeal.admin_id = admin.id
@@ -194,6 +215,66 @@ def accept_appeal_continue_to_settlement(
     return {"settlement": settlement_public_payload(appeal, snapshot=snap)}
 
 
+def capture_cancelled_plan_fields(tenant: Tenant, db: Optional[Session] = None) -> Dict[str, Optional[str]]:
+    """Snapshot plan slug + display name for appeal history (before tenant downgrade)."""
+    slug = (tenant.subscription_plan or "free").strip() or "free"
+    name: Optional[str] = None
+    snap = tenant.subscription_plan_snapshot
+    if isinstance(snap, dict):
+        raw = (snap.get("plan_name") or "").strip()
+        if raw:
+            name = raw
+    if not name and slug.lower() != "free" and db is not None:
+        try:
+            from app.models.plan import Plan
+
+            plan_row = db.query(Plan).filter(Plan.slug == slug).first()
+            if plan_row and plan_row.name:
+                name = str(plan_row.name).strip() or None
+        except Exception:
+            pass
+    return {"cancelled_subscription_plan": slug, "cancelled_plan_name": name}
+
+
+def ensure_appeal_cancelled_plan_snapshot(db: Session, appeal: CancellationAppeal, tenant: Tenant) -> None:
+    """Backfill frozen plan on appeal if missing (legacy rows or pre-migration)."""
+    if (appeal.cancelled_subscription_plan or "").strip():
+        return
+    fields = capture_cancelled_plan_fields(tenant, db)
+    appeal.cancelled_subscription_plan = fields.get("cancelled_subscription_plan")
+    appeal.cancelled_plan_name = fields.get("cancelled_plan_name")
+    db.add(appeal)
+
+
+def complete_appeal_funds_no_refund(db: Session, appeal: CancellationAppeal) -> Dict[str, Any]:
+    """
+    Step 2 (no refund): mark funds step complete without calling Stripe Refund.create.
+    Does not commit. Idempotent if funds_released_at already set.
+    """
+    if appeal.status != "settlement":
+        raise ValueError("Appeal must be in settlement to complete funds step")
+    if appeal.access_revoked_at:
+        raise ValueError("Access already revoked; cannot change funds step")
+
+    if appeal.funds_released_at:
+        return {
+            "already_done": True,
+            "stripe_refund_id": appeal.stripe_refund_id,
+            "stripe_charge_id": appeal.stripe_charge_id,
+            "refund_amount_cents": appeal.refund_amount_cents,
+        }
+
+    snap = appeal.settlement_remaining_snapshot
+    charge_id = snap.get("stripe_charge_id") if isinstance(snap, dict) else None
+    appeal.funds_released_at = datetime.utcnow()
+    appeal.refund_amount_cents = 0
+    appeal.stripe_refund_id = None
+    if isinstance(charge_id, str) and charge_id.startswith("ch_"):
+        appeal.stripe_charge_id = charge_id
+    db.add(appeal)
+    return {"skipped": True, "reason": "admin_no_refund", "refund_amount_cents": 0}
+
+
 def release_appeal_funds(
     db: Session,
     appeal: CancellationAppeal,
@@ -201,7 +282,7 @@ def release_appeal_funds(
     refund_amount_cents: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    Step 2: refund Stripe charge (or mark complete when nothing refundable). Does not commit.
+    Step 2 (with refund): issue Stripe refund then mark complete. Does not commit.
     Idempotent if funds_released_at already set.
     """
     if appeal.status != "settlement":

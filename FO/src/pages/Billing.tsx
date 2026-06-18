@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
-  Check, Loader2, CreditCard, BarChart3, DollarSign,
-  RefreshCw, Calendar, Package, ShoppingCart, Plus, Zap, Tag,
-  MessageCircle, X,
+  Check, Loader2, CreditCard, Tag,
+  MessageCircle, X, Eye, ClipboardList,
 } from 'lucide-react';
 import { billingApi } from '../services/api';
 import { tenantApi } from '../services/api';
@@ -16,7 +15,8 @@ import { planSlugsEqual, resolveEffectiveSubscriptionPlanSlug } from '../utils/c
 import { FEATURES_CATALOG } from './admin/AdminPackages';
 import PlanPeriodPriceBreakdown from '../components/billing/PlanPeriodPriceBreakdown';
 import { formatLimitWithTerm } from '../utils/planLimitDisplay';
-import { formatVoiceUsageSeconds } from '../utils/voiceUsageDisplay';
+import OrderDetailModal, { type TenantOrderDetail } from '../components/billing/OrderDetailModal';
+import type { TenantBillingOrderRow } from '../types/billingOrders';
 
 interface PlanPromotion {
   id: string;
@@ -49,18 +49,6 @@ interface PlanDisplay {
   promotions?: PlanPromotion[];
 }
 
-interface AddonDisplay {
-  id: string;
-  slug: string;
-  feature_key: string;
-  name: string;
-  description?: string;
-  unit: string;
-  quantity: number;
-  price: number;
-  individual_price?: number;
-}
-
 interface CancelAppealState {
   id: string;
   status: string;
@@ -82,10 +70,11 @@ interface AppealChatMsg {
 export default function Billing() {
   const [tenant, setTenant] = useState<Tenant | null>(null);
   const [plans, setPlans] = useState<PlanDisplay[]>([]);
-  const [addons, setAddons] = useState<AddonDisplay[]>([]);
-  const [usage, setUsage] = useState<any>(null);
-  const [summary, setSummary] = useState<{ spending: number; current_balance: number; auto_renewal: boolean; next_billing_date: string | null } | null>(null);
+  const [orders, setOrders] = useState<TenantBillingOrderRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [viewOrderId, setViewOrderId] = useState<string | null>(null);
+  const [orderDetail, setOrderDetail] = useState<TenantOrderDetail | null>(null);
+  const [loadingOrderDetail, setLoadingOrderDetail] = useState(false);
   const [cancelAppeal, setCancelAppeal] = useState<CancelAppealState | null>(null);
   const [showAppealModal, setShowAppealModal] = useState(false);
   const [appealReasonDraft, setAppealReasonDraft] = useState('');
@@ -95,27 +84,20 @@ export default function Billing() {
   const [chatDraft, setChatDraft] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [loadingChat, setLoadingChat] = useState(false);
-  const [togglingRenewal, setTogglingRenewal] = useState(false);
-  const [buyingAddon, setBuyingAddon] = useState<string | null>(null);
-  const [builderFeatures, setBuilderFeatures] = useState<Set<string>>(new Set());
-  const [showBuilder, setShowBuilder] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [tenantRes, usageRes, summaryRes, plansRes, addonsRes, appealRes] = await Promise.all([
+      const [tenantRes, ordersRes, plansRes, appealRes] = await Promise.all([
         tenantApi.getCurrent(),
-        billingApi.getUsage(),
-        billingApi.getSummary().catch(() => ({ data: null })),
+        billingApi.getOrders().catch(() => ({ data: { rows: [], total: 0 } })),
         fetchBillingPlansCached().catch(() => ({ data: { plans: {} } })),
-        billingApi.getAddons().catch(() => ({ data: [] })),
         billingApi.getCancelAppeal().catch(() => ({ data: { appeal: null } })),
       ]);
       setTenant(tenantRes.data);
-      setUsage(usageRes.data);
-      setSummary(summaryRes.data);
+      setOrders(ordersRes.data?.rows || []);
 
       const plansData = plansRes.data?.plans || {};
       const list: PlanDisplay[] = Object.entries(plansData).map(([slug, p]: [string, any]) => ({
@@ -135,9 +117,8 @@ export default function Billing() {
         feature_limits: p.feature_limits || {},
         promotions: Array.isArray(p.promotions) ? p.promotions : [],
       }));
-      const paidOnly = list.filter((p) => p.id !== 'free');
+      const paidOnly = list.filter((p) => p.price_monthly > 0);
       setPlans(paidOnly.sort((a, b) => a.price_monthly - b.price_monthly));
-      setAddons(addonsRes.data || []);
       setCancelAppeal((appealRes.data?.appeal as CancelAppealState | null) ?? null);
     } catch {
       toast.error('Failed to load billing data');
@@ -174,30 +155,18 @@ export default function Billing() {
     navigate(`/checkout?plan=${encodeURIComponent(planId)}`);
   };
 
-  const handleBuyAddon = async (slug: string) => {
-    setBuyingAddon(slug);
+  const openOrderView = async (orderId: string) => {
+    setViewOrderId(orderId);
+    setOrderDetail(null);
+    setLoadingOrderDetail(true);
     try {
-      const { data } = await billingApi.createAddonCheckout(slug, 1);
-      if (data.checkout_url) window.location.href = data.checkout_url;
-      else toast.error('Addon checkout not available');
-    } catch (err: any) {
-      handleApiError(err, 'Failed to start add-on checkout');
+      const { data } = await billingApi.getOrderDetail(orderId);
+      setOrderDetail(data as TenantOrderDetail);
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to load order details');
+      setViewOrderId(null);
     } finally {
-      setBuyingAddon(null);
-    }
-  };
-
-  const handleToggleAutoRenewal = async (enabled: boolean) => {
-    if (currentPlan === 'free') return;
-    setTogglingRenewal(true);
-    try {
-      await billingApi.setAutoRenewal(enabled);
-      setSummary((s) => s ? { ...s, auto_renewal: enabled } : null);
-      toast.success(enabled ? 'Auto-renewal turned on' : 'Auto-renewal turned off');
-    } catch (err: any) {
-      handleApiError(err, 'Failed to update auto-renewal');
-    } finally {
-      setTogglingRenewal(false);
+      setLoadingOrderDetail(false);
     }
   };
 
@@ -252,20 +221,6 @@ export default function Billing() {
     }
   };
 
-  const toggleBuilderFeature = (key: string) => {
-    setBuilderFeatures((prev) => {
-      const next = new Set(prev);
-      next.has(key) ? next.delete(key) : next.add(key);
-      return next;
-    });
-  };
-
-  // Calculate custom builder price from individual_price of selected features
-  const builderPrice = Array.from(builderFeatures).reduce((sum, key) => {
-    const addon = addons.find((a) => a.feature_key === key && a.individual_price);
-    return sum + (addon?.individual_price ?? 0);
-  }, 0);
-
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[400px] gap-3">
@@ -282,111 +237,80 @@ export default function Billing() {
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Billing</h1>
-        <p className="text-gray-600 dark:text-gray-300 mt-1">Manage your subscription, usage, and add-ons</p>
+        <p className="text-gray-600 dark:text-gray-300 mt-1">Your orders and packages</p>
       </div>
 
-      {/* Summary cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="card">
-          <div className="flex items-center gap-2 mb-2">
-            <DollarSign className="w-5 h-5 text-primary-600" />
-            <h3 className="font-semibold text-gray-900 dark:text-white">Spending</h3>
+      {/* Order history */}
+      <div className="card">
+        <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-1 flex items-center gap-2">
+          <ClipboardList className="w-5 h-5 text-primary-600" /> Your orders
+        </h3>
+        <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+          Every purchase on your account. Open <strong>View</strong> to see package details and usage for that order.
+        </p>
+        {orders.length === 0 ? (
+          <p className="text-sm text-gray-500 dark:text-gray-400 py-6 text-center">No orders yet. Subscribe to a package below.</p>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-700">
+            <table className="min-w-full text-sm">
+              <thead className="bg-gray-50 dark:bg-gray-800/80 text-left text-xs uppercase text-gray-500">
+                <tr>
+                  <th className="px-3 py-2.5">Order #</th>
+                  <th className="px-3 py-2.5">Client</th>
+                  <th className="px-3 py-2.5">Payment</th>
+                  <th className="px-3 py-2.5">Package</th>
+                  <th className="px-3 py-2.5">Status</th>
+                  <th className="px-3 py-2.5 text-right">View</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+                {orders.map((row) => (
+                  <tr key={row.id} className="hover:bg-gray-50/80 dark:hover:bg-gray-800/40">
+                    <td className="px-3 py-2.5 font-mono text-xs text-gray-800 dark:text-gray-200 max-w-[140px] truncate" title={row.order_no}>
+                      {row.order_no}
+                    </td>
+                    <td className="px-3 py-2.5 text-gray-900 dark:text-white">{row.client_name}</td>
+                    <td className="px-3 py-2.5 capitalize text-gray-600 dark:text-gray-300">{row.payment_status}</td>
+                    <td className="px-3 py-2.5 text-gray-900 dark:text-white">{row.package_name}</td>
+                    <td className="px-3 py-2.5">
+                      {(row.package_status || '').toLowerCase() === 'active' ? (
+                        <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
+                          Active
+                        </span>
+                      ) : (row.package_status || '').toLowerCase() === 'suspended' ? (
+                        <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300">
+                          Suspended
+                        </span>
+                      ) : (
+                        <span className="text-xs text-gray-400">—</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => void openOrderView(row.id)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> View
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-          <p className="text-2xl font-bold text-gray-900 dark:text-white">${(summary?.spending ?? 0).toFixed(2)}</p>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Next invoice amount</p>
-        </div>
-        <div className="card">
-          <div className="flex items-center gap-2 mb-2">
-            <CreditCard className="w-5 h-5 text-emerald-600" />
-            <h3 className="font-semibold text-gray-900 dark:text-white">Current Balance</h3>
-          </div>
-          <p className="text-2xl font-bold text-gray-900 dark:text-white">${(summary?.current_balance ?? 0).toFixed(2)}</p>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Account credit</p>
-        </div>
-        <div className="card">
-          <div className="flex items-center justify-between gap-2 mb-2">
-            <div className="flex items-center gap-2">
-              <RefreshCw className="w-5 h-5 text-blue-600" />
-              <h3 className="font-semibold text-gray-900 dark:text-white">Auto-Renewal</h3>
-            </div>
-            {currentPlan !== 'free' && (
-              <button
-                onClick={() => handleToggleAutoRenewal(!summary?.auto_renewal)}
-                disabled={togglingRenewal}
-                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-                  summary?.auto_renewal ? 'bg-primary-600' : 'bg-gray-200 dark:bg-gray-600'
-                }`}
-              >
-                <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition ${summary?.auto_renewal ? 'translate-x-5' : 'translate-x-1'}`} />
-              </button>
-            )}
-          </div>
-          <p className="text-lg font-bold text-gray-900 dark:text-white">{summary?.auto_renewal ? 'On' : 'Off'}</p>
-          {summary?.next_billing_date && (
-            <p className="text-xs text-gray-500 mt-0.5 flex items-center gap-1">
-              <Calendar className="w-3 h-3" /> Next: {summary.next_billing_date}
-            </p>
-          )}
-          {currentPlan === 'free' && <p className="text-xs text-gray-500 mt-1">Subscribe to manage auto-renewal</p>}
-        </div>
+        )}
       </div>
 
-      {/* Current plan & Usage */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="card">
-          <h3 className="font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-            <CreditCard className="w-5 h-5 text-primary-600" /> Current Package
-          </h3>
-          <p className="text-2xl font-bold text-gray-900 dark:text-white capitalize">
-            {plans.find((p) => planSlugsEqual(p.id, currentPlan))?.name || currentPlan}
-          </p>
-          {currentPlan !== 'free' && (() => {
-            const cp = plans.find((p) => planSlugsEqual(p.id, currentPlan));
-            const bpm = cp?.billing_period_months ?? 1;
-            return (
-              <p className="text-sm text-gray-500 mt-1">
-                ${Number(cp?.price_monthly ?? 0).toFixed(2)}
-                {bpm === 1 ? ' / month' : ` every ${bpm} months`} (Stripe)
-              </p>
-            );
-          })()}
-        </div>
-        <div className="card">
-          <h3 className="font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-            <BarChart3 className="w-5 h-5 text-primary-600" /> Usage this month {usage?.month && `(${usage.month})`}
-          </h3>
-          <div className="grid grid-cols-2 gap-4">
-            <div className="p-3 bg-blue-50 dark:bg-blue-900/40 rounded-lg">
-              <p className="text-xs text-blue-600 dark:text-blue-300 font-medium">
-                {usage?.calls?.unit === 'seconds' ? 'Outbound talk time' : 'Calls'}
-              </p>
-              <p className="text-lg font-bold text-blue-900 dark:text-white">
-                {usage?.calls?.unit === 'seconds'
-                  ? formatVoiceUsageSeconds(usage?.calls?.used ?? 0, usage?.calls?.limit ?? 0)
-                  : `${usage?.calls?.used ?? 0} / ${usage?.calls?.limit ?? 0}`}
-              </p>
-            </div>
-            <div className="p-3 bg-emerald-50 dark:bg-emerald-900/40 rounded-lg">
-              <p className="text-xs text-emerald-600 dark:text-emerald-300 font-medium">Documents</p>
-              <p className="text-lg font-bold text-emerald-900 dark:text-white">{usage?.documents?.used ?? 0} / {usage?.documents?.limit ?? 0}</p>
-            </div>
-          </div>
-          {/* Limit warnings */}
-          {(() => {
-            const callPct = usage?.calls?.limit > 0 ? (usage.calls.used / usage.calls.limit) * 100 : 0;
-            if (callPct >= 80) return (
-              <div className="mt-3 p-2.5 bg-amber-50 dark:bg-amber-900/20 rounded-lg flex items-center gap-2">
-                <Zap className="w-4 h-4 text-amber-600 shrink-0" />
-                <p className="text-xs text-amber-700 dark:text-amber-300">
-                  You've used <strong>{callPct.toFixed(0)}%</strong> of your{' '}
-                  {usage?.calls?.unit === 'seconds' ? 'outbound allowance' : 'calls'}. Consider buying a top-up below.
-                </p>
-              </div>
-            );
-            return null;
-          })()}
-        </div>
-      </div>
+      <OrderDetailModal
+        open={viewOrderId != null}
+        loading={loadingOrderDetail}
+        detail={orderDetail}
+        onClose={() => {
+          setViewOrderId(null);
+          setOrderDetail(null);
+        }}
+      />
 
       {/* Cancellation appeal (replaces Stripe customer portal self-serve cancel) */}
       <div className="card">
@@ -636,121 +560,6 @@ export default function Billing() {
           })}
         </div>
       </div>
-
-      {/* Add-ons / Top-up shop */}
-      {addons.length > 0 && (
-        <div className="card">
-          <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-1 flex items-center gap-2">
-            <ShoppingCart className="w-5 h-5 text-primary-600" /> Add-ons &amp; Top-ups
-          </h3>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mb-5">
-            Running low? Buy more calls, messages, leads, or other resources — like buying connects on Upwork.
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {addons.map((a) => {
-              const featureLabel = FEATURES_CATALOG.find((f) => f.key === a.feature_key)?.label || a.feature_key;
-              return (
-                <div key={a.id} className="border border-gray-200 dark:border-gray-700 rounded-xl p-4 flex flex-col gap-3 hover:border-amber-400 dark:hover:border-amber-600 transition-colors">
-                  <div>
-                    <div className="flex items-center gap-2 mb-1">
-                      <Package className="w-4 h-4 text-amber-500" />
-                      <span className="font-semibold text-gray-900 dark:text-white text-sm">{a.name}</span>
-                    </div>
-                    {a.description && <p className="text-xs text-gray-500">{a.description}</p>}
-                    <p className="text-xs text-gray-400 mt-1">{featureLabel}</p>
-                  </div>
-                  <div className="flex items-end justify-between">
-                    <div>
-                      <p className="text-lg font-bold text-gray-900 dark:text-white">${a.price.toFixed(2)}</p>
-                      <p className="text-xs text-gray-500">{a.quantity.toLocaleString()} {a.unit}</p>
-                    </div>
-                    <button
-                      onClick={() => handleBuyAddon(a.slug)}
-                      disabled={buyingAddon !== null}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-medium rounded-lg transition-colors"
-                    >
-                      {buyingAddon === a.slug ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                      {buyingAddon === a.slug ? '...' : 'Buy'}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Custom package builder */}
-      {addons.some((a) => a.individual_price) && (
-        <div className="card">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-xl font-semibold text-gray-900 dark:text-white flex items-center gap-2">
-                <Zap className="w-5 h-5 text-amber-500" /> Build Your Own Package
-              </h3>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
-                Only need specific features? Select them and get a custom price.
-              </p>
-            </div>
-            <button onClick={() => setShowBuilder((v) => !v)} className="btn-secondary text-sm">
-              {showBuilder ? 'Collapse' : 'Customize'}
-            </button>
-          </div>
-
-          {showBuilder && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {addons.filter((a) => a.individual_price).map((a) => {
-                  const isSelected = builderFeatures.has(a.feature_key);
-                  const featureLabel = FEATURES_CATALOG.find((f) => f.key === a.feature_key)?.label || a.feature_key;
-                  return (
-                    <label key={a.feature_key}
-                      className={`flex items-start gap-3 p-3 rounded-xl border-2 cursor-pointer transition-all ${
-                        isSelected
-                          ? 'border-amber-400 bg-amber-50 dark:bg-amber-900/10'
-                          : 'border-gray-200 dark:border-gray-700 hover:border-amber-300 dark:hover:border-amber-700'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => toggleBuilderFeature(a.feature_key)}
-                        className="mt-0.5 w-4 h-4 accent-amber-500"
-                      />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium text-gray-900 dark:text-white">{featureLabel}</p>
-                        <p className="text-xs text-amber-600 dark:text-amber-400 font-semibold mt-0.5">
-                          ${a.individual_price!.toFixed(2)}/mo
-                        </p>
-                        {a.description && <p className="text-xs text-gray-400 mt-0.5">{a.description}</p>}
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-
-              {builderFeatures.size > 0 && (
-                <div className="flex items-center justify-between p-4 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-200 dark:border-amber-700">
-                  <div>
-                    <p className="font-semibold text-gray-900 dark:text-white">
-                      Custom Package — {builderFeatures.size} feature{builderFeatures.size !== 1 ? 's' : ''}
-                    </p>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">
-                      ${builderPrice.toFixed(2)}/month
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => toast('Custom package checkout coming soon!')}
-                    className="btn-primary flex items-center gap-2"
-                  >
-                    <CreditCard className="w-4 h-4" /> Subscribe
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
 
       {showAppealModal && (
         <div
