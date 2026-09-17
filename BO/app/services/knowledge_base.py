@@ -5,7 +5,8 @@ Provides RAG (Retrieval Augmented Generation) capabilities.
 import logging
 from typing import List
 from pinecone import Pinecone, ServerlessSpec
-from openai import OpenAI
+
+from app.utils.openai_client import openai_client
 
 from app.config import get_settings
 from app.schemas.document import KnowledgeBaseResult
@@ -15,6 +16,11 @@ settings = get_settings()
 
 # Embedding dimension - must match your Pinecone index dimension
 EMBEDDING_DIMENSION = 1024
+
+# Chat embed/WhatsApp may query only these KB namespaces (policies/FAQ/store docs).
+# Product SKUs are NEVER vectorized for chat search - catalog uses Redis cache + DB hydrate.
+CHAT_KB_TYPES = frozenset({"chat_support", "ecommerce"})
+BLOCKED_KB_TYPES = frozenset({"catalog", "product_catalog", "products"})
 
 
 class KnowledgeBaseService:
@@ -27,7 +33,7 @@ class KnowledgeBaseService:
             raise ValueError("Knowledge base is not configured. Please contact your administrator.")
 
         self.pc = Pinecone(api_key=settings.PINECONE_API_KEY)
-        self.openai_client = OpenAI(api_key=settings.OPENAI_API_KEY)
+        self.openai_client = openai_client()
         self.index_name = settings.PINECONE_INDEX_NAME
         self._ensure_index()
 
@@ -44,11 +50,23 @@ class KnowledgeBaseService:
             logger.info(f"Created Pinecone index: {self.index_name}")
         self.index = self.pc.Index(self.index_name)
 
-    def _get_namespace(self, tenant_id: str, knowledge_base_type: str = "calling") -> str:
-        """Each tenant has separate namespaces: calling (AI phone calls) and chat_support (embed chatbot)."""
+    def _get_namespace(
+        self,
+        tenant_id: str,
+        knowledge_base_type: str = "calling",
+        chat_project_id: str | None = None,
+        product_project_id: str | None = None,
+    ) -> str:
+        """Separate namespaces per tenant; chat/product projects get isolated KB namespaces."""
         if knowledge_base_type == "chat_support":
+            if chat_project_id:
+                return f"tenant_{tenant_id}_chat_{chat_project_id}"
             return f"tenant_{tenant_id}_chat_support"
-        return f"tenant_{tenant_id}"  # calling (legacy/default)
+        if knowledge_base_type == "ecommerce":
+            if product_project_id:
+                return f"tenant_{tenant_id}_ecommerce_{product_project_id}"
+            return f"tenant_{tenant_id}_ecommerce"
+        return f"tenant_{tenant_id}"
 
     def _generate_embeddings(self, texts: List[str]) -> List[List[float]]:
         """Generate embeddings using OpenAI with dimensions matching Pinecone index."""
@@ -71,12 +89,16 @@ class KnowledgeBaseService:
         chunks: List[str],
         source: str,
         knowledge_base_type: str = "calling",
+        chat_project_id: str | None = None,
+        product_project_id: str | None = None,
     ):
         """Store document chunks with embeddings in Pinecone."""
         if not chunks:
             return
 
-        namespace = self._get_namespace(tenant_id, knowledge_base_type)
+        namespace = self._get_namespace(
+            tenant_id, knowledge_base_type, chat_project_id, product_project_id
+        )
 
         # Generate embeddings
         embeddings = self._generate_embeddings(chunks)
@@ -107,15 +129,57 @@ class KnowledgeBaseService:
             f"in tenant {tenant_id} (namespace: {namespace})"
         )
 
+    @staticmethod
+    def assert_chat_kb_type(knowledge_base_type: str) -> None:
+        """Reject catalog/product vector namespaces - chat product cards come from DB only."""
+        kb_type = (knowledge_base_type or "").strip().lower()
+        if kb_type in BLOCKED_KB_TYPES:
+            raise ValueError(
+                f"Knowledge base type '{knowledge_base_type}' is not allowed for chat. "
+                "Product search uses catalog cache, not Pinecone."
+            )
+
+    def query_for_chat(
+        self,
+        tenant_id: str,
+        query: str,
+        *,
+        top_k: int = 5,
+        knowledge_base_type: str,
+        chat_project_id: str | None = None,
+        product_project_id: str | None = None,
+    ) -> List[KnowledgeBaseResult]:
+        """Query Pinecone for chat policies/FAQ only (chat_support or ecommerce namespaces)."""
+        kb_type = (knowledge_base_type or "").strip().lower()
+        if kb_type not in CHAT_KB_TYPES:
+            raise ValueError(
+                f"Chat KB queries must use one of {sorted(CHAT_KB_TYPES)}, got '{knowledge_base_type}'."
+            )
+        return self.query(
+            tenant_id,
+            query,
+            top_k=top_k,
+            knowledge_base_type=kb_type,
+            chat_project_id=chat_project_id,
+            product_project_id=product_project_id,
+        )
+
     def query(
         self,
         tenant_id: str,
         query: str,
         top_k: int = 5,
         knowledge_base_type: str = "calling",
+        chat_project_id: str | None = None,
+        product_project_id: str | None = None,
     ) -> List[KnowledgeBaseResult]:
         """Query the knowledge base for relevant information."""
-        namespace = self._get_namespace(tenant_id, knowledge_base_type)
+        kb_type = (knowledge_base_type or "").strip().lower()
+        if kb_type in BLOCKED_KB_TYPES:
+            self.assert_chat_kb_type(knowledge_base_type)
+        namespace = self._get_namespace(
+            tenant_id, knowledge_base_type, chat_project_id, product_project_id
+        )
 
         # Generate query embedding
         query_embedding = self._generate_embeddings([query])[0]
@@ -142,9 +206,18 @@ class KnowledgeBaseService:
 
         return formatted
 
-    def delete_document_embeddings(self, tenant_id: str, document_id: str, knowledge_base_type: str = "calling"):
+    def delete_document_embeddings(
+        self,
+        tenant_id: str,
+        document_id: str,
+        knowledge_base_type: str = "calling",
+        chat_project_id: str | None = None,
+        product_project_id: str | None = None,
+    ):
         """Delete all embeddings for a specific document."""
-        namespace = self._get_namespace(tenant_id, knowledge_base_type)
+        namespace = self._get_namespace(
+            tenant_id, knowledge_base_type, chat_project_id, product_project_id
+        )
         try:
             self.index.delete(
                 filter={"document_id": {"$eq": document_id}},

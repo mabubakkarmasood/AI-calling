@@ -4,7 +4,10 @@ import {
 } from 'lucide-react';
 import { adminApi } from '../../services/api';
 import StatusBadge from '../../components/admin/StatusBadge';
+import AdminPagination from '../../components/admin/AdminPagination';
 import toast from 'react-hot-toast';
+
+const PAGE_SIZE = 50;
 
 type TabKey = 'payment' | 'refund';
 
@@ -86,24 +89,51 @@ export default function AdminPaymentLogs() {
   const [paymentRows, setPaymentRows] = useState<PaymentRow[]>([]);
   const [paymentLoading, setPaymentLoading] = useState(false);
   const [paymentSearch, setPaymentSearch] = useState('');
+  const [paymentSearchDebounced, setPaymentSearchDebounced] = useState('');
   const [paymentStatus, setPaymentStatus] = useState<string>('');
   const [paymentTotal, setPaymentTotal] = useState(0);
+  const [paymentPage, setPaymentPage] = useState(1);
   const [stripeWarning, setStripeWarning] = useState(false);
 
   // Refund tab state
   const [refundRows, setRefundRows] = useState<RefundRow[]>([]);
   const [refundLoading, setRefundLoading] = useState(false);
   const [refundSearch, setRefundSearch] = useState('');
+  const [refundSearchDebounced, setRefundSearchDebounced] = useState('');
   const [refundStatus, setRefundStatus] = useState<string>('');
   const [refundTotal, setRefundTotal] = useState(0);
+  const [refundPage, setRefundPage] = useState(1);
   const [refundReasonModal, setRefundReasonModal] = useState<RefundRow | null>(null);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setPaymentSearchDebounced(paymentSearch.trim()), 300);
+    return () => window.clearTimeout(t);
+  }, [paymentSearch]);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setRefundSearchDebounced(refundSearch.trim()), 300);
+    return () => window.clearTimeout(t);
+  }, [refundSearch]);
+
+  useEffect(() => {
+    setPaymentPage(1);
+  }, [paymentStatus, paymentSearchDebounced]);
+
+  useEffect(() => {
+    setRefundPage(1);
+  }, [refundStatus, refundSearchDebounced]);
 
   // Load on tab switch
   useEffect(() => {
     if (tab !== 'payment') return;
     setPaymentLoading(true);
     adminApi
-      .listPayments({ status: paymentStatus || undefined, search: paymentSearch.trim() || undefined, page: 1, page_size: 100 })
+      .listPayments({
+        status: paymentStatus || undefined,
+        search: paymentSearchDebounced || undefined,
+        page: paymentPage,
+        page_size: PAGE_SIZE,
+      })
       .then(({ data }) => {
         setPaymentRows(data.items || []);
         setPaymentTotal(data.total || 0);
@@ -111,20 +141,28 @@ export default function AdminPaymentLogs() {
       })
       .catch(() => toast.error('Failed to load payments'))
       .finally(() => setPaymentLoading(false));
-  }, [tab, paymentStatus, paymentSearch]);
+  }, [tab, paymentStatus, paymentSearchDebounced, paymentPage]);
 
   useEffect(() => {
     if (tab !== 'refund') return;
     setRefundLoading(true);
     adminApi
-      .listRefunds({ status: refundStatus || undefined, search: refundSearch.trim() || undefined, page: 1, page_size: 100 })
+      .listRefunds({
+        status: refundStatus || undefined,
+        search: refundSearchDebounced || undefined,
+        page: refundPage,
+        page_size: PAGE_SIZE,
+      })
       .then(({ data }) => {
         setRefundRows(data.items || []);
         setRefundTotal(data.total || 0);
       })
       .catch(() => toast.error('Failed to load refunds'))
       .finally(() => setRefundLoading(false));
-  }, [tab, refundStatus, refundSearch]);
+  }, [tab, refundStatus, refundSearchDebounced, refundPage]);
+
+  const paymentTotalPages = Math.max(1, Math.ceil(paymentTotal / PAGE_SIZE));
+  const refundTotalPages = Math.max(1, Math.ceil(refundTotal / PAGE_SIZE));
 
   const filterCount = useMemo(() => {
     if (tab === 'payment') return (paymentStatus ? 1 : 0);
@@ -143,7 +181,9 @@ export default function AdminPaymentLogs() {
           </p>
         </div>
         <span className="text-sm text-gray-500 shrink-0">
-          {tab === 'payment' ? `${paymentRows.length} of ${paymentTotal}` : `${refundRows.length} of ${refundTotal}`}
+          {tab === 'payment'
+            ? `${paymentTotal.toLocaleString()} payment${paymentTotal === 1 ? '' : 's'}`
+            : `${refundTotal.toLocaleString()} refund${refundTotal === 1 ? '' : 's'}`}
         </span>
       </div>
 
@@ -271,6 +311,30 @@ export default function AdminPaymentLogs() {
           )}
 
           <div className="flex-1 overflow-x-auto">
+            {tab === 'payment' && !paymentLoading && paymentTotal > 0 && (
+              <div className="px-4 pt-4">
+                <AdminPagination
+                  page={paymentPage}
+                  totalPages={paymentTotalPages}
+                  total={paymentTotal}
+                  pageSize={PAGE_SIZE}
+                  onPageChange={setPaymentPage}
+                  loading={paymentLoading}
+                />
+              </div>
+            )}
+            {tab === 'refund' && !refundLoading && refundTotal > 0 && (
+              <div className="px-4 pt-4">
+                <AdminPagination
+                  page={refundPage}
+                  totalPages={refundTotalPages}
+                  total={refundTotal}
+                  pageSize={PAGE_SIZE}
+                  onPageChange={setRefundPage}
+                  loading={refundLoading}
+                />
+              </div>
+            )}
             {tab === 'payment' ? (
               <table className="w-full text-sm">
                 <thead>

@@ -1,14 +1,27 @@
 import { useState, useEffect } from 'react';
-import { Phone, CheckCircle, XCircle, Loader2, Send, Wifi, WifiOff } from 'lucide-react';
+import { useOutletContext, useParams } from 'react-router-dom';
+import { Phone, CheckCircle, XCircle, Loader2, Send, Wifi, WifiOff, BookOpen } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { whatsappApi } from '../services/api';
+import type { ChatProjectOutletContext } from './chat/ChatProjectLayout';
+import WhatsAppSetupGuideModal from '../components/chat/WhatsAppSetupGuideModal';
 
 interface WAStatus {
   enabled: boolean;
   configured: boolean;
   phone_number_id: string;
   business_account_id: string;
+  embed_welcome_template?: string;
+  embed_welcome_template_language?: string;
+  webhook_verify_token?: string;
 }
+
+/** Must match Meta template body; {{1}} = company name filled by Khuruf on embed send. */
+const EMBED_WELCOME_TEMPLATE_BODY =
+  'Hi! Welcome to {{1}}. Reply to this message to browse our product catalog and chat with our AI assistant.';
+
+const DEFAULT_EMBED_TEMPLATE_NAME = 'embed_catalog_welcome';
+const DEFAULT_EMBED_TEMPLATE_LANGUAGE = 'en';
 
 interface TestResult {
   status: string;
@@ -19,6 +32,9 @@ interface TestResult {
 }
 
 export default function WhatsAppSettings() {
+  const { projectId } = useParams<{ projectId?: string }>();
+  const outlet = useOutletContext<ChatProjectOutletContext | undefined>();
+  const chatProjectId = projectId || outlet?.project?.id;
   const [status, setStatus] = useState<WAStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -30,18 +46,18 @@ export default function WhatsAppSettings() {
   const [businessAccountId, setBusinessAccountId] = useState('');
   const [enabled, setEnabled] = useState(false);
 
-  // Test send
   const [testPhone, setTestPhone] = useState('');
   const [testMsg, setTestMsg] = useState('');
   const [sendingTest, setSendingTest] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   useEffect(() => {
     loadStatus();
-  }, []);
+  }, [chatProjectId]);
 
   const loadStatus = async () => {
     try {
-      const { data } = await whatsappApi.getStatus();
+      const { data } = await whatsappApi.getStatus(chatProjectId);
       setStatus(data);
       setPhoneNumberId(data.phone_number_id || '');
       setBusinessAccountId(data.business_account_id || '');
@@ -61,6 +77,7 @@ export default function WhatsAppSettings() {
         whatsapp_access_token: accessToken || undefined,
         whatsapp_business_account_id: businessAccountId,
         whatsapp_enabled: enabled,
+        chat_project_id: chatProjectId,
       });
       toast.success('WhatsApp configuration saved');
       setAccessToken('');
@@ -76,7 +93,7 @@ export default function WhatsAppSettings() {
     setTesting(true);
     setTestResult(null);
     try {
-      const { data } = await whatsappApi.testConnection();
+      const { data } = await whatsappApi.testConnection(chatProjectId);
       setTestResult(data);
     } catch {
       setTestResult({ status: 'error', detail: 'Connection test failed' });
@@ -89,9 +106,8 @@ export default function WhatsAppSettings() {
     if (!testPhone.trim() || !testMsg.trim()) return;
     setSendingTest(true);
     try {
-      await whatsappApi.sendMessage({ to: testPhone.trim(), message: testMsg.trim() });
-      toast.success('Test message sent!');
-      setTestMsg('');
+      await whatsappApi.sendMessage({ to: testPhone, message: testMsg, chat_project_id: chatProjectId });
+      toast.success('Test message sent');
     } catch {
       toast.error('Failed to send test message');
     } finally {
@@ -99,182 +115,112 @@ export default function WhatsAppSettings() {
     }
   };
 
+  const apiBase = import.meta.env.VITE_API_URL || '/api';
+  const webhookUrl = apiBase.startsWith('http')
+    ? `${apiBase.replace(/\/api\/?$/, '')}/api/whatsapp/webhook`
+    : `${typeof window !== 'undefined' ? window.location.origin : ''}/api/whatsapp/webhook`;
+
+  const embedTemplateName = status?.embed_welcome_template || DEFAULT_EMBED_TEMPLATE_NAME;
+  const embedTemplateLanguage = status?.embed_welcome_template_language || DEFAULT_EMBED_TEMPLATE_LANGUAGE;
+
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <Loader2 className="w-8 h-8 animate-spin text-gray-400" />
+      <div className="flex justify-center py-16">
+        <Loader2 className="w-10 h-10 animate-spin text-primary-500" />
       </div>
     );
   }
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">WhatsApp Integration</h1>
-        <p className="text-gray-500 dark:text-gray-400 mt-1">Connect your WhatsApp Business API to chat with visitors.</p>
-      </div>
-
-      {/* Status Banner */}
-      <div className={`flex items-center gap-3 p-4 rounded-xl border ${status?.configured ? 'bg-emerald-50 dark:bg-emerald-900/20 border-emerald-200 dark:border-emerald-800' : 'bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800'}`}>
-        {status?.configured ? (
-          <>
-            <Wifi className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-            <div>
-              <p className="font-medium text-emerald-800 dark:text-emerald-300">WhatsApp Connected</p>
-              <p className="text-sm text-emerald-600 dark:text-emerald-400">{status.enabled ? 'Enabled in embed widget' : 'Connected but disabled in widget'}</p>
-            </div>
-          </>
-        ) : (
-          <>
-            <WifiOff className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-            <div>
-              <p className="font-medium text-amber-800 dark:text-amber-300">WhatsApp Not Configured</p>
-              <p className="text-sm text-amber-600 dark:text-amber-400">Enter your WhatsApp Business API credentials below.</p>
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* Configuration Form */}
-      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 space-y-4">
-        <h2 className="text-lg font-semibold text-gray-900 dark:text-white">API Configuration</h2>
-
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Phone Number ID</label>
-          <input
-            type="text"
-            value={phoneNumberId}
-            onChange={(e) => setPhoneNumberId(e.target.value)}
-            placeholder="e.g., 123456789012345"
-            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm"
-          />
-          <p className="text-xs text-gray-500 mt-1">Found in Meta Business Suite &gt; WhatsApp &gt; API Setup</p>
-        </div>
-
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Permanent Access Token</label>
-          <input
-            type="password"
-            value={accessToken}
-            onChange={(e) => setAccessToken(e.target.value)}
-            placeholder={status?.configured ? '••••••••  (leave blank to keep existing)' : 'Enter your access token'}
-            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm"
-          />
-        </div>
-
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Business Account ID</label>
-          <input
-            type="text"
-            value={businessAccountId}
-            onChange={(e) => setBusinessAccountId(e.target.value)}
-            placeholder="e.g., 987654321098765"
-            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm"
-          />
-        </div>
-
-        <div className="flex items-center gap-3 pt-2">
-          <label className="relative inline-flex items-center cursor-pointer">
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(e) => setEnabled(e.target.checked)}
-              className="sr-only peer"
-            />
-            <div className="w-11 h-6 bg-gray-300 dark:bg-gray-600 peer-checked:bg-emerald-500 rounded-full peer peer-focus:ring-2 peer-focus:ring-emerald-300 after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-full" />
-          </label>
-          <span className="text-sm text-gray-700 dark:text-gray-300">Enable WhatsApp in embed widget</span>
-        </div>
-
-        <div className="flex gap-3 pt-2">
-          <button
-            onClick={saveConfig}
-            disabled={saving}
-            className="px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50 text-sm font-medium flex items-center gap-2"
-          >
-            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-            Save Configuration
-          </button>
-          {status?.configured && (
+    <div className="space-y-6">
+      {chatProjectId && outlet?.project && (
+        <p className="text-sm text-gray-500">
+          WhatsApp settings for <strong>{outlet.project.company_name}</strong> — isolated from other chat agents.
+        </p>
+      )}
+      <div className="card">
+        <div className="flex items-start gap-3 mb-6 flex-wrap">
+          <Phone className="w-6 h-6 text-green-600 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-[12rem]">
+            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">WhatsApp Business</h2>
+            <p className="text-sm text-gray-500">Connect Meta WhatsApp Business API for this agent.</p>
+          </div>
+          <div className="ml-auto flex items-center gap-2 flex-wrap justify-end">
             <button
-              onClick={testConnection}
-              disabled={testing}
-              className="px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50 text-sm font-medium flex items-center gap-2"
+              type="button"
+              onClick={() => setGuideOpen(true)}
+              className="btn-secondary flex items-center gap-2 text-sm py-2"
             >
-              {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
-              Test Connection
+              <BookOpen className="w-4 h-4 shrink-0" />
+              WhatsApp setup guide
             </button>
-          )}
-        </div>
-
-        {testResult && (
-          <div className={`mt-4 p-3 rounded-lg border text-sm ${testResult.status === 'connected' ? 'bg-emerald-50 dark:bg-emerald-900/20 border-emerald-200 dark:border-emerald-800' : 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800'}`}>
-            {testResult.status === 'connected' ? (
-              <div className="space-y-1">
-                <p className="font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
-                  <CheckCircle className="w-4 h-4" /> Connected
-                </p>
-                {testResult.verified_name && <p className="text-emerald-600 dark:text-emerald-400">Name: {testResult.verified_name}</p>}
-                {testResult.phone_number && <p className="text-emerald-600 dark:text-emerald-400">Phone: {testResult.phone_number}</p>}
-                {testResult.quality_rating && <p className="text-emerald-600 dark:text-emerald-400">Quality: {testResult.quality_rating}</p>}
-              </div>
+            {status?.configured ? (
+              <span className="flex items-center gap-1 text-sm text-green-600 whitespace-nowrap">
+                <CheckCircle className="w-4 h-4" /> Configured
+              </span>
             ) : (
-              <p className="font-medium text-red-700 dark:text-red-300 flex items-center gap-2">
-                <XCircle className="w-4 h-4" /> {testResult.detail || 'Connection failed'}
-              </p>
+              <span className="flex items-center gap-1 text-sm text-gray-400 whitespace-nowrap">
+                <XCircle className="w-4 h-4" /> Not configured
+              </span>
             )}
           </div>
-        )}
+        </div>
+
+        <WhatsAppSetupGuideModal
+          open={guideOpen}
+          onClose={() => setGuideOpen(false)}
+          webhookUrl={webhookUrl}
+          webhookVerifyToken={status?.webhook_verify_token || ''}
+          embedTemplateName={embedTemplateName}
+          embedTemplateLanguage={embedTemplateLanguage}
+          embedTemplateBody={EMBED_WELCOME_TEMPLATE_BODY}
+        />
+
+        <div className="space-y-4">
+          <div>
+            <label className="block text-sm font-medium mb-1">Phone Number ID</label>
+            <input className="input-field font-mono text-sm" value={phoneNumberId} onChange={(e) => setPhoneNumberId(e.target.value)} placeholder="From Meta Developer Console" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-1">Access Token</label>
+            <input type="password" className="input-field font-mono text-sm" value={accessToken} onChange={(e) => setAccessToken(e.target.value)} placeholder={status?.configured ? 'Leave blank to keep existing' : 'Permanent token'} />
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-1">Business Account ID</label>
+            <input className="input-field font-mono text-sm" value={businessAccountId} onChange={(e) => setBusinessAccountId(e.target.value)} />
+          </div>
+
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="rounded" />
+            <span className="text-sm">Enable WhatsApp for {chatProjectId ? 'this project' : 'tenant'}</span>
+          </label>
+          <div className="flex gap-3 flex-wrap">
+            <button type="button" onClick={saveConfig} disabled={saving} className="btn-primary">{saving ? 'Saving...' : 'Save configuration'}</button>
+            <button type="button" onClick={testConnection} disabled={testing} className="btn-secondary flex items-center gap-2">
+              {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
+              Test connection
+            </button>
+          </div>
+          {testResult && (
+            <div className={`p-3 rounded-lg text-sm ${testResult.status === 'connected' ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-800'}`}>
+              {testResult.status === 'connected' ? (
+                <span className="flex items-center gap-2"><Wifi className="w-4 h-4" /> Connected: {testResult.phone_number} ({testResult.verified_name})</span>
+              ) : (
+                <span className="flex items-center gap-2"><WifiOff className="w-4 h-4" /> {testResult.detail || 'Error'}</span>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Send Test Message */}
-      {status?.configured && status?.enabled && (
-        <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 space-y-4">
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Send Test Message</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Phone Number</label>
-              <input
-                type="tel"
-                value={testPhone}
-                onChange={(e) => setTestPhone(e.target.value)}
-                placeholder="+1234567890"
-                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Message</label>
-              <input
-                type="text"
-                value={testMsg}
-                onChange={(e) => setTestMsg(e.target.value)}
-                placeholder="Hello from AI Caller!"
-                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm"
-              />
-            </div>
-          </div>
-          <button
-            onClick={sendTestMessage}
-            disabled={sendingTest || !testPhone.trim() || !testMsg.trim()}
-            className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 text-sm font-medium flex items-center gap-2"
-          >
-            {sendingTest ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            Send Test
-          </button>
+      <div className="card">
+        <h3 className="font-semibold mb-3 flex items-center gap-2"><Send className="w-4 h-4" /> Send test message</h3>
+        <p className="text-xs text-gray-500 mb-3">Sends a one-way text. Reply from your phone to test AI auto-replies (webhook must be configured).</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <input className="input-field" placeholder="+1234567890" value={testPhone} onChange={(e) => setTestPhone(e.target.value)} />
+          <input className="input-field" placeholder="Message" value={testMsg} onChange={(e) => setTestMsg(e.target.value)} />
         </div>
-      )}
-
-      {/* Instructions */}
-      <div className="bg-gray-50 dark:bg-gray-800/50 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
-        <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">Setup Guide</h3>
-        <ol className="space-y-2 text-sm text-gray-600 dark:text-gray-400 list-decimal list-inside">
-          <li>Create a Meta Business account at <span className="font-mono text-xs">business.facebook.com</span></li>
-          <li>Set up WhatsApp Business API in Meta Business Suite</li>
-          <li>Get your Phone Number ID and generate a permanent access token</li>
-          <li>Paste credentials above and save</li>
-          <li>Enable WhatsApp in the embed widget toggle</li>
-          <li>Visitors can now enter their number in your chat widget to continue on WhatsApp</li>
-        </ol>
+        <button type="button" onClick={sendTestMessage} disabled={sendingTest} className="btn-secondary mt-3">{sendingTest ? 'Sending...' : 'Send test'}</button>
       </div>
     </div>
   );

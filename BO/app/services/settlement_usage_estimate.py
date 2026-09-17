@@ -476,7 +476,7 @@ def build_usage_log_mirror_for_settlement(
     settlement_charge_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Same economics as Admin → Usage log detail: frozen plan + ``package_pool_estimate``
+    Same economics as Admin -> Usage log detail: frozen plan + ``package_pool_estimate``
     and footer Σ used / Σ remaining (package sell pool proration).
     """
     from app.api.admin.billing import plan_purchased_usage_for_tenant

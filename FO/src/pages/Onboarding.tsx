@@ -22,7 +22,7 @@ export default function Onboarding() {
 
   useEffect(() => {
     if (hasMainAppAccess(user ?? undefined)) {
-      navigate('/', { replace: true });
+      navigate('/app', { replace: true });
       return;
     }
 
@@ -34,7 +34,7 @@ export default function Onboarding() {
           const { data: me } = await authApi.getMe();
           if (me) updateUser(me as User);
           if (hasMainAppAccess(me as User | undefined)) {
-            navigate('/', { replace: true });
+            navigate('/app', { replace: true });
             return;
           }
         } catch {

@@ -19,7 +19,7 @@ AGENT_FEATURE_KEYS: Tuple[str, ...] = tuple(PRESET_TO_AGENT_FEATURE.values())
 
 AGENT_FEATURE_KEY_SET: FrozenSet[str] = frozenset(AGENT_FEATURE_KEYS)
 
-# (feature_key, label, description, preset_id) — mirrors agent_voices.py personas
+# (feature_key, label, description, preset_id) - mirrors agent_voices.py personas
 AGENT_MODULE_CATALOG: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "agent_marketing_pro",

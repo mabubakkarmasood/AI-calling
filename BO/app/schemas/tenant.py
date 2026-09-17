@@ -20,6 +20,7 @@ class TenantResponse(BaseModel):
     embed_color: Optional[str] = None
     embed_template: Optional[str] = None
     embed_agent_name: Optional[str] = None
+    embed_avatar: Optional[str] = None
     company_description: Optional[str] = None
     contact_phone: Optional[str] = None
     billing_address_line1: Optional[str] = None
@@ -28,6 +29,9 @@ class TenantResponse(BaseModel):
     billing_address_postal_code: Optional[str] = None
     billing_address_country: Optional[str] = None
     product_display_country: Optional[str] = None
+    store_currency: Optional[str] = None
+    store_timezone: Optional[str] = None
+    store_language: Optional[str] = None
     agent_voice_preset: Optional[str] = None
     agent_system_prompt: Optional[str] = None
     agent_name: Optional[str] = None
@@ -59,6 +63,9 @@ class TenantUpdate(BaseModel):
     billing_address_postal_code: Optional[str] = None
     billing_address_country: Optional[str] = None
     product_display_country: Optional[str] = None
+    store_currency: Optional[str] = None
+    store_timezone: Optional[str] = None
+    store_language: Optional[str] = None
     google_sheet_id: Optional[str] = None
     google_sheet_name: Optional[str] = None
     google_sheet_calls_id: Optional[str] = None
@@ -69,6 +76,7 @@ class TenantUpdate(BaseModel):
     embed_color: Optional[str] = None
     embed_template: Optional[str] = None
     embed_agent_name: Optional[str] = None
+    embed_avatar: Optional[str] = None
     google_client_id: Optional[str] = None  # Customer's own Google OAuth Client ID
     google_client_secret: Optional[str] = None  # Customer's own Google OAuth Client Secret
     zoho_client_id: Optional[str] = None  # Customer's own Zoho OAuth Client ID

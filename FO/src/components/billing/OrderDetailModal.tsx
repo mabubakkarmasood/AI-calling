@@ -1,3 +1,4 @@
+import { type ReactNode } from 'react';
 import { Loader2, X } from 'lucide-react';
 import {
   catalogLabel,
@@ -8,15 +9,24 @@ import {
 } from '../../pages/admin/adminPlanUsageHelpers';
 
 export interface TenantOrderDetail {
+  order_type?: 'addon' | 'subscription' | string;
   client?: { display_name?: string };
   order: {
+    id?: string;
     order_no?: string;
     package_name?: string;
+    addon_name?: string;
+    addon_slug?: string;
+    feature_key?: string;
+    credit_amount?: number;
+    pack_quantity?: number;
+    unit?: string;
     occurred_at?: string | null;
     amount_usd?: number | null;
     payment_status?: string;
     package_status?: string;
     ended_at?: string | null;
+    stripe_session_id?: string | null;
   };
   pricing_at_purchase?: {
     billing_period_months?: number | null;
@@ -33,7 +43,7 @@ export interface TenantOrderDetail {
     builder_line_items?: BuilderLineSnap[];
     feature_limits?: Record<string, { value: number; unit: string }>;
   };
-  current_usage: CurrentUsageRow;
+  current_usage?: CurrentUsageRow;
 }
 
 interface OrderDetailModalProps {
@@ -71,9 +81,27 @@ function statusBadge(status: string | undefined) {
   return <span className="text-xs text-gray-400">—</span>;
 }
 
+function DetailField({
+  label,
+  children,
+  className = '',
+}: {
+  label: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`min-w-0 ${className}`}>
+      <p className="text-xs text-gray-500 dark:text-gray-400 mb-0.5">{label}</p>
+      <div className="text-sm font-medium text-gray-900 dark:text-white break-words">{children}</div>
+    </div>
+  );
+}
+
 export default function OrderDetailModal({ open, loading, detail, onClose }: OrderDetailModalProps) {
   if (!open) return null;
 
+  const isAddon = detail?.order_type === 'addon' || Boolean(detail?.order?.addon_name);
   const plan = detail?.plan || {};
   const purchased = detail?.purchased || {};
   const featureLimits = purchased.feature_limits || plan.feature_limits || {};
@@ -87,6 +115,11 @@ export default function OrderDetailModal({ open, loading, detail, onClose }: Ord
     max_documents: plan.max_documents ?? 0,
   };
   const cu = detail?.current_usage;
+  const title = isAddon ? 'Add-on order details' : 'Order details';
+  const subtitle =
+    detail?.order?.package_name ||
+    detail?.order?.addon_name ||
+    (isAddon ? 'One-time add-on purchase' : undefined);
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4 bg-black/50" onClick={onClose}>
@@ -95,13 +128,11 @@ export default function OrderDetailModal({ open, loading, detail, onClose }: Ord
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800 flex justify-between items-start gap-3 shrink-0">
-          <div>
-            <h2 className="font-semibold text-gray-900 dark:text-white">Order details</h2>
-            {detail?.order?.package_name && (
-              <p className="text-sm text-gray-500 mt-0.5">{detail.order.package_name}</p>
-            )}
+          <div className="min-w-0">
+            <h2 className="font-semibold text-gray-900 dark:text-white">{title}</h2>
+            {subtitle && <p className="text-sm text-gray-500 mt-0.5 truncate">{subtitle}</p>}
           </div>
-          <button type="button" onClick={onClose} className="p-1 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200">
+          <button type="button" onClick={onClose} className="p-1 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 shrink-0">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -114,40 +145,64 @@ export default function OrderDetailModal({ open, loading, detail, onClose }: Ord
           )}
           {!loading && detail && (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm">
-                <div>
-                  <p className="text-xs text-gray-500">Order #</p>
-                  <p className="font-medium text-gray-900 dark:text-white">{detail.order.order_no || '—'}</p>
+              <div className="space-y-3">
+                <DetailField label="Order #">
+                  <span className="font-mono text-xs break-all">{detail.order.order_no || '—'}</span>
+                </DetailField>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <DetailField label="Date">{fmtDate(detail.order.occurred_at)}</DetailField>
+                  <DetailField label="Amount">
+                    {detail.order.amount_usd != null ? `$${detail.order.amount_usd.toFixed(2)} USD` : '—'}
+                  </DetailField>
+                  <DetailField label="Payment">
+                    <span className="capitalize">{detail.order.payment_status || '—'}</span>
+                  </DetailField>
+                  {!isAddon && (
+                    <DetailField label="Package status">{statusBadge(detail.order.package_status)}</DetailField>
+                  )}
+                  {detail.client?.display_name && (
+                    <DetailField label="Client">{detail.client.display_name}</DetailField>
+                  )}
                 </div>
-                <div>
-                  <p className="text-xs text-gray-500">Date</p>
-                  <p className="font-medium text-gray-900 dark:text-white">{fmtDate(detail.order.occurred_at)}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-gray-500">Amount</p>
-                  <p className="font-medium text-gray-900 dark:text-white">
-                    {detail.order.amount_usd != null ? `$${detail.order.amount_usd.toFixed(2)}` : '—'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs text-gray-500">Payment</p>
-                  <p className="font-medium capitalize text-gray-900 dark:text-white">
-                    {detail.order.payment_status || '—'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs text-gray-500">Package status</p>
-                  <div className="mt-0.5">{statusBadge(detail.order.package_status)}</div>
-                </div>
-                {detail.client?.display_name && (
-                  <div>
-                    <p className="text-xs text-gray-500">Client</p>
-                    <p className="font-medium text-gray-900 dark:text-white">{detail.client.display_name}</p>
-                  </div>
+
+                {detail.order.stripe_session_id && (
+                  <DetailField label="Stripe reference">
+                    <span className="font-mono text-[11px] break-all text-gray-600 dark:text-gray-300">
+                      {detail.order.stripe_session_id}
+                    </span>
+                  </DetailField>
                 )}
               </div>
 
-              {cu && features.length > 0 && (
+              {isAddon && (
+                <div className="rounded-xl border border-violet-200 dark:border-violet-800/60 bg-violet-50/40 dark:bg-violet-950/20 p-4 space-y-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-violet-700 dark:text-violet-300">
+                    Add-on pack
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                    <DetailField label="Pack name">{detail.order.addon_name || '—'}</DetailField>
+                    <DetailField label="Slug">
+                      <span className="font-mono text-xs">{detail.order.addon_slug || '—'}</span>
+                    </DetailField>
+                    <DetailField label="Credits granted">
+                      <span className="text-emerald-700 dark:text-emerald-300">
+                        +{(detail.order.credit_amount ?? 0).toLocaleString()} {detail.order.unit || 'units'}
+                      </span>
+                    </DetailField>
+                    {detail.order.feature_key && (
+                      <DetailField label="Module">
+                        <span className="font-mono text-xs">{detail.order.feature_key}</span>
+                      </DetailField>
+                    )}
+                  </div>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Credits were added to your add-on balance on this subscription. Track usage on the Usage page.
+                  </p>
+                </div>
+              )}
+
+              {!isAddon && cu && features.length > 0 && (
                 <div>
                   <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-2">Features &amp; usage</h3>
                   <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-700">

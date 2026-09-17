@@ -1,0 +1,145 @@
+{
+  "source": "ChatGPT Image Sep 16, 2026, 03_34_01 PM.png",
+  "canvas": {
+    "width": 1254,
+    "height": 1254
+  },
+  "coordinate_system": "SVG/image pixels; anatomical right = viewer-left",
+  "parts": {
+    "head": {
+      "file": "head.png",
+      "x": 562,
+      "y": 4,
+      "width": 144,
+      "height": 215,
+      "pivot_global": { "x": 635, "y": 192 },
+      "pivot_local": { "x": 73, "y": 188 }
+    },
+    "neck": {
+      "file": "neck.png",
+      "x": 557,
+      "y": 152,
+      "width": 157,
+      "height": 112,
+      "pivot_global": { "x": 635, "y": 222 },
+      "pivot_local": { "x": 78, "y": 70 }
+    },
+    "torso": {
+      "file": "torso.png",
+      "x": 438,
+      "y": 192,
+      "width": 389,
+      "height": 497,
+      "pivot_global": { "x": 635, "y": 485 },
+      "pivot_local": { "x": 197, "y": 293 }
+    },
+    "arm-right-upper": {
+      "file": "arm-right-upper.png",
+      "x": 420,
+      "y": 204,
+      "width": 129,
+      "height": 320,
+      "pivot_global": { "x": 490, "y": 255 },
+      "pivot_local": { "x": 70, "y": 51 }
+    },
+    "arm-right-lower": {
+      "file": "arm-right-lower.png",
+      "x": 377,
+      "y": 417,
+      "width": 122,
+      "height": 218,
+      "pivot_global": { "x": 455, "y": 455 },
+      "pivot_local": { "x": 78, "y": 38 }
+    },
+    "hand-right": {
+      "file": "hand-right.png",
+      "x": 322,
+      "y": 537,
+      "width": 129,
+      "height": 183,
+      "pivot_global": { "x": 413, "y": 590 },
+      "pivot_local": { "x": 91, "y": 53 }
+    },
+    "arm-left-upper": {
+      "file": "arm-left-upper.png",
+      "x": 713,
+      "y": 216,
+      "width": 145,
+      "height": 328,
+      "pivot_global": { "x": 775, "y": 255 },
+      "pivot_local": { "x": 62, "y": 39 }
+    },
+    "arm-left-lower": {
+      "file": "arm-left-lower.png",
+      "x": 792,
+      "y": 437,
+      "width": 98,
+      "height": 227,
+      "pivot_global": { "x": 825, "y": 475 },
+      "pivot_local": { "x": 33, "y": 38 }
+    },
+    "hand-left": {
+      "file": "hand-left.png",
+      "x": 819,
+      "y": 587,
+      "width": 96,
+      "height": 177,
+      "pivot_global": { "x": 856, "y": 622 },
+      "pivot_local": { "x": 37, "y": 35 }
+    },
+    "leg-right-upper": {
+      "file": "leg-right-upper.png",
+      "x": 484,
+      "y": 552,
+      "width": 165,
+      "height": 337,
+      "pivot_global": { "x": 575, "y": 620 },
+      "pivot_local": { "x": 91, "y": 68 }
+    },
+    "leg-right-lower": {
+      "file": "leg-right-lower.png",
+      "x": 489,
+      "y": 777,
+      "width": 121,
+      "height": 372,
+      "pivot_global": { "x": 555, "y": 830 },
+      "pivot_local": { "x": 66, "y": 53 }
+    },
+    "foot-right": {
+      "file": "foot-right.png",
+      "x": 501,
+      "y": 1068,
+      "width": 111,
+      "height": 186,
+      "pivot_global": { "x": 555, "y": 1115 },
+      "pivot_local": { "x": 54, "y": 47 }
+    },
+    "leg-left-upper": {
+      "file": "leg-left-upper.png",
+      "x": 597,
+      "y": 552,
+      "width": 174,
+      "height": 372,
+      "pivot_global": { "x": 690, "y": 620 },
+      "pivot_local": { "x": 93, "y": 68 }
+    },
+    "leg-left-lower": {
+      "file": "leg-left-lower.png",
+      "x": 621,
+      "y": 817,
+      "width": 121,
+      "height": 342,
+      "pivot_global": { "x": 680, "y": 855 },
+      "pivot_local": { "x": 59, "y": 38 }
+    },
+    "foot-left": {
+      "file": "foot-left.png",
+      "x": 613,
+      "y": 1081,
+      "width": 97,
+      "height": 162,
+      "pivot_global": { "x": 665, "y": 1125 },
+      "pivot_local": { "x": 52, "y": 44 }
+    }
+  }
+}

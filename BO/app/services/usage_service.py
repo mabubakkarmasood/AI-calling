@@ -1,5 +1,5 @@
 """
-Usage tracking facade — delegates to FeatureUsageRegistry (single source of truth).
+Usage tracking facade - delegates to FeatureUsageRegistry (single source of truth).
 
 Legacy callers import UsageService; all measure/limit/increment paths use the registry.
 """

@@ -42,6 +42,11 @@ api.interceptors.response.use(
     const originalRequest = error.config;
     const isAuthRoute = originalRequest?.url?.includes('/auth/login')
       || originalRequest?.url?.includes('/auth/register')
+      || originalRequest?.url?.includes('/auth/complete-registration')
+      || originalRequest?.url?.includes('/auth/send-verification-code')
+      || originalRequest?.url?.includes('/auth/verify-code')
+      || originalRequest?.url?.includes('/auth/forgot-password')
+      || originalRequest?.url?.includes('/auth/reset-password')
       || originalRequest?.url?.includes('/auth/refresh');
 
     if (error.response?.status === 401 && !isAuthRoute && !originalRequest._retry) {
@@ -149,6 +154,8 @@ api.interceptors.response.use(
         || url.includes('/auth/register')
         || url.includes('/auth/refresh')
         || url.includes('/auth/send-verification')
+        || url.includes('/auth/forgot-password')
+        || url.includes('/auth/reset-password')
         || url.includes('/auth/complete-registration')
         || url.includes('/billing/plans');
       const retryCount = config.__retryCount || 0;
@@ -192,8 +199,12 @@ export const authApi = {
     api.post('/auth/register', data),
   sendVerificationCode: (email: string) =>
     api.post('/auth/send-verification-code', { email }),
+  forgotPasswordSendCode: (email: string) =>
+    api.post('/auth/forgot-password/send-code', { email }),
   verifyCode: (email: string, code: string) =>
     api.post('/auth/verify-code', { email, code }),
+  resetPassword: (email: string, newPassword: string) =>
+    api.post('/auth/reset-password', { email, new_password: newPassword }),
   completeRegistration: (data: {
     email: string;
     password: string;
@@ -295,20 +306,310 @@ export const callApi = {
 
 // Documents
 export const documentApi = {
-  list: (knowledgeBaseType?: 'calling' | 'chat_support') =>
-    api.get('/documents', { params: knowledgeBaseType ? { knowledge_base_type: knowledgeBaseType } : {} }),
-  upload: (file: File, knowledgeBaseType: 'calling' | 'chat_support' = 'calling') => {
+  list: (knowledgeBaseType?: 'calling' | 'chat_support' | 'ecommerce', chatProjectId?: string, productProjectId?: string) =>
+    api.get('/documents', {
+      params: {
+        ...(knowledgeBaseType ? { knowledge_base_type: knowledgeBaseType } : {}),
+        ...(chatProjectId ? { chat_project_id: chatProjectId } : {}),
+        ...(productProjectId ? { product_project_id: productProjectId } : {}),
+      },
+    }),
+  upload: (file: File, knowledgeBaseType: 'calling' | 'chat_support' | 'ecommerce' = 'calling', chatProjectId?: string, productProjectId?: string) => {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('knowledge_base_type', knowledgeBaseType);
+    if (chatProjectId) formData.append('chat_project_id', chatProjectId);
+    if (productProjectId) formData.append('product_project_id', productProjectId);
     return api.post('/documents/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: 120000,
     });
   },
   delete: (id: string) => api.delete(`/documents/${id}`),
-  query: (query: string, topK?: number, knowledgeBaseType: 'calling' | 'chat_support' = 'calling') =>
-    api.post('/documents/query', { query, top_k: topK, knowledge_base_type: knowledgeBaseType }),
+  query: (query: string, topK?: number, knowledgeBaseType: 'calling' | 'chat_support' | 'ecommerce' = 'calling', chatProjectId?: string, productProjectId?: string) =>
+    api.post('/documents/query', {
+      query,
+      top_k: topK,
+      knowledge_base_type: knowledgeBaseType,
+      ...(chatProjectId ? { chat_project_id: chatProjectId } : {}),
+      ...(productProjectId ? { product_project_id: productProjectId } : {}),
+    }),
+};
+
+// Product catalog projects
+export interface CatalogSyncLogEntry {
+  id: string;
+  mode: string;
+  created_count: number;
+  updated_count: number;
+  deactivated_count?: number | null;
+  failed_count: number;
+  active_products: number;
+  ok: boolean;
+  errors: string[];
+  client_ip: string | null;
+  target_slot?: string | null;
+  duration_ms?: number | null;
+  created_at: string | null;
+}
+
+export const productProjectApi = {
+  list: (params?: { page?: number; page_size?: number; search?: string; status?: string }) =>
+    api.get<{ projects: import('../types').ProductProject[]; total: number }>('/product-projects', { params }),
+  get: (id: string) => api.get<import('../types').ProductProject>(`/product-projects/${id}`),
+  create: (data: { name: string; description?: string; store_domain: string }) =>
+    api.post<import('../types').ProductProject>('/product-projects', data),
+  update: (id: string, data: Record<string, unknown>) =>
+    api.put<import('../types').ProductProject>(`/product-projects/${id}`, data),
+  delete: (id: string) => api.delete(`/product-projects/${id}`),
+  clone: (id: string, data: { name: string; store_domain: string }) =>
+    api.post<import('../types').ProductProject>(`/product-projects/${id}/clone`, data),
+  getCatalogSyncKey: (id: string) =>
+    api.get<{ catalog_id: string; catalog_sync_api_key: string }>(
+      `/product-projects/${id}/catalog-sync-key`,
+    ),
+  regenerateCatalogSyncKey: (id: string) =>
+    api.post<{
+      catalog_id: string;
+      catalog_sync_api_key: string;
+      ping_url: string;
+      headers: Record<string, string>;
+    }>(`/product-projects/${id}/catalog-sync-key`),
+  getCatalogLiveStatus: (id: string) => api.get(`/product-projects/${id}/catalog-live-status`),
+  updateCatalogLiveConfig: (id: string, data: Record<string, unknown>) =>
+    api.put(`/product-projects/${id}/catalog-live-config`, data),
+  getCatalogSyncHistory: (id: string, limit?: number) =>
+    api.get<{ catalog_id: string; logs: CatalogSyncLogEntry[] }>(
+      `/product-projects/${id}/catalog-sync-history`,
+      { params: limit ? { limit } : {} },
+    ),
+  testCatalogSync: (id: string) => api.post(`/product-projects/${id}/catalog-sync-test`),
+  getDictionary: (id: string) =>
+    api.get<{
+      catalog_id: string;
+      configured: boolean;
+      dictionary: {
+        sell_keywords: string[];
+        except_keywords: string[];
+      };
+    }>(`/product-projects/${id}/dictionary`),
+  updateDictionary: (
+    id: string,
+    data: {
+      sell_keywords?: string[];
+      except_keywords?: string[];
+    },
+  ) => api.put(`/product-projects/${id}/dictionary`, data),
+  rebuildCache: (id: string) =>
+    api.post<{ catalog_id: string; queued: boolean; message: string }>(
+      `/product-projects/${id}/rebuild-cache`,
+    ),
+};
+
+// Chat projects
+export const chatProjectApi = {
+  list: (params?: { page?: number; page_size?: number; search?: string; status?: string }) =>
+    api.get<{ projects: import('../types').ChatProject[]; total: number }>('/chat-projects', { params }),
+  get: (id: string) => api.get<import('../types').ChatProject>(`/chat-projects/${id}`),
+  create: (data: {
+    company_name: string;
+    company_description?: string;
+    agent_name?: string;
+    company_domain: string;
+    agent_system_prompt: string;
+  }) =>
+    api.post<import('../types').ChatProject>('/chat-projects', data),
+  update: (id: string, data: Record<string, unknown>) =>
+    api.put<import('../types').ChatProject>(`/chat-projects/${id}`, data),
+  delete: (id: string) => api.delete(`/chat-projects/${id}`),
+  clone: (id: string, data: { company_name: string; company_domain: string; agent_name?: string }) =>
+    api.post<import('../types').ChatProject>(`/chat-projects/${id}/clone`, data),
+  stats: (id: string) => api.get<import('../types').ChatProjectStats>(`/chat-projects/${id}/stats`),
+};
+
+export const chatAnalysisApi = {
+  dashboard: (
+    projectId: string,
+    params?: {
+      range?: string;
+      from?: string;
+      to?: string;
+      channel?: string;
+      page?: number;
+      page_size?: number;
+    },
+  ) => api.get(`/chat-projects/${projectId}/analysis/dashboard`, { params, timeout: 120000 }),
+  mlPanel: (projectId: string) => api.get(`/chat-projects/${projectId}/analysis/ml`),
+  trainNow: (projectId: string) => api.post(`/chat-projects/${projectId}/analysis/ml/train`),
+  backfill: (projectId: string) => api.post(`/chat-projects/${projectId}/analysis/backfill`),
+  updateTrainSchedule: (
+    projectId: string,
+    data: { schedule?: string; train_time?: string; timezone?: string },
+  ) => api.patch(`/chat-projects/${projectId}/analysis/ml/schedule`, data),
+  secondaryContext: (projectId: string, params: { phone?: string; session_id?: string }) =>
+    api.get(`/chat-projects/${projectId}/analysis/context`, { params }),
+  overview: (
+    projectId: string,
+    params?: { range?: string; from?: string; to?: string; channel?: string },
+  ) => api.get(`/chat-projects/${projectId}/analysis/overview`, { params }),
+  keywords: (
+    projectId: string,
+    params?: {
+      range?: string;
+      from?: string;
+      to?: string;
+      channel?: string;
+      search?: string;
+      page?: number;
+      page_size?: number;
+    },
+  ) => api.get(`/chat-projects/${projectId}/analysis/keywords`, { params }),
+  conversationTypes: (projectId: string, params?: { range?: string; from?: string; to?: string; channel?: string }) =>
+    api.get(`/chat-projects/${projectId}/analysis/conversation-types`, { params }),
+  map: (projectId: string, params?: { keyword?: string; layer?: string }) =>
+    api.get(`/chat-projects/${projectId}/analysis/map`, { params }),
+  zeroResult: (projectId: string) =>
+    api.get(`/chat-projects/${projectId}/analysis/keywords/zero-result`),
+  termProducts: (projectId: string, term: string) =>
+    api.get(`/chat-projects/${projectId}/analysis/keywords/${encodeURIComponent(term)}/products`),
+  keywordSearchers: (
+    projectId: string,
+    term: string,
+    params?: { range?: string; from?: string; to?: string; channel?: string },
+  ) => api.get(`/chat-projects/${projectId}/analysis/keywords/${encodeURIComponent(term)}/searchers`, { params }),
+  recommendedActions: (projectId: string) =>
+    api.get(`/chat-projects/${projectId}/analysis/recommended-actions`),
+  predictions: (projectId: string) =>
+    api.get(`/chat-projects/${projectId}/analysis/predictions`),
+  settings: (projectId: string) =>
+    api.get(`/chat-projects/${projectId}/analysis/settings`),
+  updateSettings: (projectId: string, data: Record<string, unknown>) =>
+    api.patch(`/chat-projects/${projectId}/analysis/settings`, data),
+  exportCsv: (projectId: string, exportType: 'keywords' = 'keywords') =>
+    api.get(`/chat-projects/${projectId}/analysis/export`, {
+      params: { export_type: exportType },
+      responseType: 'blob',
+    }),
+  clusters: (projectId: string) => api.get(`/chat-projects/${projectId}/analysis/clusters`),
+  anomalies: (projectId: string) => api.get(`/chat-projects/${projectId}/analysis/anomalies`),
+  zeroResultAudit: (
+    projectId: string,
+    params?: { range?: string; from?: string; to?: string; channel?: string; limit?: number; page?: number; page_size?: number },
+  ) =>
+    api.get(`/chat-projects/${projectId}/analysis/zero-result-audit`, { params, timeout: 120000 }),
+  relevance: (
+    projectId: string,
+    params?: { range?: string; from?: string; to?: string; channel?: string },
+  ) => api.get(`/chat-projects/${projectId}/analysis/relevance`, { params, timeout: 120000 }),
+  relevanceBackfill: (
+    projectId: string,
+    params?: { range?: string; from?: string; to?: string; channel?: string; limit?: number },
+  ) =>
+    api.post(`/chat-projects/${projectId}/analysis/relevance/backfill`, null, {
+      params,
+      timeout: 120000,
+    }),
+};
+
+export const chatTokenApi = {
+  summary: () => api.get<import('../types').ChatTokenSummary>('/chat-tokens/summary'),
+  allocate: (projectId: string, amount: number) =>
+    api.post<import('../types').ChatTokenSummary>('/chat-tokens/allocate', {
+      project_id: projectId,
+      amount,
+    }),
+  deallocate: (projectId: string, amount: number) =>
+    api.post<import('../types').ChatTokenSummary>('/chat-tokens/deallocate', {
+      project_id: projectId,
+      amount,
+    }),
+  reallocate: (fromProjectId: string, toProjectId: string, amount: number) =>
+    api.post<import('../types').ChatTokenSummary>('/chat-tokens/reallocate', {
+      from_project_id: fromProjectId,
+      to_project_id: toProjectId,
+      amount,
+    }),
+  usage: (params?: { project_id?: string; days?: number }) =>
+    api.get<import('../types').ChatTokenUsageReport>('/chat-tokens/usage', { params }),
+  reallocations: (limit?: number, projectId?: string) =>
+    api.get<{ reallocations: import('../types').ChatTokenReallocation[] }>('/chat-tokens/reallocations', {
+      params: { limit, project_id: projectId },
+    }),
+  projectLedger: (projectId: string, days?: number) =>
+    api.get<import('../types').ChatProjectTokenLedger>(`/chat-tokens/projects/${projectId}/ledger`, {
+      params: { days },
+    }),
+};
+
+export const chatConversationApi = {
+  list: (
+    projectId: string,
+    params?: {
+      handoff_only?: boolean;
+      status?: string;
+      from?: string;
+      to?: string;
+      customer_phone?: string;
+      phone_search?: string;
+      session_id?: string;
+      conversation_id?: string;
+      limit?: number;
+      offset?: number;
+    },
+  ) =>
+    api.get<{
+      conversations: import('../types').ChatConversation[];
+      total: number;
+      whatsapp_numbers_total: number;
+      website_visitors_total: number;
+    }>(
+      `/chat-projects/${projectId}/conversations`,
+      { params },
+    ),
+  listContacts: (
+    projectId: string,
+    params?: { from?: string; to?: string; limit?: number; offset?: number },
+  ) =>
+    api.get<{ contacts: import('../types').ChatProjectContact[]; total: number }>(
+      `/chat-projects/${projectId}/contacts`,
+      { params },
+    ),
+  listWebsiteVisitors: (
+    projectId: string,
+    params?: { from?: string; to?: string; limit?: number; offset?: number },
+  ) =>
+    api.get<{ visitors: import('../types').ChatWebsiteVisitor[]; total: number }>(
+      `/chat-projects/${projectId}/website-visitors`,
+      { params },
+    ),
+  get: (projectId: string, conversationId: string) =>
+    api.get<import('../types').ChatConversationDetail>(
+      `/chat-projects/${projectId}/conversations/${conversationId}`,
+    ),
+  sendMessage: (projectId: string, conversationId: string, body: string) =>
+    api.post(`/chat-projects/${projectId}/conversations/${conversationId}/messages`, { body }),
+  resolveHandoff: (projectId: string, conversationId: string) =>
+    api.post(`/chat-projects/${projectId}/conversations/${conversationId}/resolve-handoff`),
+  blockCustomer: (projectId: string, conversationId: string) =>
+    api.post(`/chat-projects/${projectId}/conversations/${conversationId}/block`),
+  unblockCustomer: (projectId: string, conversationId: string) =>
+    api.post(`/chat-projects/${projectId}/conversations/${conversationId}/unblock`),
+  markAllRead: (projectId: string) =>
+    api.post<{ ok: boolean; marked_read: number }>(
+      `/chat-projects/${projectId}/conversations/mark-all-read`,
+    ),
+  exportWhatsappCsv: (
+    projectId: string,
+    params?: { handoff_only?: boolean; from?: string; to?: string },
+  ) =>
+    api.get(`/chat-projects/${projectId}/conversations/export/whatsapp`, {
+      params,
+      responseType: 'blob',
+    }),
+  listBlockedNumbers: (projectId: string) =>
+    api.get<Array<{ id: string; phone_e164: string; reason: string | null; created_at: string }>>(
+      `/chat-projects/${projectId}/whatsapp/blocked-numbers`,
+    ),
 };
 
 // Integrations - Google
@@ -442,6 +743,8 @@ export const billingApi = {
     }),
   createAddonCheckout: (addonSlug: string, qty?: number) =>
     api.post('/billing/create-addon-checkout', null, { params: { addon_slug: addonSlug, qty } }),
+  verifyAddonCheckout: (sessionId: string) =>
+    api.post('/billing/verify-addon-checkout', null, { params: { session_id: sessionId } }),
   createPortal: () => api.post('/billing/portal'),
   getCancelAppeal: () => api.get<{ appeal: Record<string, unknown> | null }>('/billing/cancel-appeal'),
   submitCancelAppeal: (reason: string) => api.post('/billing/cancel-appeal', { reason }),
@@ -534,10 +837,81 @@ export const adminApi = {
     sort_dir?: 'asc' | 'desc';
   }) => adminApiClient.get('/admin/tenants', { params }),
   getTenantDetail: (id: string) => adminApiClient.get(`/admin/tenants/${id}`),
+  getTenantChatTokens: (id: string) => adminApiClient.get(`/admin/tenants/${id}/chat-tokens`),
+  creditTenantChatAddon: (id: string, amount: number) =>
+    adminApiClient.post(`/admin/tenants/${id}/chat-tokens/credit-addon`, null, { params: { amount } }),
+  getChatPanelOverview: (from?: string, to?: string) =>
+    adminApiClient.get('/admin/panel/chat/overview', { params: { from, to } }),
+  getChatPanelClients: (from?: string, to?: string) =>
+    adminApiClient.get('/admin/panel/chat/clients', { params: { from, to } }),
+  getChatPanelClientDetail: (tenantId: string, from?: string, to?: string) =>
+    adminApiClient.get(`/admin/panel/chat/clients/${tenantId}`, { params: { from, to } }),
+  getChatPanelProjectDetail: (tenantId: string, projectId: string, from?: string, to?: string) =>
+    adminApiClient.get(`/admin/panel/chat/clients/${tenantId}/projects/${projectId}`, { params: { from, to } }),
+  getChatPanelProjectStats: (tenantId: string, projectId: string) =>
+    adminApiClient.get(`/admin/panel/chat/clients/${tenantId}/projects/${projectId}/stats`),
+  listChatPanelConversations: (
+    tenantId: string,
+    projectId: string,
+    params?: {
+      handoff_only?: boolean;
+      from?: string;
+      to?: string;
+      customer_phone?: string;
+      session_id?: string;
+      conversation_id?: string;
+      limit?: number;
+      offset?: number;
+    },
+  ) =>
+    adminApiClient.get<{
+      conversations: import('../types').ChatConversation[];
+      total: number;
+      whatsapp_numbers_total: number;
+      website_visitors_total: number;
+    }>(
+      `/admin/panel/chat/clients/${tenantId}/projects/${projectId}/conversations`,
+      { params },
+    ),
+  listChatPanelContacts: (
+    tenantId: string,
+    projectId: string,
+    params?: { from?: string; to?: string; limit?: number; offset?: number },
+  ) =>
+    adminApiClient.get<{ contacts: import('../types').ChatProjectContact[]; total: number }>(
+      `/admin/panel/chat/clients/${tenantId}/projects/${projectId}/contacts`,
+      { params },
+    ),
+  listChatPanelWebsiteVisitors: (
+    tenantId: string,
+    projectId: string,
+    params?: { from?: string; to?: string; limit?: number; offset?: number },
+  ) =>
+    adminApiClient.get<{ visitors: import('../types').ChatWebsiteVisitor[]; total: number }>(
+      `/admin/panel/chat/clients/${tenantId}/projects/${projectId}/website-visitors`,
+      { params },
+    ),
+  getChatPanelConversation: (tenantId: string, projectId: string, conversationId: string) =>
+    adminApiClient.get<import('../types').ChatConversationDetail>(
+      `/admin/panel/chat/clients/${tenantId}/projects/${projectId}/conversations/${conversationId}`,
+    ),
+  blockChatPanelConversation: (tenantId: string, projectId: string, conversationId: string) =>
+    adminApiClient.post(
+      `/admin/panel/chat/clients/${tenantId}/projects/${projectId}/conversations/${conversationId}/block`,
+    ),
+  unblockChatPanelConversation: (tenantId: string, projectId: string, conversationId: string) =>
+    adminApiClient.post(
+      `/admin/panel/chat/clients/${tenantId}/projects/${projectId}/conversations/${conversationId}/unblock`,
+    ),
+  updateChatPanelProject: (
+    tenantId: string,
+    projectId: string,
+    data: { status?: string; embed_enabled?: boolean },
+  ) => adminApiClient.patch(`/admin/panel/chat/clients/${tenantId}/projects/${projectId}`, data),
+
   updateTenant: (id: string, data: Record<string, unknown>) =>
     adminApiClient.put(`/admin/tenants/${id}`, data),
   deactivateTenant: (id: string) => adminApiClient.delete(`/admin/tenants/${id}`),
-  impersonateTenant: (id: string) => adminApiClient.post(`/admin/tenants/${id}/impersonate`),
 
   // Users
   listUsers: (params?: { q?: string; tenant_id?: string; role?: string; is_active?: boolean; page?: number; page_size?: number }) =>
@@ -555,7 +929,14 @@ export const adminApi = {
   getUsageLogOrderDetail: (orderId: string) => adminApiClient.get(`/admin/billing/usage-log/order/${orderId}`),
   /** One row per paid Stripe invoice (repeat purchases / renewals); falls back like subscriptions without Stripe. */
   getBillingOrders: () => adminApiClient.get('/admin/billing/orders', { timeout: 120000 }),
+  getAddonOrderDetail: (orderId: string) => adminApiClient.get(`/admin/billing/addon-orders/${orderId}`),
   getBillingRevenue: () => adminApiClient.get('/admin/billing/revenue'),
+  getBillingRevenuePackageTenants: (planSlug: string) =>
+    adminApiClient.get(`/admin/billing/revenue/packages/${encodeURIComponent(planSlug)}/tenants`),
+  getBillingRevenueCustomers: (params?: { limit?: number }) =>
+    adminApiClient.get('/admin/billing/revenue/customers', { params }),
+  getBillingRevenueCustomerDetail: (tenantId: string) =>
+    adminApiClient.get(`/admin/billing/revenue/customers/${tenantId}`),
   getSubscriptionDetail: (
     tenantId: string,
     opts?: { orderId?: string; stripeInvoiceId?: string },
@@ -750,12 +1131,29 @@ export const adminApi = {
 
 // Products API (tenant-authenticated)
 export const productsApi = {
-  list: () => api.get('/products'),
-  create: (data: { name: string; description?: string; image_url?: string; price?: number; currency?: string; category?: string; is_active?: boolean; sort_order?: number }) =>
+  list: (
+    productProjectId?: string,
+    params?: { page?: number; page_size?: number; search?: string },
+  ) =>
+    api.get<{
+      products: Record<string, unknown>[];
+      total: number;
+      page: number;
+      page_size: number;
+      total_pages: number;
+    }>('/products', {
+      params: {
+        ...(productProjectId ? { product_project_id: productProjectId } : {}),
+        ...params,
+      },
+    }),
+  create: (data: { name: string; brand?: string | null; description?: string; image_url?: string; price?: number; currency?: string; category?: string; is_active?: boolean; sort_order?: number; product_project_id?: string; store_product_id?: string }) =>
     api.post('/products', data),
   update: (id: string, data: Record<string, unknown>) => api.put(`/products/${id}`, data),
   delete: (id: string) => api.delete(`/products/${id}`),
   bulkDelete: (productIds: string[]) => api.post('/products/bulk-delete', { product_ids: productIds }),
+  deleteAll: (productProjectId: string) =>
+    api.post('/products/delete-all', null, { params: { product_project_id: productProjectId } }),
   previewUpload: (file: File) => {
     const formData = new FormData();
     formData.append('file', file);
@@ -764,11 +1162,14 @@ export const productsApi = {
       timeout: 120000,
     });
   },
-  uploadFile: (file: File, columnMapping?: Record<string, string>) => {
+  uploadFile: (file: File, columnMapping?: Record<string, string>, productProjectId?: string) => {
     const formData = new FormData();
     formData.append('file', file);
     if (columnMapping && Object.keys(columnMapping).length > 0) {
       formData.append('column_mapping', JSON.stringify(columnMapping));
+    }
+    if (productProjectId) {
+      formData.append('product_project_id', productProjectId);
     }
     return api.post('/products/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
@@ -779,11 +1180,13 @@ export const productsApi = {
 
 // WhatsApp API (tenant-authenticated)
 export const whatsappApi = {
-  getStatus: () => api.get('/whatsapp/status'),
-  updateConfig: (data: { whatsapp_phone_number_id?: string; whatsapp_access_token?: string; whatsapp_business_account_id?: string; whatsapp_enabled?: boolean }) =>
+  getStatus: (chatProjectId?: string) =>
+    api.get('/whatsapp/status', { params: chatProjectId ? { chat_project_id: chatProjectId } : {} }),
+  updateConfig: (data: { whatsapp_phone_number_id?: string; whatsapp_access_token?: string; whatsapp_business_account_id?: string; whatsapp_enabled?: boolean; chat_project_id?: string }) =>
     api.put('/whatsapp/config', data),
-  sendMessage: (data: { to: string; message: string }) => api.post('/whatsapp/send', data),
-  testConnection: () => api.post('/whatsapp/test'),
+  sendMessage: (data: { to: string; message: string; chat_project_id?: string }) => api.post('/whatsapp/send', data),
+  testConnection: (chatProjectId?: string) =>
+    api.post('/whatsapp/test', null, { params: chatProjectId ? { chat_project_id: chatProjectId } : {} }),
 };
 
 // Inbound Calling API (tenant-authenticated)

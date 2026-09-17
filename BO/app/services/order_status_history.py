@@ -43,7 +43,7 @@ def charge_allowlist_for_subscription_invoices(
     """Charge ids from paid invoices for this subscription.
 
     Returns ``None`` when subscription id is missing or invalid (caller: no subscription scoping).
-    Returns a (possibly empty) set when the subscription id is valid — empty means no invoice
+    Returns a (possibly empty) set when the subscription id is valid - empty means no invoice
     charges were found, so refund rows should not be attributed to this order.
     """
     cid = (customer_id or "").strip()
@@ -228,7 +228,7 @@ def ensure_refund_order_status_rows_for_tenant(
             label = _payment_status_for_refund(ref, ch_dict)
             amount_cents = int(ref.get("amount") or 0)
             cur = (ref.get("currency") or "usd").upper()
-            ch_part = ch_dict.get("id") if isinstance(ch_dict, dict) else (ch if isinstance(ch, str) else "—")
+            ch_part = ch_dict.get("id") if isinstance(ch_dict, dict) else (ch if isinstance(ch, str) else "-")
             dollars = amount_cents / 100.0
             comment = (
                 f"stripe_refund_id:{rid} · Charge {ch_part} · "
@@ -310,7 +310,7 @@ def sync_refund_order_status_from_stripe_event(
                     cur = (r.get("currency") or charge_obj.get("currency") or "usd").upper()
                     refunds_to_log.append((rid, amt, cur, ch_id if isinstance(ch_id, str) else None, charge_obj))
             else:
-                # Shallow charge without refunds list — skip (refund.created will cover)
+                # Shallow charge without refunds list - skip (refund.created will cover)
                 return
 
         tenant_row = db.query(Tenant).filter(Tenant.id == tenant_id).first()
@@ -338,7 +338,7 @@ def sync_refund_order_status_from_stripe_event(
                 continue
             label = _payment_status_for_refund({"amount": amount_cents}, ch_obj)
             dollars = amount_cents / 100.0
-            ch_part = charge_id or "—"
+            ch_part = charge_id or "-"
             comment = (
                 f"stripe_refund_id:{rid} · Charge {ch_part} · "
                 f"Stripe webhook {et} · {currency} {dollars:.2f}"

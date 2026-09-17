@@ -40,7 +40,7 @@ def test_per_minute_voice_pool_uses_second_capacity_not_minute_limit():
     row = out["by_feature"]["outbound_calling"]
     assert row["used_cents"] is not None
     assert row["remaining_cents"] is not None
-    # 60 sec of 123 min (7380 sec) ≈ 0.81% of $4.92 → ~4¢ used, not $2.40 (240¢)
+    # 60 sec of 123 min (7380 sec) ≈ 0.81% of $4.92 -> ~4¢ used, not $2.40 (240¢)
     assert row["used_cents"] < 20
     assert row["remaining_cents"] > 470
     assert row["used_cents"] + row["remaining_cents"] == 492

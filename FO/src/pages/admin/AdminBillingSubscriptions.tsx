@@ -3,11 +3,20 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ArrowUpDown, CreditCard, Eye, Search, Filter, ShoppingCart } from 'lucide-react';
 import { adminApi } from '../../services/api';
 import StatusBadge from '../../components/admin/StatusBadge';
+import AdminPagination from '../../components/admin/AdminPagination';
 import toast from 'react-hot-toast';
 import { useAdminPlanNames } from '../../hooks/useAdminPlanNames';
 
 interface Subscription {
   id: string;
+  /** subscription | addon */
+  order_type?: 'subscription' | 'addon';
+  addon_order_id?: string | null;
+  addon_slug?: string | null;
+  addon_name?: string | null;
+  stripe_session_id?: string | null;
+  credit_amount?: number | null;
+  unit?: string | null;
   /** Account id — use for order detail navigation when `id` is a Stripe invoice id */
   tenant_id?: string;
   name: string;
@@ -74,6 +83,8 @@ function MiniBar({ used, limit }: { used: number; limit: number }) {
 
 export type BillingListVariant = 'subscriptions' | 'orders';
 
+const PAGE_SIZE = 50;
+
 type BillingSortKey = 'first_name' | 'last_name' | 'order_id' | 'plan_name' | 'date';
 
 function SortHeader({
@@ -133,6 +144,7 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
   /** Orders: newest row first (by account / list date). Subscriptions: alphabetical by last name. */
   const [sortBy, setSortBy] = useState<BillingSortKey>(() => (variant === 'orders' ? 'date' : 'last_name'));
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(() => (variant === 'orders' ? 'desc' : 'asc'));
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const { getPlanName } = useAdminPlanNames();
   const navigate = useNavigate();
@@ -156,6 +168,10 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
       .catch(() => toast.error(variant === 'orders' ? 'Failed to load orders' : 'Failed to load subscriptions'))
       .finally(() => setLoading(false));
   }, [variant]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, planFilter, statusFilter, paymentFilter, variant]);
 
   const planMetaMap = new Map(plansMeta.map((p) => [p.slug, p]));
 
@@ -217,6 +233,10 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
     return arr;
   }, [filtered, sortBy, sortDir, getPlanName]);
 
+  const totalFiltered = sortedFiltered.length;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / PAGE_SIZE));
+  const pagedRows = sortedFiltered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
   const plans = [...new Set(subs.map((s) => s.subscription_plan))].sort();
   const paymentMethods = [...new Set(subs.map((s) => s.payment_method))].sort();
 
@@ -240,7 +260,7 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
             </p>
           )}
         </div>
-        <span className="text-sm text-gray-500 shrink-0">{sortedFiltered.length} of {subs.length}</span>
+        <span className="text-sm text-gray-500 shrink-0">{totalFiltered} of {subs.length}</span>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -281,6 +301,18 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
       </div>
 
       <div className="bg-white dark:bg-gray-800/80 rounded-2xl border border-gray-200/60 dark:border-gray-700/60 shadow-sm overflow-x-auto">
+        {!loading && totalFiltered > 0 && (
+          <div className="px-4 pt-4">
+            <AdminPagination
+              page={page}
+              totalPages={totalPages}
+              total={totalFiltered}
+              pageSize={PAGE_SIZE}
+              onPageChange={setPage}
+              loading={loading}
+            />
+          </div>
+        )}
         {loading ? (
           <div className="flex items-center justify-center h-48"><div className="w-6 h-6 border-2 border-amber-500/30 border-t-amber-500 rounded-full animate-spin" /></div>
         ) : isOrders ? (
@@ -290,7 +322,8 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                 <SortHeader label="First name" sortKey="first_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
                 <SortHeader label="Last name" sortKey="last_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
                 <SortHeader label="Order ID" sortKey="order_id" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
-                <SortHeader label="Package name" sortKey="plan_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
+                <SortHeader label="Package / add-on" sortKey="plan_name" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
+                <th className="text-left py-3 px-4 font-medium text-gray-500">Type</th>
                 <th className="text-left py-3 px-4 font-medium text-gray-500">Status</th>
                 <th className="text-right py-3 px-4 font-medium text-gray-500">Price</th>
                 <SortHeader label="Date" sortKey="date" currentSort={sortBy} sortDir={sortDir} onSort={handleBillingSort} />
@@ -298,19 +331,24 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
               </tr>
             </thead>
             <tbody>
-              {sortedFiltered.map((s) => {
+              {pagedRows.map((s) => {
+                const isAddon = s.order_type === 'addon';
                 const oid = s.order_id ?? s.stripe_subscription_id ?? s.id;
-                const pkgName = s.plan_name ?? getPlanName(s.subscription_plan);
-                const rowKey = s.stripe_invoice_id || s.id;
+                const pkgName = isAddon
+                  ? (s.addon_name || s.plan_name || 'Add-on')
+                  : (s.plan_name ?? getPlanName(s.subscription_plan));
+                const rowKey = isAddon ? `addon-${s.addon_order_id || s.id}` : (s.stripe_invoice_id || s.id);
                 const detailTenantId = s.tenant_id ?? s.id;
-                // Always pass Stripe invoice id for orders so each row opens that invoice's economics
-                // even when usage_log_orders was never written for the older checkout.
                 const qs = new URLSearchParams();
-                if (isOrders && s.stripe_invoice_id) {
-                  qs.set('invoice', s.stripe_invoice_id);
-                }
-                if (isOrders && s.usage_log_order_id) {
-                  qs.set('order', s.usage_log_order_id);
+                if (isAddon) {
+                  qs.set('addon_order', s.addon_order_id || s.id);
+                } else {
+                  if (isOrders && s.stripe_invoice_id) {
+                    qs.set('invoice', s.stripe_invoice_id);
+                  }
+                  if (isOrders && s.usage_log_order_id) {
+                    qs.set('order', s.usage_log_order_id);
+                  }
                 }
                 const qstr = qs.toString();
                 const detailPath = qstr ? `${detailBase}/${detailTenantId}?${qstr}` : `${detailBase}/${detailTenantId}`;
@@ -325,6 +363,17 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                       {oid}
                     </td>
                     <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">{pkgName}</td>
+                    <td className="py-3 px-4">
+                      {isAddon ? (
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-violet-100 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300 font-medium">
+                          Add-on
+                        </span>
+                      ) : (
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 font-medium">
+                          Subscription
+                        </span>
+                      )}
+                    </td>
                     <td className="py-3 px-4">
                       <StatusBadge status={ordersPaymentStatusLabel(s)} />
                     </td>
@@ -345,7 +394,7 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
                 );
               })}
               {sortedFiltered.length === 0 && (
-                <tr><td colSpan={8} className="text-center py-8 text-gray-400">No orders found</td></tr>
+                <tr><td colSpan={9} className="text-center py-8 text-gray-400">No orders found</td></tr>
               )}
             </tbody>
           </table>
@@ -367,7 +416,7 @@ export default function AdminBillingSubscriptions({ variant = 'subscriptions' }:
               </tr>
             </thead>
             <tbody>
-              {sortedFiltered.map((s) => (
+              {pagedRows.map((s) => (
                 <tr key={s.id} className="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition cursor-pointer" onClick={() => navigate(`${detailBase}/${s.id}`)}>
                   <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">{s.first_name || '—'}</td>
                   <td className="py-3 px-4 font-medium text-gray-900 dark:text-white">{s.last_name || '—'}</td>

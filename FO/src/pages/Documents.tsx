@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Upload,
   FileText,
@@ -17,40 +18,42 @@ import { handleApiError } from '../utils/limitReached';
 import { cn, formatDate, formatFileSize, getStatusColor } from '../lib/utils';
 import type { Document } from '../types';
 
-type KBType = 'calling' | 'chat_support';
-
 export default function Documents() {
   const [callingDocs, setCallingDocs] = useState<Document[]>([]);
-  const [chatSupportDocs, setChatSupportDocs] = useState<Document[]>([]);
   const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState<KBType | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [queryText, setQueryText] = useState('');
-  const [queryKbType, setQueryKbType] = useState<KBType>('calling');
   const [queryResults, setQueryResults] = useState<Array<{ content: string; source: string; score: number }>>([]);
   const [querying, setQuerying] = useState(false);
   const callingFileRef = useRef<HTMLInputElement>(null);
-  const chatSupportFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     loadDocuments();
   }, []);
 
-  const loadDocuments = async () => {
+  // Uploads are parsed and embedded by a background worker.
+  const hasPendingDocs = callingDocs.some(
+    (doc) => doc.status === 'processing' || doc.status === 'uploaded',
+  );
+
+  useEffect(() => {
+    if (!hasPendingDocs) return;
+    const timer = setInterval(() => loadDocuments(true), 4000);
+    return () => clearInterval(timer);
+  }, [hasPendingDocs]);
+
+  const loadDocuments = async (silent = false) => {
     try {
-      const [callingRes, chatRes] = await Promise.all([
-        documentApi.list('calling'),
-        documentApi.list('chat_support'),
-      ]);
-      setCallingDocs(callingRes.data.documents || []);
-      setChatSupportDocs(chatRes.data.documents || []);
-    } catch (err) {
-      toast.error('Failed to load documents');
+      const { data } = await documentApi.list('calling');
+      setCallingDocs(data.documents || []);
+    } catch {
+      if (!silent) toast.error('Failed to load documents');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>, kbType: KBType) => {
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -62,10 +65,10 @@ export default function Documents() {
       return;
     }
 
-    setUploading(kbType);
+    setUploading(true);
     try {
-      await documentApi.upload(file, kbType);
-      toast.success(`Document uploaded to ${kbType === 'calling' ? 'Calling' : 'Chat Support'} knowledge base`);
+      await documentApi.upload(file, 'calling');
+      toast.success('Uploaded - processing in the background');
       loadDocuments();
     } catch (err: unknown) {
       const ax = err as { code?: string };
@@ -77,9 +80,8 @@ export default function Documents() {
         handleApiError(err, 'Upload failed');
       }
     } finally {
-      setUploading(null);
+      setUploading(false);
       if (callingFileRef.current) callingFileRef.current.value = '';
-      if (chatSupportFileRef.current) chatSupportFileRef.current.value = '';
     }
   };
 
@@ -89,7 +91,7 @@ export default function Documents() {
       await documentApi.delete(id);
       toast.success('Document deleted');
       loadDocuments();
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete document');
     }
   };
@@ -98,10 +100,10 @@ export default function Documents() {
     if (!queryText.trim()) return;
     setQuerying(true);
     try {
-      const { data } = await documentApi.query(queryText, 5, queryKbType);
+      const { data } = await documentApi.query(queryText, 5, 'calling');
       setQueryResults(data);
       if (data.length === 0) toast('No results found', { icon: 'i' });
-    } catch (err) {
+    } catch {
       toast.error('Query failed');
     } finally {
       setQuerying(false);
@@ -117,7 +119,7 @@ export default function Documents() {
     }
   };
 
-  const DocList = ({ docs, kbType }: { docs: Document[]; kbType: KBType }) => (
+  const DocList = ({ docs }: { docs: Document[] }) => (
     <div className="divide-y divide-gray-50 dark:divide-gray-700">
       {docs.map((doc) => (
         <div key={doc.id} className="flex items-center justify-between px-6 py-4 hover:bg-gray-50 dark:hover:bg-gray-800/50">
@@ -165,14 +167,16 @@ export default function Documents() {
       <div>
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Knowledge Base</h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-          Upload FAQs, scripts, and policies for AI phone calls and the chat support widget. Each has its own knowledge base.
+          Upload FAQs, scripts, and policies for AI phone calls. Chat support knowledge bases live inside each{' '}
+          <Link to="/chat" className="text-primary-600 hover:underline">Chat Agent project</Link>.
         </p>
         <p className="text-sm text-amber-700 dark:text-amber-400 mt-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
-          Product catalogs (CSV/XLSX) belong on the <strong>Products</strong> page — use Bulk Import there, not here. Knowledge Base is for unstructured documents only.
+          Product catalogs (CSV/XLSX) belong under{' '}
+          <Link to="/chat/catalogs" className="text-primary-600 hover:underline font-medium">Product Catalogs</Link>
+          {' '}— use Bulk Import there, not here.
         </p>
       </div>
 
-      {/* 1. Calling Knowledge Base */}
       <div className="card">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
@@ -183,24 +187,25 @@ export default function Documents() {
             <input
               type="file"
               ref={callingFileRef}
-              onChange={(e) => handleUpload(e, 'calling')}
+              onChange={handleUpload}
               accept=".pdf,.docx,.txt,.csv,.xlsx,.xls"
               className="hidden"
             />
             <button
               onClick={() => callingFileRef.current?.click()}
-              disabled={uploading !== null}
+              disabled={uploading}
               className="btn-primary flex items-center gap-2 text-sm"
             >
-              {uploading === 'calling' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-              {uploading === 'calling' ? 'Uploading...' : 'Upload'}
+              {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+              {uploading ? 'Uploading...' : 'Upload'}
             </button>
           </div>
         </div>
         <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
           Used when the AI agent makes phone calls. Upload FAQs, pricing notes, scripts, and company policies (PDF, DOCX, TXT).
         </p>
-        <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center hover:border-primary-400 dark:hover:border-primary-500 transition-colors cursor-pointer"
+        <div
+          className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center hover:border-primary-400 dark:hover:border-primary-500 transition-colors cursor-pointer"
           onClick={() => callingFileRef.current?.click()}
         >
           <FileText className="w-10 h-10 text-gray-400 mx-auto mb-2" />
@@ -210,87 +215,33 @@ export default function Documents() {
         {callingDocs.length > 0 && (
           <div className="mt-4">
             <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Documents ({callingDocs.length})</h3>
-            <DocList docs={callingDocs} kbType="calling" />
+            <DocList docs={callingDocs} />
           </div>
         )}
       </div>
 
-      {/* 2. Chat Support Knowledge Base */}
-      <div className="card">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <MessageCircle className="w-5 h-5 text-primary-600" />
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Chat Support Knowledge Base</h2>
-          </div>
+      <div className="card border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-800/30">
+        <div className="flex items-start gap-3">
+          <MessageCircle className="w-5 h-5 text-primary-600 mt-0.5 flex-shrink-0" />
           <div>
-            <input
-              type="file"
-              ref={chatSupportFileRef}
-              onChange={(e) => handleUpload(e, 'chat_support')}
-              accept=".pdf,.docx,.txt,.csv,.xlsx,.xls"
-              className="hidden"
-            />
-            <button
-              onClick={() => chatSupportFileRef.current?.click()}
-              disabled={uploading !== null}
-              className="btn-primary flex items-center gap-2 text-sm"
-            >
-              {uploading === 'chat_support' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-              {uploading === 'chat_support' ? 'Uploading...' : 'Upload'}
-            </button>
+            <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Chat Support knowledge bases</h3>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+              Each chat agent has its own isolated knowledge base. Open a project from{' '}
+              <Link to="/chat" className="text-primary-600 hover:underline">Chat Agents</Link>
+              {' '}and use the Knowledge Base tab inside that project.
+            </p>
           </div>
         </div>
-        <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-          Used by the Customer Support embed chatbot on your website. Upload help docs, FAQs, and product info.
-        </p>
-        <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center hover:border-primary-400 dark:hover:border-primary-500 transition-colors cursor-pointer"
-          onClick={() => chatSupportFileRef.current?.click()}
-        >
-          <FileText className="w-10 h-10 text-gray-400 mx-auto mb-2" />
-          <p className="text-sm text-gray-600 dark:text-gray-400">Drop files here or click to upload</p>
-          <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">PDF, DOCX, TXT, CSV, XLSX</p>
-        </div>
-        {chatSupportDocs.length > 0 && (
-          <div className="mt-4">
-            <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Documents ({chatSupportDocs.length})</h3>
-            <DocList docs={chatSupportDocs} kbType="chat_support" />
-          </div>
-        )}
       </div>
 
-      {/* Test Knowledge Base */}
       <div className="card">
         <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
           <Search className="w-5 h-5 text-gray-500" />
-          Test Knowledge Base
+          Test Calling Knowledge Base
         </h3>
         <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-          Query to see what the AI knows. Choose which knowledge base to test.
+          Query to see what the AI knows during phone calls.
         </p>
-        <div className="flex flex-wrap gap-2 mb-3">
-          <button
-            onClick={() => setQueryKbType('calling')}
-            className={cn(
-              'px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-1.5',
-              queryKbType === 'calling'
-                ? 'bg-primary-600 text-white'
-                : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
-            )}
-          >
-            <Phone className="w-4 h-4" /> Calling
-          </button>
-          <button
-            onClick={() => setQueryKbType('chat_support')}
-            className={cn(
-              'px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-1.5',
-              queryKbType === 'chat_support'
-                ? 'bg-primary-600 text-white'
-                : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
-            )}
-          >
-            <MessageCircle className="w-4 h-4" /> Chat Support
-          </button>
-        </div>
         <div className="flex gap-2">
           <input
             type="text"

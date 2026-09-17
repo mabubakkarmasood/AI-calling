@@ -21,6 +21,7 @@ class Campaign(Base):
     lead_filter = Column(JSONB, nullable=True)  # Filter criteria for selecting leads
     schedule_config = Column(JSONB, nullable=True)  # Time windows, days, timezone
     agent_prompt_override = Column(Text, nullable=True)  # Override default agent prompt
+    agent_voice_preset = Column(String(50), nullable=True)  # cold_caller, warm_outreach, etc.
     max_calls_per_day = Column(Integer, default=100)
     max_retries = Column(Integer, default=3)
     calls_per_minute = Column(Integer, default=2)

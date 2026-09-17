@@ -17,6 +17,8 @@ interface DataTableProps<T> {
   page?: number;
   totalPages?: number;
   onPageChange?: (page: number) => void;
+  /** Where to render built-in pagination. Use `none` when using AdminPagination above the table. */
+  paginationAt?: 'top' | 'bottom' | 'both' | 'none';
   emptyMessage?: string;
   onRowClick?: (row: T) => void;
   sortBy?: string | null;
@@ -24,8 +26,40 @@ interface DataTableProps<T> {
   onSortColumn?: (sortKey: string) => void;
 }
 
+function TablePagination({
+  page,
+  totalPages,
+  onPageChange,
+}: {
+  page: number;
+  totalPages: number;
+  onPageChange: (page: number) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100 dark:border-gray-700/60">
+      <span className="text-sm text-gray-500">Page {page} of {totalPages}</span>
+      <div className="flex gap-2">
+        <button
+          onClick={() => onPageChange(page - 1)}
+          disabled={page <= 1}
+          className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 disabled:opacity-30 hover:bg-gray-100 dark:hover:bg-gray-800"
+        >
+          <ChevronLeft className="w-4 h-4" />
+        </button>
+        <button
+          onClick={() => onPageChange(page + 1)}
+          disabled={page >= totalPages}
+          className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 disabled:opacity-30 hover:bg-gray-100 dark:hover:bg-gray-800"
+        >
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function DataTable<T extends Record<string, any>>({
-  columns, data, loading, page, totalPages, onPageChange, emptyMessage, onRowClick,
+  columns, data, loading, page, totalPages, onPageChange, paginationAt = 'bottom', emptyMessage, onRowClick,
   sortBy, sortDir, onSortColumn,
 }: DataTableProps<T>) {
   if (loading) {
@@ -38,6 +72,9 @@ export default function DataTable<T extends Record<string, any>>({
 
   return (
     <div>
+      {page && totalPages && totalPages > 1 && onPageChange && (paginationAt === 'top' || paginationAt === 'both') && (
+        <TablePagination page={page} totalPages={totalPages} onPageChange={onPageChange} />
+      )}
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
@@ -96,8 +133,8 @@ export default function DataTable<T extends Record<string, any>>({
           </tbody>
         </table>
       </div>
-      {page && totalPages && totalPages > 1 && onPageChange && (
-        <div className="flex items-center justify-between mt-4 px-4">
+      {page && totalPages && totalPages > 1 && onPageChange && (paginationAt === 'bottom' || paginationAt === 'both') && (
+        <div className="flex items-center justify-between mt-4 px-4 pb-1">
           <span className="text-sm text-gray-500">Page {page} of {totalPages}</span>
           <div className="flex gap-2">
             <button

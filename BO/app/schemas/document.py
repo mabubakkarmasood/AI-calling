@@ -13,6 +13,8 @@ class DocumentResponse(BaseModel):
     file_size: Optional[int] = None
     status: str
     knowledge_base_type: str = "calling"  # calling | chat_support
+    chat_project_id: Optional[UUID] = None
+    product_project_id: Optional[UUID] = None
     chunk_count: int
     error_message: Optional[str] = None
     created_at: datetime
@@ -30,6 +32,8 @@ class KnowledgeBaseQuery(BaseModel):
     query: str
     top_k: int = 5
     knowledge_base_type: str = "calling"  # calling | chat_support
+    chat_project_id: Optional[UUID] = None
+    product_project_id: Optional[UUID] = None
 
 
 class KnowledgeBaseResult(BaseModel):

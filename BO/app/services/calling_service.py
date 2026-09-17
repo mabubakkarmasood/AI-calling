@@ -99,7 +99,7 @@ class CallingService:
         webhook_base = settings.WEBHOOK_BASE_URL.strip().rstrip("/")
         if "localhost" in webhook_base.lower() or "127.0.0.1" in webhook_base:
             logger.warning(
-                "WEBHOOK_BASE_URL is localhost — Twilio's servers cannot open a WebSocket to your machine. "
+                "WEBHOOK_BASE_URL is localhost - Twilio's servers cannot open a WebSocket to your machine. "
                 "The call may ring then drop when answered. Use a public tunnel URL (ngrok, Cloudflare Tunnel) "
                 "or a deployed HTTPS base URL for voice."
             )
@@ -153,7 +153,7 @@ class CallingService:
             if e.code == 21219:  # Unverified number (trial account)
                 raise ValueError(
                     "Trial account: You can only call verified numbers. "
-                    "Add this number in Twilio Console → Phone Numbers → Manage → Verified Caller IDs, "
+                    "Add this number in Twilio Console -> Phone Numbers -> Manage -> Verified Caller IDs, "
                     "or upgrade to a paid account at twilio.com to call any number."
                 )
             raise

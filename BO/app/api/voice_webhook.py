@@ -27,19 +27,57 @@ settings = get_settings()
 router = APIRouter()
 
 
-def _validate_twilio_signature(request: Request) -> bool:
+def _twilio_validation_url(request: Request) -> str:
+    """Public URL Twilio signed - must match WEBHOOK_BASE_URL when behind a reverse proxy."""
+    webhook_base = (settings.WEBHOOK_BASE_URL or "").strip().rstrip("/")
+    path = request.url.path
+    query = request.url.query
+    if webhook_base:
+        url = f"{webhook_base}{path}"
+    else:
+        proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+        host = (
+            request.headers.get("x-forwarded-host")
+            or request.headers.get("host")
+            or request.url.netloc
+        )
+        url = f"{proto}://{host}{path}"
+    if query:
+        url = f"{url}?{query}"
+    return url
+
+
+async def _validate_twilio_signature(request: Request) -> bool:
     """Verify that the request actually came from Twilio using X-Twilio-Signature."""
     if not settings.TWILIO_AUTH_TOKEN:
-        return True
+        logger.error(
+            "TWILIO_AUTH_TOKEN is not configured - webhook %s cannot be verified",
+            request.url.path,
+        )
+        return bool(settings.ALLOW_UNSIGNED_WEBHOOKS)
     sig = request.headers.get("X-Twilio-Signature", "")
     if not sig:
-        logger.warning("Missing X-Twilio-Signature header — skipping validation in dev")
-        return True
+        # Fail closed: an unsigned request is exactly what a forger would send.
+        logger.warning("Rejecting webhook %s: missing X-Twilio-Signature", request.url.path)
+        return bool(settings.ALLOW_UNSIGNED_WEBHOOKS)
     try:
         from twilio.request_validator import RequestValidator
         validator = RequestValidator(settings.TWILIO_AUTH_TOKEN)
-        url = str(request.url)
-        return validator.validate(url, {}, sig)
+        url = _twilio_validation_url(request)
+        if request.method == "POST":
+            form = await request.form()
+            params = {k: v for k, v in form.multi_items()}
+        else:
+            params = dict(request.query_params)
+        valid = validator.validate(url, params, sig)
+        if not valid:
+            logger.warning(
+                "Twilio signature validation failed: url=%s method=%s params=%s",
+                url,
+                request.method,
+                sorted(params.keys()),
+            )
+        return valid
     except Exception as e:
         logger.error("Twilio signature validation error: %s", e)
         return False
@@ -55,7 +93,7 @@ async def twiml_handler(
     Twilio fetches this URL when the lead answers the phone.
     We return TwiML that tells Twilio to stream audio to our WebSocket.
     """
-    if not _validate_twilio_signature(request):
+    if not await _validate_twilio_signature(request):
         raise HTTPException(status_code=403, detail="Invalid Twilio signature")
     logger.info(f"Twilio TwiML requested: call_id={call_id}, tenant_id={tenant_id}")
     # Mark call as answered when Twilio fetches TwiML (lead picked up)
@@ -140,7 +178,7 @@ async def status_callback(request: Request, call_id: str = Query("")):
     Twilio sends status updates here as the call progresses.
     Events: initiated, ringing, answered, completed
     """
-    if not _validate_twilio_signature(request):
+    if not await _validate_twilio_signature(request):
         raise HTTPException(status_code=403, detail="Invalid Twilio signature")
     form = await request.form() if request.method == "POST" else {}
     if not form:
@@ -225,7 +263,7 @@ async def status_callback(request: Request, call_id: str = Query("")):
 @router.post("/recording")
 async def recording_callback(request: Request, call_id: str = Query("")):
     """Twilio sends the recording URL here when recording is ready."""
-    if not _validate_twilio_signature(request):
+    if not await _validate_twilio_signature(request):
         raise HTTPException(status_code=403, detail="Invalid Twilio signature")
     form = await request.form()
     recording_url = form.get("RecordingUrl", "")

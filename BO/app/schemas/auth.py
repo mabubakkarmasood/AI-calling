@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, field_validator
 from typing import Optional
 from uuid import UUID
 
@@ -7,8 +7,13 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: str
     full_name: str
-    # company_name removed - will be collected after plan selection
 
+    @field_validator("password")
+    @classmethod
+    def password_min_length(cls, v: str) -> str:
+        if len((v or "").strip()) < 8:
+            raise ValueError("Password must be at least 8 characters")
+        return v
 
 class LoginRequest(BaseModel):
     email: EmailStr
@@ -22,6 +27,11 @@ class SendVerificationCodeRequest(BaseModel):
 class VerifyCodeRequest(BaseModel):
     email: EmailStr
     code: str
+
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    new_password: str
 
 
 class CompleteRegistrationRequest(BaseModel):
@@ -39,6 +49,13 @@ class CompleteRegistrationRequest(BaseModel):
     billing_address_state: Optional[str] = None
     billing_address_postal_code: Optional[str] = None
     billing_address_country: Optional[str] = None  # ISO 3166-1 alpha-2
+
+    @field_validator("password")
+    @classmethod
+    def password_min_length(cls, v: str) -> str:
+        if len((v or "").strip()) < 8:
+            raise ValueError("Password must be at least 8 characters")
+        return v
 
 
 class TokenResponse(BaseModel):

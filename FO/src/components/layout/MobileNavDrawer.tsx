@@ -9,9 +9,9 @@ import { MAIN_NAV, filterVisibleMainNav, type MainNavItem } from './mainNavConfi
 
 /** Always reachable while plan features are still loading (sidebar is empty until then). */
 const FALLBACK_LINKS: { name: string; href: string }[] = [
-  { name: 'Dashboard', href: '/' },
-  { name: 'Billing', href: '/billing' },
-  { name: 'Settings', href: '/settings' },
+  { name: 'Dashboard', href: '/app' },
+  { name: 'Billing', href: '/app/billing' },
+  { name: 'Settings', href: '/app/settings' },
 ];
 
 export default function MobileNavDrawer({
@@ -153,6 +153,7 @@ function MobileNavBlock({ item }: { item: MainNavItem }) {
         <NavLink
           key={child.href}
           to={child.href}
+          end
           className={({ isActive }) =>
             cn(
               'ml-2 flex items-center gap-2 rounded-xl border-l-2 border-primary-200 py-2 pl-3 text-sm font-medium dark:border-primary-800',

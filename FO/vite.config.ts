@@ -10,6 +10,7 @@ export default defineConfig({
     },
   },
   server: {
+    host: true,
     port: 5173,
     // Cloudflare / ngrok tunnels use a changing hostname; allow any Host header in dev only
     allowedHosts: true,

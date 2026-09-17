@@ -40,7 +40,7 @@ def compute_twilio_billable_duration_seconds(
     rules: Optional[VoiceBillingRules] = None,
 ) -> int:
     """
-    Seconds charged on per_minute packages — uses admin module rules (min + block size).
+    Seconds charged on per_minute packages - uses admin module rules (min + block size).
     """
     cfg = rules or VoiceBillingRules()
     min_sec = max(1, int(cfg.min_billable_sec))
@@ -62,7 +62,7 @@ def resolve_billable_duration_seconds(
     twilio_duration_sec: Optional[int] = None,
 ) -> int:
     """
-    Talk time only — not ring time. Unanswered / failed calls return 0 even if Twilio reports seconds.
+    Talk time only - not ring time. Unanswered / failed calls return 0 even if Twilio reports seconds.
     """
     if call.status in _UNANSWERED_TERMINAL_STATUSES:
         return 0

@@ -76,3 +76,56 @@ class TestHealthEndpoints:
         resp = client.get("/")
         assert resp.status_code == 200
         assert "docs" in resp.json()
+
+
+class TestRegisterFlow:
+    def test_register_sends_verification_code(self, client, monkeypatch):
+        from app.services import email_service as email_service_module
+
+        monkeypatch.setattr(
+            email_service_module.EmailService,
+            "send_verification_code",
+            lambda self, email: ("123456", __import__("datetime").datetime.utcnow(), True),
+        )
+
+        resp = client.post(
+            "/api/auth/register",
+            json={
+                "email": "newuser@example.com",
+                "password": "securepass123",
+                "full_name": "New User",
+            },
+        )
+        assert resp.status_code == 201
+        assert "Verification code sent" in resp.json()["message"]
+
+    def test_register_fails_when_email_not_delivered(self, client, monkeypatch):
+        from app.services import email_service as email_service_module
+
+        monkeypatch.setattr(
+            email_service_module.EmailService,
+            "send_verification_code",
+            lambda self, email: ("123456", __import__("datetime").datetime.utcnow(), False),
+        )
+
+        resp = client.post(
+            "/api/auth/register",
+            json={
+                "email": "blocked@example.com",
+                "password": "securepass123",
+                "full_name": "Blocked User",
+            },
+        )
+        assert resp.status_code == 503
+        assert "Could not send verification email" in resp.json()["detail"]
+
+    def test_register_rejects_short_password(self, client):
+        resp = client.post(
+            "/api/auth/register",
+            json={
+                "email": "shortpw@example.com",
+                "password": "short",
+                "full_name": "Short PW",
+            },
+        )
+        assert resp.status_code == 422

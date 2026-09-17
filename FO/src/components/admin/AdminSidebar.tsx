@@ -63,6 +63,14 @@ const navStructure: (NavItem | NavGroup)[] = [
   },
 
   {
+    label: 'Panel',
+    defaultOpen: true,
+    items: [
+      { name: 'Chat Panel', href: '/admin/panel/chat', icon: MessageCircle, permission: 'tenants' },
+    ],
+  },
+
+  {
     label: 'Monitoring',
     defaultOpen: true,
     items: [

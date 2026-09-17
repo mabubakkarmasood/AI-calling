@@ -1,4 +1,4 @@
-"""Admin add-ons CRUD — individual purchasable feature top-ups."""
+"""Admin add-ons CRUD - individual purchasable feature top-ups."""
 from typing import Optional
 from uuid import UUID
 import uuid as uuid_lib

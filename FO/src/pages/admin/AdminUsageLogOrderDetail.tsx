@@ -12,6 +12,7 @@ import {
   type FeatureModuleRateSnap,
 } from './adminPlanUsageHelpers';
 import { UsageLogFeatureSpreadsheet } from './UsageLogFeatureSpreadsheet';
+import { UsageLogAddonSection, type AddonUsagePanel } from './UsageLogAddonSection';
 
 interface PlanPayload {
   slug: string;
@@ -68,6 +69,7 @@ interface OrderDetailResponse {
   monthly_slices?: MonthlySlice[];
   term_commitments?: TermCommitment[];
   limits_are_monthly?: boolean;
+  addon_usage?: AddonUsagePanel | null;
 }
 
 interface MonthlySlice {
@@ -492,6 +494,8 @@ export default function AdminUsageLogOrderDetail() {
           </div>
         </div>
       )}
+
+      <UsageLogAddonSection addonUsage={data.addon_usage} />
 
       {plan.features.length > 0 && (
         <UsageLogFeatureSpreadsheet

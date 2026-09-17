@@ -18,6 +18,7 @@ from app.utils.encryption import encrypt_data, decrypt_data
 settings = get_settings()
 logger = logging.getLogger(__name__)
 router = APIRouter()
+oauth_callback_router = APIRouter()
 
 
 @router.get("/google/auth-url")
@@ -73,7 +74,7 @@ def get_google_auth_url(
     return {"auth_url": authorization_url}
 
 
-@router.get("/google/callback")
+@oauth_callback_router.get("/google/callback")
 def google_oauth_callback(
     code: str = Query(...),
     state: str = Query(""),

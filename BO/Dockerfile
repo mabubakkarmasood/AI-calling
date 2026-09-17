@@ -14,7 +14,7 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpq5 curl \
+    libpq5 curl libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /install /usr/local
@@ -23,9 +23,11 @@ RUN adduser --disabled-password --gecos "" appuser
 
 WORKDIR /app
 COPY . .
-RUN mkdir -p uploads && chown -R appuser:appuser /app
+RUN mkdir -p uploads data/catalog_dictionary/projects data/chat_ml_models \
+    && chown -R appuser:appuser /app
 
-USER appuser
+USER root
+ENTRYPOINT ["sh", "/app/docker-entrypoint.sh"]
 
 EXPOSE 8000
 

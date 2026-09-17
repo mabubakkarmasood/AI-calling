@@ -1,4 +1,4 @@
-"""Follow-up call metering — calls placed, not campaigns created."""
+"""Follow-up call metering - calls placed, not campaigns created."""
 from unittest.mock import MagicMock
 from uuid import uuid4
 

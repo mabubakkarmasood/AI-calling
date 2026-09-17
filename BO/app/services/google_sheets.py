@@ -227,7 +227,7 @@ class GoogleSheetsService:
                         body={"values": [["Lead Name", "Email", "Phone", "Company", "Meeting Time", "Summary", "Transcript", "AI Notes"]]},
                     ).execute()
             except Exception as e:
-                logger.warning(f"Could not check/create headers for tab '{raw_name}' — creating tab: {e}")
+                logger.warning(f"Could not check/create headers for tab '{raw_name}' - creating tab: {e}")
                 try:
                     service.spreadsheets().batchUpdate(
                         spreadsheetId=sheet_id,

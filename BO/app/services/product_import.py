@@ -1,4 +1,4 @@
-"""Product catalog CSV/XLSX import — parse, map columns, validate rows."""
+"""Product catalog CSV/XLSX import - parse, map columns, validate rows."""
 from __future__ import annotations
 
 import csv
@@ -9,18 +9,72 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from app.services.product_audience import normalize_audience, resolve_product_audience
+from app.services.catalog_query_plan import fill_variants_from_title
+
 logger = logging.getLogger(__name__)
 
 MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024  # 20 MB
 BATCH_SIZE = 500
 
+
+def product_variant_key(
+    name: str,
+    color: str | None = None,
+    size: str | None = None,
+    cup_size: str | None = None,
+) -> str:
+    """Unique import key: same name allowed when color/size/cup differ."""
+    n = (name or "").strip().lower()
+    c = (color or "").strip().lower()
+    s = (size or "").strip().lower()
+    cup = (cup_size or "").strip().lower()
+    return f"{n}|{c}|{s}|{cup}"
+
+
+_HEX6 = re.compile(r"^#([0-9A-Fa-f]{6})$")
+_HEX3 = re.compile(r"^#([0-9A-Fa-f]{3})$")
+
+
+def normalize_color_hex(value: str | None) -> str | None:
+    """Normalize #RGB or #RRGGBB for website swatches."""
+    s = (value or "").strip()
+    if not s:
+        return None
+    if not s.startswith("#"):
+        if re.fullmatch(r"[0-9A-Fa-f]{6}", s):
+            s = f"#{s}"
+        elif re.fullmatch(r"[0-9A-Fa-f]{3}", s):
+            s = f"#{s}"
+        else:
+            return None
+    m6 = _HEX6.match(s)
+    if m6:
+        return f"#{m6.group(1).upper()}"
+    m3 = _HEX3.match(s)
+    if m3:
+        h = m3.group(1).upper()
+        return f"#{h[0]}{h[0]}{h[1]}{h[1]}{h[2]}{h[2]}"
+    return None
+
+
 PRODUCT_FIELDS = frozenset({
     "name",
+    "brand",
     "description",
     "price",
+    "discount_price",
     "currency",
     "category",
     "image_url",
+    "store_url",
+    "store_product_id",
+    "color",
+    "color_hex",
+    "size",
+    "cup_size",
+    "meta_keywords",
+    "audience",
     "is_active",
     "sort_order",
     "skip",
@@ -33,6 +87,11 @@ EXACT_HEADER_MAP = {
     "title": "name",
     "product": "name",
     "product title": "name",
+    "brand": "brand",
+    "brand name": "brand",
+    "brand_name": "brand",
+    "manufacturer": "brand",
+    "vendor": "brand",
     "description": "description",
     "desc": "description",
     "details": "description",
@@ -41,10 +100,23 @@ EXACT_HEADER_MAP = {
     "price": "price",
     "unit price": "price",
     "unit_price": "price",
-    "sale price": "price",
-    "sale_price": "price",
+    "list price": "price",
+    "list_price": "price",
+    "regular price": "price",
+    "regular_price": "price",
+    "mrp": "price",
     "cost": "price",
     "amount": "price",
+    "discount_price": "discount_price",
+    "discount price": "discount_price",
+    "discounted price": "discount_price",
+    "discounted_price": "discount_price",
+    "sale price": "discount_price",
+    "sale_price": "discount_price",
+    "offer price": "discount_price",
+    "offer_price": "discount_price",
+    "special price": "discount_price",
+    "special_price": "discount_price",
     "currency": "currency",
     "currency code": "currency",
     "currency_code": "currency",
@@ -60,6 +132,45 @@ EXACT_HEADER_MAP = {
     "photo": "image_url",
     "picture": "image_url",
     "thumbnail": "image_url",
+    "store_url": "store_url",
+    "store url": "store_url",
+    "product url": "store_url",
+    "product_url": "store_url",
+    "website url": "store_url",
+    "website_url": "store_url",
+    "link": "store_url",
+    "url": "store_url",
+    "store_product_id": "store_product_id",
+    "store product id": "store_product_id",
+    "product id": "store_product_id",
+    "product_id": "store_product_id",
+    "merchant product id": "store_product_id",
+    "merchant_product_id": "store_product_id",
+    "woocommerce id": "store_product_id",
+    "shopify id": "store_product_id",
+    "color": "color",
+    "colour": "color",
+    "product color": "color",
+    "product_color": "color",
+    "color_hex": "color_hex",
+    "color hex": "color_hex",
+    "colour hex": "color_hex",
+    "hex": "color_hex",
+    "hex color": "color_hex",
+    "size": "size",
+    "product size": "size",
+    "product_size": "size",
+    "cup_size": "cup_size",
+    "cup size": "cup_size",
+    "meta_keywords": "meta_keywords",
+    "meta keywords": "meta_keywords",
+    "keywords": "meta_keywords",
+    "search keywords": "meta_keywords",
+    "tags": "meta_keywords",
+    "audience": "audience",
+    "gender": "audience",
+    "target audience": "audience",
+    "target_audience": "audience",
     "is_active": "is_active",
     "active": "is_active",
     "visible": "is_active",
@@ -73,12 +184,22 @@ EXACT_HEADER_MAP = {
 
 KEYWORD_MAP = {
     "name": ["product name", "product_name", "item name", "item_name", "product title"],
+    "brand": ["brand name", "brand_name", "manufacturer", "vendor", "label"],
     "description": ["product description", "product_description", "long description", "short description"],
-    "price": ["sale price", "sale_price", "list price", "list_price", "retail price", "regular price"],
+    "price": ["list price", "list_price", "retail price", "regular price", "unit price", "mrp"],
+    "discount_price": ["discount price", "discount_price", "sale price", "sale_price", "offer price", "special price"],
     "currency": ["curr", "currency code"],
     "category": ["product type", "product_type", "group", "department"],
     "is_active": ["is active", "is_visible", "in stock", "published"],
     "sort_order": ["display order", "display_order", "sort index"],
+    "store_url": ["product link", "product_link", "product page", "website link"],
+    "store_product_id": ["merchant id", "merchant_id", "woocommerce id", "shopify id", "item id"],
+    "color": ["colour", "product color", "product_color"],
+    "color_hex": ["color hex", "colour hex", "hex color", "hex"],
+    "size": ["product size", "product_size", "dimensions"],
+    "cup_size": ["cup size", "cup_size", "second size", "secondary size"],
+    "meta_keywords": ["meta keywords", "keywords", "search keywords", "tags", "search tags"],
+    "audience": ["target audience", "gender", "for men", "for women"],
 }
 
 
@@ -90,6 +211,37 @@ def strip_html_text(text: str) -> str:
     cleaned = html.unescape(cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
+
+
+def normalize_meta_keywords(value: str | None) -> str | None:
+    """Comma-separated meta keywords for catalog search. Empty if unused."""
+    raw = strip_html_text(value or "")
+    if not raw:
+        return None
+    parts = [p.strip()[:40] for p in re.split(r"[,;\n]+", raw) if p.strip()]
+    if not parts:
+        parts = [p for p in raw.split() if p]
+    out = ", ".join(parts[:30]).strip()[:500]
+    return out or None
+
+
+def import_patch_for_existing_row(
+    pdata: dict[str, Any],
+    *,
+    existing_brand: str | None,
+    existing_meta: str | None,
+) -> dict[str, Any]:
+    """Fields to merge onto an existing product when CSV row is a duplicate."""
+    patch: dict[str, Any] = {}
+    csv_brand = (pdata.get("brand") or "").strip() or None
+    if csv_brand and not (existing_brand or "").strip():
+        patch["brand"] = csv_brand
+    csv_meta = pdata.get("meta_keywords")
+    if csv_meta:
+        normalized = normalize_meta_keywords(str(csv_meta))
+        if normalized and normalized != (existing_meta or "").strip():
+            patch["meta_keywords"] = normalized
+    return patch
 
 
 def _image_column_score(header: str) -> int:
@@ -106,7 +258,8 @@ def _image_column_score(header: str) -> int:
         return 1
     if "image" in h or "photo" in h or "picture" in h or "img" in h:
         return 2
-    if h.startswith("http") or "molako.com/images" in h:
+    # Header is itself a URL (some exports use the first image URL as the header).
+    if h.startswith("http") or "/images" in h:
         return 2
     return 0
 
@@ -183,7 +336,7 @@ def merge_product_mappings(ai_mapping: dict[str, str], fallback: dict[str, str])
                 merged[col] = "name"
                 break
 
-    # One image_url column only — prefer AI/fallback full image
+    # One image_url column only - prefer AI/fallback full image
     image_cols = [c for c, f in merged.items() if f == "image_url"]
     if len(image_cols) > 1:
         best = max(image_cols, key=lambda h: _image_column_score(h))
@@ -286,7 +439,7 @@ _CURRENCY_ALIASES: dict[str, str] = {
 
 
 def normalize_currency(val: str) -> str:
-    """Map common spreadsheet labels to ISO codes (USD, PKR, INR, …)."""
+    """Map common spreadsheet labels to ISO codes (USD, PKR, INR, ...)."""
     raw = (val or "").strip()
     if not raw:
         return "USD"
@@ -311,6 +464,10 @@ def apply_product_mapping(rows: list[dict[str, str]], mapping: dict[str, str]) -
                 parsed = _parse_price(val)
                 if parsed is not None:
                     item["price"] = parsed
+            elif field == "discount_price":
+                parsed = _parse_price(val)
+                if parsed is not None:
+                    item["discount_price"] = parsed
             elif field == "is_active":
                 parsed = _parse_bool(val)
                 if parsed is not None:
@@ -321,6 +478,8 @@ def apply_product_mapping(rows: list[dict[str, str]], mapping: dict[str, str]) -
                     item["sort_order"] = parsed
             elif field == "name":
                 item["name"] = strip_html_text(val)[:255]
+            elif field == "brand":
+                item["brand"] = strip_html_text(val)[:120]
             elif field == "description":
                 item["description"] = strip_html_text(val)
             elif field == "currency":
@@ -330,9 +489,43 @@ def apply_product_mapping(rows: list[dict[str, str]], mapping: dict[str, str]) -
             elif field == "image_url":
                 if _looks_like_url(val):
                     item["image_url"] = val
+            elif field == "store_url":
+                if _looks_like_url(val):
+                    item["store_url"] = val
+            elif field == "store_product_id":
+                item["store_product_id"] = strip_html_text(val)[:64]
+            elif field == "color":
+                item["color"] = strip_html_text(val)[:100]
+            elif field == "color_hex":
+                item["color_hex"] = normalize_color_hex(val)
+            elif field == "size":
+                item["size"] = strip_html_text(val)[:100]
+            elif field == "cup_size":
+                item["cup_size"] = strip_html_text(val)[:20]
+            elif field == "meta_keywords":
+                item["meta_keywords"] = normalize_meta_keywords(val)
+            elif field == "audience":
+                item["audience"] = normalize_audience(val)
             else:
                 item[field] = val
         if item.get("name"):
+            color, size, cup = fill_variants_from_title(
+                item.get("name") or "",
+                color=item.get("color") or "",
+                size=item.get("size") or "",
+                cup_size=item.get("cup_size") or "",
+            )
+            if color:
+                item["color"] = color[:100]
+            if size:
+                item["size"] = size[:100]
+            if cup:
+                item["cup_size"] = cup[:20]
+            item["audience"] = resolve_product_audience(
+                item.get("audience"),
+                item.get("name"),
+                item.get("description"),
+            )
             products.append(item)
     return products
 
@@ -346,14 +539,19 @@ def build_import_warnings(
     warnings: list[str] = []
     fields = set(mapping.values())
     if "name" not in fields:
-        warnings.append('No "name" column mapped — import will fail.')
+        warnings.append('No "name" column mapped - import will fail.')
     if "image_url" not in fields:
-        warnings.append("No image column mapped — products will have no photos.")
+        warnings.append("No image column mapped - products will have no photos.")
     if "price" not in fields:
         warnings.append("No price column mapped.")
     if "currency" not in fields:
         warnings.append(
-            'No currency column mapped — all rows will import as USD. Add a "currency" column (e.g. PKR, INR, USD).'
+            'No currency column mapped - all rows will import as USD. Add a "currency" column (e.g. PKR, INR, USD).'
+        )
+    if "store_product_id" not in fields:
+        warnings.append(
+            'No store_product_id (product id / SKU) column mapped - required for Live API add/update/delete '
+            'and client price checks. Add a column like store_product_id or product_id to your CSV.'
         )
 
     missing_image = sum(1 for p in products[:100] if not p.get("image_url"))
@@ -365,7 +563,7 @@ def build_import_warnings(
         if f == "description" and raw_rows and "<" in str(raw_rows[0].get(c, ""))
     ]
     if html_desc_cols:
-        warnings.append("HTML detected in descriptions — will be converted to plain text on import.")
+        warnings.append("HTML detected in descriptions - will be converted to plain text on import.")
 
     mapped_summary = mapping_summary(mapping)
     if mapped_summary:
@@ -375,4 +573,4 @@ def build_import_warnings(
 
 
 def mapping_summary(mapping: dict[str, str]) -> str:
-    return ", ".join(f'"{col}" → {field}' for col, field in mapping.items() if field != "skip")
+    return ", ".join(f'"{col}" -> {field}' for col, field in mapping.items() if field != "skip")

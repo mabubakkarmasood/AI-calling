@@ -17,7 +17,7 @@ from app.models.call import Call
 
 logger = logging.getLogger(__name__)
 
-# Process this many leads per run; worker re-queues so agent "runs" every ~15–30 sec
+# Process this many leads per run; worker re-queues so agent "runs" every ~15-30 sec
 CAMPAIGN_CHUNK_SIZE = 10
 REQUEUE_COUNTDOWN_SEC = 15
 

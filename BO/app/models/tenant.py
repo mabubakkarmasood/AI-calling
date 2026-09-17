@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, DateTime, Text, Boolean, ForeignKey, Integer
+from sqlalchemy import Column, String, DateTime, Text, Boolean, ForeignKey, Integer, text
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 from app.database import Base
@@ -55,8 +55,9 @@ class Tenant(Base):
     embed_color = Column(String(20), nullable=True)  # e.g. #6366f1
     embed_template = Column(String(50), nullable=True)  # template_1, template_2, etc.
     embed_agent_name = Column(String(100), nullable=True)  # Name shown in embed chat header
+    embed_avatar = Column(String(50), nullable=True, default="robot_wave")
     company_description = Column(Text, nullable=True)
-    # Signup / billing contact (not Twilio outbound — see outbound_phone_number)
+    # Signup / billing contact (not Twilio outbound - see outbound_phone_number)
     contact_phone = Column(String(50), nullable=True)
     billing_address_line1 = Column(String(500), nullable=True)
     billing_address_city = Column(String(120), nullable=True)
@@ -64,11 +65,17 @@ class Tenant(Base):
     billing_address_postal_code = Column(String(32), nullable=True)
     billing_address_country = Column(String(2), nullable=True)  # ISO 3166-1 alpha-2
     product_display_country = Column(String(2), nullable=True, default="US")  # Catalog price display region
+    # Store locale. NULL means "use the deployment default" (DEFAULT_STORE_* settings).
+    store_currency = Column(String(3), nullable=True)  # ISO 4217, e.g. PKR, AED, USD
+    store_timezone = Column(String(64), nullable=True)  # IANA name, e.g. Asia/Karachi
+    store_language = Column(String(16), nullable=True)  # Reply language, e.g. en, ur_roman
     # WhatsApp Business API
     whatsapp_phone_number_id = Column(String(255), nullable=True)
     whatsapp_access_token_encrypted = Column(Text, nullable=True)
     whatsapp_business_account_id = Column(String(255), nullable=True)
     whatsapp_enabled = Column(Boolean, default=False)
+    whatsapp_welcome_template_name = Column(String(128), nullable=True)
+    whatsapp_welcome_template_language = Column(String(10), nullable=True)
     # Inbound calling config
     inbound_enabled = Column(Boolean, default=False)
     inbound_mode = Column(String(20), default="straight_ai")  # "straight_ai" or "ivr"
@@ -82,6 +89,8 @@ class Tenant(Base):
     # Frozen entitlements at purchase time; admin plan edits do not affect existing subscribers
     subscription_entitlement_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     subscription_plan_snapshot = Column(JSONB, nullable=True)
+    # One-time add-on credits per feature_key (never expire); chat tokens also use tenant_chat_token_pools.addon_balance
+    addon_credits = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     # Copy of FeatureModuleProperty rates at last plan apply / last recorded payment (usage log economics)
     feature_module_rates_snapshot = Column(JSONB, nullable=True)
     feature_module_rates_captured_at = Column(DateTime, nullable=True)
@@ -100,3 +109,5 @@ class Tenant(Base):
     lists = relationship("List", back_populates="tenant", cascade="all, delete-orphan")
     auto_provisioned_phone_number = relationship("PhoneNumber", foreign_keys=[auto_provisioned_phone_number_id], uselist=False)
     products = relationship("Product", back_populates="tenant", cascade="all, delete-orphan")
+    chat_projects = relationship("ChatProject", back_populates="tenant", cascade="all, delete-orphan")
+    product_projects = relationship("ProductProject", back_populates="tenant", cascade="all, delete-orphan")

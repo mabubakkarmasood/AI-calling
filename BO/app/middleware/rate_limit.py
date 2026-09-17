@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 _SKIP_PATHS = frozenset({
     "/health", "/ping", "/docs", "/openapi.json", "/redoc",
     "/api/health/scale",
+    "/api/whatsapp/webhook",
 })
 
 # Per-path limits; minute counters are keyed per path (see __call__) so a burst of
@@ -25,6 +26,8 @@ _SENSITIVE_PATHS: dict[str, int] = {
     "/api/auth/login": 10,
     "/api/auth/register": 5,
     "/api/auth/send-verification-code": 5,
+    "/api/auth/forgot-password/send-code": 5,
+    "/api/auth/reset-password": 10,
     "/api/auth/complete-registration": 10,
     "/api/billing/subscribe": 10,
     "/api/billing/webhook": 60,
@@ -59,7 +62,7 @@ def _get_redis():
 
 
 class RateLimitMiddleware:
-    """ASGI middleware — only intercepts HTTP scope; WebSocket scope passes through."""
+    """ASGI middleware - only intercepts HTTP scope; WebSocket scope passes through."""
 
     def __init__(self, app: ASGIApp):
         self.app = app

@@ -65,7 +65,7 @@ def decode_refresh_token(token: str) -> dict:
     if payload.get("type") != "refresh":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token type — expected refresh token",
+            detail="Invalid token type - expected refresh token",
         )
     return payload
 

@@ -15,6 +15,7 @@ import {
   FeatureLimitBar,
   limitBarValues,
 } from './adminPlanUsageHelpers';
+import AdminChatTokenPanel from './AdminChatTokenPanel';
 
 interface TenantDetail {
   id: string;
@@ -248,6 +249,8 @@ export default function AdminTenantDetail() {
                 </div>
               </div>
             </div>
+
+            <AdminChatTokenPanel tenantId={tenant.id} />
 
             {tenant.plan.features.length > 0 && (
               <div className="p-6 pt-5">

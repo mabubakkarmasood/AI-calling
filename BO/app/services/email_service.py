@@ -147,10 +147,10 @@ class EmailService:
         """Generate a 6-digit verification code."""
         return ''.join(random.choices(string.digits, k=6))
 
-    def send_verification_code(self, email: str) -> tuple[str, datetime]:
+    def send_verification_code(self, email: str) -> tuple[str, datetime, bool]:
         """
         Generate and send verification code to email.
-        Returns: (code, expires_at)
+        Returns: (code, expires_at, email_sent)
         """
         email = (email or "").strip().lower()
         code = self.generate_verification_code()
@@ -166,21 +166,18 @@ class EmailService:
         self.db.add(verification)
         self.db.commit()
 
-        # Send email
-        try:
-            self._send_email(
-                to_email=email,
-                subject="Verify your email address",
-                html_body=self._get_verification_email_html(code),
-                text_body=f"Your verification code is: {code}\n\nThis code expires in 15 minutes."
-            )
-            logger.info(f"Verification code sent to {email}")
-        except Exception as e:
-            logger.error(f"Failed to send verification email to {email}: {e}")
-            # Don't fail registration if email fails - code is still stored
-            # In production, you might want to retry or use a queue
+        email_sent = self._send_email(
+            to_email=email,
+            subject="Verify your email address",
+            html_body=self._get_verification_email_html(code),
+            text_body=f"Your verification code is: {code}\n\nThis code expires in 15 minutes.",
+        )
+        if email_sent:
+            logger.info("Verification code sent to %s", email)
+        else:
+            logger.error("Verification code stored for %s but email was not delivered", email)
 
-        return code, expires_at
+        return code, expires_at, email_sent
 
     def verify_code(self, email: str, code: str) -> bool:
         """
@@ -213,10 +210,10 @@ class EmailService:
 
         return True
 
-    def _send_email(self, to_email: str, subject: str, html_body: str, text_body: str):
+    def _send_email(self, to_email: str, subject: str, html_body: str, text_body: str) -> bool:
         """
-        Send email via SendGrid API or Gmail API (HTTPS) if configured, else SMTP.
-        SendGrid and Gmail API avoid SMTP port blocking on cloud VMs.
+        Send email via SendGrid API, Gmail API (HTTPS), or SMTP.
+        Tries each configured provider in order; returns True when one succeeds.
         """
         from_email = (
             getattr(settings, 'SENDGRID_FROM_EMAIL', None)
@@ -226,51 +223,56 @@ class EmailService:
             or 'noreply@aicalling.com'
         )
 
-        # Try SendGrid first (HTTPS)
-        if getattr(settings, 'SENDGRID_API_KEY', None):
-            _send_via_sendgrid(to_email, subject, html_body, text_body, from_email)
-            return
+        sendgrid_key = (getattr(settings, 'SENDGRID_API_KEY', None) or '').strip()
+        if sendgrid_key:
+            try:
+                _send_via_sendgrid(to_email, subject, html_body, text_body, from_email)
+                return True
+            except Exception as e:
+                logger.error("SendGrid failed for %s: %s", to_email, e)
 
-        # Try Gmail API (HTTPS)
-        if getattr(settings, 'GMAIL_CLIENT_ID', None) and getattr(settings, 'GMAIL_REFRESH_TOKEN', None):
-            _send_via_gmail_api(to_email, subject, html_body, text_body, from_email)
-            return
+        gmail_client = (getattr(settings, 'GMAIL_CLIENT_ID', None) or '').strip()
+        gmail_refresh = (getattr(settings, 'GMAIL_REFRESH_TOKEN', None) or '').strip()
+        if gmail_client and gmail_refresh:
+            try:
+                _send_via_gmail_api(to_email, subject, html_body, text_body, from_email)
+                return True
+            except Exception as e:
+                logger.error("Gmail API failed for %s: %s", to_email, e)
 
-        # Fall back to SMTP
-        smtp_host = getattr(settings, 'SMTP_HOST', None)
+        smtp_host = (getattr(settings, 'SMTP_HOST', None) or '').strip()
         smtp_port = getattr(settings, 'SMTP_PORT', 587)
         smtp_user = getattr(settings, 'SMTP_USER', None)
         smtp_password = getattr(settings, 'SMTP_PASSWORD', None)
 
-        if not smtp_host:
-            # In development, extract code from text_body for logging
+        if smtp_host:
+            msg = MIMEMultipart('alternative')
+            msg['Subject'] = subject
+            msg['From'] = from_email
+            msg['To'] = to_email
+            msg.attach(MIMEText(text_body, 'plain'))
+            msg.attach(MIMEText(html_body, 'html'))
+            try:
+                with smtplib.SMTP(smtp_host, smtp_port) as server:
+                    server.starttls()
+                    if smtp_user and smtp_password:
+                        server.login(smtp_user, smtp_password)
+                    server.send_message(msg)
+                return True
+            except Exception as e:
+                logger.error("SMTP failed for %s: %s", to_email, e)
+
+        if settings.DEBUG:
             code_match = text_body.split("code is: ")[1].split("\n")[0] if "code is: " in text_body else "N/A"
-            logger.info(f"[DEV] Verification code for {to_email}: {code_match}")
-            logger.warning("No email provider configured (SendGrid, Gmail API, or SMTP) - check logs for code.")
-            return
+            logger.info("[DEV] Verification code for %s: %s", to_email, code_match)
+            logger.warning("No working email provider — code logged above (DEBUG mode only).")
+            return True
 
-        # Create message
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = subject
-        msg['From'] = from_email
-        msg['To'] = to_email
-
-        # Add both plain text and HTML versions
-        part1 = MIMEText(text_body, 'plain')
-        part2 = MIMEText(html_body, 'html')
-        msg.attach(part1)
-        msg.attach(part2)
-
-        # Send email
-        try:
-            with smtplib.SMTP(smtp_host, smtp_port) as server:
-                server.starttls()
-                if smtp_user and smtp_password:
-                    server.login(smtp_user, smtp_password)
-                server.send_message(msg)
-        except Exception as e:
-            logger.error(f"SMTP error: {e}")
-            raise
+        logger.warning(
+            "No working email provider for %s (SendGrid, Gmail API, and SMTP unavailable or failed).",
+            to_email,
+        )
+        return False
 
     def _get_verification_email_html(self, code: str) -> str:
         """Generate HTML email template for verification code."""

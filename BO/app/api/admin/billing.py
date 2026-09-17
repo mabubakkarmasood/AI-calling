@@ -75,7 +75,7 @@ _GATEWAY_TABLE_LEGEND = {
     "columns": [
         {"name": "log_id", "description": "Stable unique id for this log row (UUID as text)."},
         {"name": "order_id", "description": "Stripe subscription id when the tenant has one; otherwise the tenant id (same as the Order id shown in admin)."},
-        {"name": "customer_id", "description": "Tenant (account) id — the customer record this checkout belongs to."},
+        {"name": "customer_id", "description": "Tenant (account) id - the customer record this checkout belongs to."},
         {"name": "category", "description": "Reserved for future use; left empty."},
         {"name": "scope", "description": "Rough channel: stripe_webhook, checkout_client, or an API path fragment."},
         {"name": "method", "description": "Main label: Stripe event type, checkout step name, or API summary."},
@@ -127,12 +127,12 @@ def _fetch_activity_logs_for_subscription(
     plan_slug_for_view: Optional[str] = None,
 ) -> list:
     """
-    Return activity log rows for the admin Order info → Log/history tab.
+    Return activity log rows for the admin Order info -> Log/history tab.
 
     - Default: scope to the tenant's **current** Stripe subscription (existing behaviour).
-    - When ``stripe_invoice_id`` is set (``in_…``): scope to that **invoice** and its
+    - When ``stripe_invoice_id`` is set (``in_...``): scope to that **invoice** and its
       subscription id (for the order row the admin clicked), plus checkout journey
-      lines in a short window that mention the **view** plan slug — not the tenant's
+      lines in a short window that mention the **view** plan slug - not the tenant's
       current plan after an upgrade.
     """
     sub_id: Optional[str] = tenant.stripe_subscription_id
@@ -237,7 +237,7 @@ def _fetch_activity_logs_for_subscription(
             .all()
         )
 
-    # Step 1 — logs that directly mention the subscription ID anywhere in the body
+    # Step 1 - logs that directly mention the subscription ID anywhere in the body
     sub_id_cond = or_(
         _jsonb_has(TenantPaymentActivityLog.request_body, sub_id),
         _jsonb_has(TenantPaymentActivityLog.response_body, sub_id),
@@ -249,7 +249,7 @@ def _fetch_activity_logs_for_subscription(
         .all()
     )
 
-    # Step 2 — extract checkout session ID (cs_xxx) from those logs
+    # Step 2 - extract checkout session ID (cs_xxx) from those logs
     session_id: Optional[str] = None
     for r in sub_matched:
         for blob in (r.request_body, r.response_body):
@@ -270,7 +270,7 @@ def _fetch_activity_logs_for_subscription(
         if session_id:
             break
 
-    # Step 3 — build the combined filter
+    # Step 3 - build the combined filter
     conditions: list = [sub_id_cond]
 
     if session_id:
@@ -312,7 +312,7 @@ def _fetch_activity_logs_for_subscription(
     )
     # If the tenant has a subscription id but no stored log row mentions it yet (e.g. webhook never
     # reached the app, or create-checkout logged subscription=null while session was still open),
-    # the scoped filter returns nothing — fall back to recent tenant-wide logs so admins are not blind.
+    # the scoped filter returns nothing - fall back to recent tenant-wide logs so admins are not blind.
     if not rows:
         return (
             db.query(TenantPaymentActivityLog)
@@ -411,7 +411,7 @@ def _stripe_cancel_supplement_rows(
 ) -> list:
     """
     Log/history is normally fed by Stripe webhooks. If the terminal never shows POST /api/billing/webhook,
-    cancellations still exist in Stripe — list canceled subscriptions for this customer and surface them
+    cancellations still exist in Stripe - list canceled subscriptions for this customer and surface them
     here (deduped against rows that already came from webhooks).
 
     When `current_sub_id` is supplied (the tenant's active subscription), only that subscription is
@@ -434,7 +434,7 @@ def _stripe_cancel_supplement_rows(
             if not sid:
                 continue
             # Only surface supplement rows for the subscription currently being viewed.
-            # Old/previous subscriptions are intentionally excluded — their webhook logs
+            # Old/previous subscriptions are intentionally excluded - their webhook logs
             # belong to a different order and must not bleed into this one's log view.
             if current_sub_id and str(sid) != str(current_sub_id):
                 continue
@@ -802,7 +802,7 @@ def plan_purchased_usage_for_tenant(
         merged_builder = snap_builder
         merged_feature_limits = merge_feature_limits_from_builder(snap_builder, snap_fl)
     elif for_usage_log:
-        # Usage log must reflect the frozen snapshot only — never fill from live Plan.builder_line_items.
+        # Usage log must reflect the frozen snapshot only - never fill from live Plan.builder_line_items.
         merged_builder = list(snap_builder) if isinstance(snap_builder, list) else []
         merged_feature_limits = merge_feature_limits_from_builder(merged_builder, snap_fl)
     else:
@@ -941,7 +941,7 @@ def plan_purchased_usage_for_tenant(
 
 
 def _subscription_list_rows(db: Session) -> List[Dict[str, Any]]:
-    """One row per tenant — current subscription snapshot (admin Subscriptions tab)."""
+    """One row per tenant - current subscription snapshot (admin Subscriptions tab)."""
     tenants = db.query(Tenant).order_by(Tenant.created_at.desc()).all()
     plans = {p.slug: p for p in db.query(Plan).all()}
     now = datetime.utcnow()
@@ -983,11 +983,11 @@ def _subscription_list_rows(db: Session) -> List[Dict[str, Any]]:
         if isinstance(snap_name, str):
             snap_name = snap_name.strip() or None
         slug = (t.subscription_plan or "").strip()
-        # DB default is often "free" with no Plan row — do not surface as a named package in admin lists.
+        # DB default is often "free" with no Plan row - do not surface as a named package in admin lists.
         if not plan and not snap_name and slug in ("", "free"):
-            display_plan_name = "—"
+            display_plan_name = "-"
         else:
-            display_plan_name = (plan.name if plan else None) or snap_name or slug or "—"
+            display_plan_name = (plan.name if plan else None) or snap_name or slug or "-"
         raw_pm = (snap or {}).get("price_monthly") if snap else None
         snap_price = float(raw_pm) if isinstance(raw_pm, (int, float)) else None
         if plan is not None:
@@ -1061,8 +1061,8 @@ def _usage_log_order_rows_from_db(db: Session) -> List[Dict[str, Any]]:
         )
         pl = plans.get(plan_slug)
         snap_name = (frozen.get("plan_name") or "").strip() if frozen else ""
-        display_plan = snap_name or (pl.name if pl else None) or plan_slug or "—"
-        raw_name = primary_raw.get(o.tenant_id) or (t.name if t else "") or "—"
+        display_plan = snap_name or (pl.name if pl else None) or plan_slug or "-"
+        raw_name = primary_raw.get(o.tenant_id) or (t.name if t else "") or "-"
         first_name, last_name = split_full_name(raw_name)
         inv_id = (o.stripe_invoice_id or "").strip()
         order_id_display = (o.order_label or "").strip() or inv_id or str(o.id)
@@ -1168,14 +1168,14 @@ def _stripe_invoice_order_rows_internal(db: Session) -> Optional[List[Dict[str, 
         if trow and isinstance(trow.subscription_plan_snapshot, dict):
             snap_name = (trow.subscription_plan_snapshot.get("plan_name") or "").strip() or None
         line_label = _invoice_lines_package_label(inv)
-        if line_label != "—":
+        if line_label != "-":
             display_plan = line_label
         elif pl:
             display_plan = pl.name
         elif snap_name:
             display_plan = snap_name
         else:
-            display_plan = plan_slug or "—"
+            display_plan = plan_slug or "-"
 
         st = inv.get("status_transitions") or {}
         paid_at = st.get("paid_at") if isinstance(st, dict) else None
@@ -1340,7 +1340,7 @@ def list_usage_log(
     for r in raw_rows:
         fn = (r.get("first_name") or "").strip()
         ln = (r.get("last_name") or "").strip()
-        client_display = (f"{fn} {ln}").strip() or (r.get("name") or "").strip() or "—"
+        client_display = (f"{fn} {ln}").strip() or (r.get("name") or "").strip() or "-"
         inv_key = r.get("stripe_invoice_id") or ""
         oid = str(r.get("order_id") or r.get("id") or "")
         pkg = (r.get("plan_name") or "") or ""
@@ -1372,7 +1372,7 @@ def list_usage_log(
             "tenant_id": r["tenant_id"],
             "client_display": client_display,
             "order_id": oid,
-            "package_name": pkg or pslug or "—",
+            "package_name": pkg or pslug or "-",
             "plan_slug": pslug,
             "occurred_at": r.get("created_at"),
             "amount_usd": r.get("price"),
@@ -1498,6 +1498,9 @@ def usage_log_order_detail(
             tc = term_commitment_summary(snap_slices, fk)
             if tc:
                 term_commitments.append(tc)
+    from app.services.addon_entitlement_usage import build_entitlement_addon_usage_panel
+
+    addon_usage = build_entitlement_addon_usage_panel(db, tenant, order_eid)
     return {
         "tenant": {
             "id": str(tenant.id),
@@ -1545,6 +1548,7 @@ def usage_log_order_detail(
         "monthly_slices": monthly_slices,
         "term_commitments": term_commitments,
         "limits_are_monthly": bool(snap.get("limits_are_monthly")) if isinstance(snap, dict) else False,
+        "addon_usage": addon_usage,
     }
 
 
@@ -1610,6 +1614,10 @@ def usage_log_detail(
             rates_for_pool = from_cat
     package_pool_estimate = package_pool_estimate_for_usage_log(pu, rates_for_pool)
 
+    from app.services.addon_entitlement_usage import build_entitlement_addon_usage_panel
+
+    addon_usage = build_entitlement_addon_usage_panel(db, tenant, tenant.subscription_entitlement_id)
+
     return {
         "tenant": {
             "id": str(tenant.id),
@@ -1640,11 +1648,12 @@ def usage_log_detail(
         "purchased": purchased_payload,
         "current_usage": current_usage_dict,
         "package_pool_estimate": package_pool_estimate,
+        "addon_usage": addon_usage,
     }
 
 
 # Stripe subscription invoice lines often look like:
-# "1 × AI Caller - st (at $242.95 / every 3 months)" — admin Orders only needs the product title.
+# "1 × AI Caller - st (at $242.95 / every 3 months)" - admin Orders only needs the product title.
 _STRIPE_LINE_QTY_PREFIX = re.compile(r"^\s*\d+\s*[×x]\s*", re.IGNORECASE)
 _STRIPE_LINE_AT_SUFFIX = re.compile(r"\s*\(\s*at\s+\$[^)]+\)\s*$", re.IGNORECASE)
 
@@ -1661,7 +1670,7 @@ def _simplify_stripe_invoice_line_description(text: str) -> str:
 def _invoice_lines_package_label(inv: Dict[str, Any]) -> str:
     lines = inv.get("lines")
     if not isinstance(lines, dict):
-        return "—"
+        return "-"
     data = lines.get("data") or []
     parts: List[str] = []
     for line in data[:12]:
@@ -1680,7 +1689,7 @@ def _invoice_lines_package_label(inv: Dict[str, Any]) -> str:
         if p not in seen:
             seen.add(p)
             uniq.append(p)
-    return " · ".join(uniq) if uniq else "—"
+    return " · ".join(uniq) if uniq else "-"
 
 
 def _invoice_plan_slug_guess(inv: Dict[str, Any], tenant_plan: str) -> str:
@@ -1723,14 +1732,44 @@ def list_orders(
     db: Session = Depends(get_db),
 ):
     """
-    Sales **Orders** list: one row per Stripe invoice tied to a platform tenant (paid, open,
-    void, etc.), so renewals, pending collection, and voided/cancelled invoices can be audited.
-    Without Stripe, falls back to the same one-row-per-tenant shape as /subscriptions.
+    Sales **Orders** list: Stripe subscription invoices plus one-time **add-on** purchases.
     """
+    from app.services.addon_order_service import list_addon_orders_for_admin
+
     inv = _stripe_invoice_order_rows_internal(db)
     if inv is not None:
-        return inv
-    return _subscription_list_rows(db)
+        sub_rows = inv
+    else:
+        sub_rows = _subscription_list_rows(db)
+    for r in sub_rows:
+        r.setdefault("order_type", "subscription")
+
+    addon_rows = list_addon_orders_for_admin(db)
+    merged = sub_rows + addon_rows
+    merged.sort(key=lambda r: (r.get("created_at") or ""), reverse=True)
+    return merged
+
+
+@router.get("/addon-orders/{order_id}")
+def get_addon_order_detail(
+    order_id: str,
+    admin: AdminUser = Depends(require_permission("billing")),
+    db: Session = Depends(get_db),
+):
+    """Detail for a one-time add-on purchase (not subscription usage log)."""
+    from uuid import UUID
+
+    from app.services.addon_order_service import build_addon_order_detail
+
+    try:
+        oid = UUID(order_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid add-on order id")
+
+    payload = build_addon_order_detail(db, oid)
+    if not payload:
+        raise HTTPException(status_code=404, detail="Add-on order not found")
+    return payload
 
 
 def _algebraic_split_package_promo_vs_coupon(
@@ -1854,7 +1893,7 @@ def _subscription_totals_discount_breakdown(
     has_verified_admin_coupon = bool(coupon_id_raw and str(coupon_id_raw).strip())
 
     # Label for Totals "coupon" row: only when an admin promo_codes row was applied (id on snapshot).
-    # Do NOT treat checkout_promo_code_entered alone as a coupon — it may be a typo, plan slug, or
+    # Do NOT treat checkout_promo_code_entered alone as a coupon - it may be a typo, plan slug, or
     # package-promo name attempt, and would wrongly attribute 100% of cycle discount to "coupon".
     coupon_label: Optional[str] = None
     if has_verified_admin_coupon:
@@ -1952,8 +1991,8 @@ def _package_promotion_admin_dict(pr: PackagePromotion) -> Dict[str, Any]:
 @router.get("/subscriptions/{tenant_id}")
 def subscription_detail(
     tenant_id: str,
-    order_id: Optional[str] = Query(None, description="usage_log_orders.id — when set, use frozen snapshot for this historical order"),
-    invoice: Optional[str] = Query(None, description="Stripe invoice id in_… — ties the page to that invoice even without a usage_log_orders row"),
+    order_id: Optional[str] = Query(None, description="usage_log_orders.id - when set, use frozen snapshot for this historical order"),
+    invoice: Optional[str] = Query(None, description="Stripe invoice id in_... - ties the page to that invoice even without a usage_log_orders row"),
     admin: AdminUser = Depends(require_permission("billing")),
     db: Session = Depends(get_db),
 ):
@@ -2222,7 +2261,7 @@ def subscription_detail(
         purchase_discounts["discount_attribution_note"] = (
             "Something was typed in the checkout promo/coupon field, but it did not resolve to an admin coupon "
             "(no coupon id on the snapshot). Any discount vs list is from package billing prices or a package promotion "
-            "not recorded with name/id here — check Totals and catalog promos below."
+            "not recorded with name/id here - check Totals and catalog promos below."
         )
 
     fpp_id = (snap or {}).get("checkout_package_promotion_id") or inf_pid
@@ -2565,23 +2604,50 @@ def revenue_overview(
     admin: AdminUser = Depends(require_permission("billing")),
     db: Session = Depends(get_db),
 ):
-    plan_prices = {p.slug: p.price_monthly or 0 for p in db.query(Plan).all()}
-    plan_distribution = db.query(
-        Tenant.subscription_plan, func.count(Tenant.id)
-    ).filter(Tenant.is_active == True).group_by(Tenant.subscription_plan).all()
+    from app.services.admin_revenue_service import build_revenue_overview
 
-    mrr = sum(plan_prices.get(slug, 0) * cnt for slug, cnt in plan_distribution)
-    total_tenants = sum(cnt for _, cnt in plan_distribution)
-    churned = db.query(func.count(Tenant.id)).filter(Tenant.is_active == False).scalar() or 0
+    return build_revenue_overview(db)
 
-    return {
-        "mrr": round(mrr, 2),
-        "arr": round(mrr * 12, 2),
-        "total_active_tenants": total_tenants,
-        "churned_tenants": churned,
-        "churn_rate": round(churned / max(total_tenants + churned, 1) * 100, 1),
-        "plan_distribution": [{"plan": slug, "count": cnt, "revenue": round(plan_prices.get(slug, 0) * cnt, 2)} for slug, cnt in plan_distribution],
-    }
+
+@router.get("/revenue/packages/{plan_slug}/tenants")
+def revenue_package_tenants(
+    plan_slug: str,
+    admin: AdminUser = Depends(require_permission("billing")),
+    db: Session = Depends(get_db),
+):
+    from app.services.admin_revenue_service import list_package_tenants
+
+    return list_package_tenants(db, plan_slug)
+
+
+@router.get("/revenue/customers")
+def revenue_customers(
+    limit: Optional[int] = Query(None, ge=1, le=500),
+    admin: AdminUser = Depends(require_permission("billing")),
+    db: Session = Depends(get_db),
+):
+    from app.services.admin_revenue_service import list_revenue_customers
+
+    return list_revenue_customers(db, limit=limit)
+
+
+@router.get("/revenue/customers/{tenant_id}")
+def revenue_customer_detail(
+    tenant_id: str,
+    admin: AdminUser = Depends(require_permission("billing")),
+    db: Session = Depends(get_db),
+):
+    from app.services.admin_revenue_service import get_revenue_customer_detail
+
+    try:
+        tid = UUID(tenant_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid tenant id")
+
+    payload = get_revenue_customer_detail(db, tid)
+    if not payload:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    return payload
 
 
 class ForcePlanChange(BaseModel):

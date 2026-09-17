@@ -1,6 +1,15 @@
-name,description,price,currency,category,image_url,is_active,sort_order
-"Basic Plan","Monthly subscription with core features",29.99,USD,Plans,https://example.com/images/basic.png,true,1
-"Pro Plan","Advanced features for growing teams",79.99,USD,Plans,https://example.com/images/pro.png,true,2
-"Consultation Call","One-hour strategy session",150.00,USD,Services,,true,3
-"Handcrafted Rug","Premium wool rug",12500,PKR,Home,https://example.com/images/rug.png,true,4
-"Legacy Widget","Discontinued item",0,USD,Hardware,,false,99
+name,brand,store_product_id,description,meta_keywords,price,discount_price,currency,category,audience,color,color_hex,size,cup_size,image_url,store_url,is_active,sort_order
+"Classic T-Shirt","Acme",7761,"Soft cotton tee","tshirt, cotton, casual, unisex",24.99,,USD,Apparel,unisex,Navy,#1E3A5F,S,,https://example.com/images/tshirt-navy-s.png,https://example.com/products/tshirt-navy-s,true,1
+"Classic T-Shirt","Acme",7762,"Soft cotton tee","tshirt, cotton, casual, unisex",24.99,,USD,Apparel,unisex,Navy,#1E3A5F,M,,https://example.com/images/tshirt-navy-m.png,https://example.com/products/tshirt-navy-m,true,2
+"Classic T-Shirt","Acme",7763,"Soft cotton tee","tshirt, cotton, casual, unisex",24.99,,USD,Apparel,unisex,Navy,#1E3A5F,L,,https://example.com/images/tshirt-navy-l.png,https://example.com/products/tshirt-navy-l,true,3
+"Classic T-Shirt","Acme",7764,"Soft cotton tee","tshirt, cotton, casual, unisex",24.99,,USD,Apparel,unisex,Black,#171717,S,,https://example.com/images/tshirt-black-s.png,https://example.com/products/tshirt-black-s,true,4
+"Classic T-Shirt","Acme",7765,"Soft cotton tee","tshirt, cotton, casual, unisex",24.99,,USD,Apparel,unisex,Black,#171717,M,,https://example.com/images/tshirt-black-m.png,https://example.com/products/tshirt-black-m,true,5
+"Classic T-Shirt","Acme",7766,"Soft cotton tee","tshirt, cotton, casual, unisex",24.99,,USD,Apparel,unisex,Black,#171717,L,,https://example.com/images/tshirt-black-l.png,https://example.com/products/tshirt-black-l,true,6
+"Comfort Bra","SilkSoft",4680,"Wireless everyday bra","bra, lingerie, wireless, everyday",39.99,34.99,USD,Lingerie,women,Nude,#E3BC9A,34,C,https://example.com/images/bra-nude-34c.png,https://example.com/products/bra-nude-34c,true,8
+"Comfort Bra","SilkSoft",4681,"Wireless everyday bra","bra, lingerie, wireless, everyday",39.99,34.99,USD,Lingerie,women,Nude,#E3BC9A,34,D,https://example.com/images/bra-nude-34d.png,https://example.com/products/bra-nude-34d,true,9
+"Comfort Bra","SilkSoft",4682,"Wireless everyday bra","bra, lingerie, wireless, everyday",39.99,34.99,USD,Lingerie,women,Black,#171717,36,C,https://example.com/images/bra-black-36c.png,https://example.com/products/bra-black-36c,true,10
+"Comfort Bra 32B","SilkSoft",4683,"Wireless everyday bra size 32B","bra, lingerie, 32b, wireless",39.99,34.99,USD,Lingerie,women,Nude,#E3BC9A,32,B,https://example.com/images/bra-nude-32b.png,https://example.com/products/bra-nude-32b,true,11
+"Floral EDP For Women","Maison Bloom",9001,"Eau de parfum gift for her","perfume, edp, gift for her, fragrance",59.99,,USD,Perfume,women,,,,https://example.com/images/perfume-women.png,https://example.com/products/perfume-women,true,13
+"Handcrafted Rug","Artisan Home",9002,"Premium wool rug","rug, home decor, wool, living room",12500,11000,PKR,Home,,Beige,#D4B896,Large,,https://example.com/images/rug-beige.png,https://example.com/products/rug-beige,true,15
+"Running Shoes","Stride",9003,"Lightweight trainers","running shoes, trainers, gym, footwear",89.99,79.99,USD,Footwear,unisex,White,#F5F5F5,42,,https://example.com/images/shoes-white-42.png,https://example.com/products/shoes-white-42,true,16
+"Legacy Widget","OldCo",9999,"Discontinued item",,0,,USD,Hardware,,,,,,,false,99

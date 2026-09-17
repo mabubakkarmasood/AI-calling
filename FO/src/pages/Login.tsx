@@ -33,7 +33,7 @@ export default function Login() {
       if (requiresPackageSelection(data.user)) {
         navigate('/onboarding', { replace: true });
       } else {
-        navigate('/', { replace: true });
+        navigate('/app', { replace: true });
       }
     } catch (err: any) {
       const isTimeout = err.code === 'ECONNABORTED' || err.message?.includes('timeout');
@@ -70,7 +70,7 @@ export default function Login() {
       if (requiresPackageSelection(data.user)) {
         navigate('/onboarding', { replace: true });
       } else {
-        navigate('/', { replace: true });
+        navigate('/app', { replace: true });
       }
     } catch (err: any) {
       toast.error(err.response?.data?.detail || err.message || 'Invalid code or login failed');
@@ -190,7 +190,15 @@ export default function Login() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1.5">Password</label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Password</label>
+                    <Link
+                      to="/forgot-password"
+                      className="text-sm text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 font-medium transition-colors"
+                    >
+                      Forgot password?
+                    </Link>
+                  </div>
                   <div className="relative">
                     <input
                       type={showPassword ? 'text' : 'password'}

@@ -62,6 +62,20 @@ def create_campaign(
         )
 
     campaign = Campaign(tenant_id=tenant_id, **campaign_data.model_dump())
+    preset = (campaign.agent_voice_preset or "").strip()
+    if preset:
+        from app.services.chat_orchestrator.channel_constants import (
+            VOICE_ONLY_PRESETS,
+            preset_allowed_on_channel,
+        )
+
+        if preset not in VOICE_ONLY_PRESETS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"agent_voice_preset must be a voice agent: {sorted(VOICE_ONLY_PRESETS)}",
+            )
+        if not preset_allowed_on_channel(preset, "outbound_voice"):
+            raise HTTPException(status_code=400, detail="Invalid agent_voice_preset for voice campaigns")
     db.add(campaign)
     db.commit()
     db.refresh(campaign)
@@ -98,6 +112,21 @@ def update_campaign(
         raise HTTPException(status_code=404, detail="Campaign not found")
 
     update_dict = update_data.model_dump(exclude_unset=True)
+    preset = (update_dict.get("agent_voice_preset") or "").strip()
+    if preset:
+        from app.services.chat_orchestrator.channel_constants import (
+            VOICE_ONLY_PRESETS,
+            preset_allowed_on_channel,
+        )
+
+        if preset not in VOICE_ONLY_PRESETS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"agent_voice_preset must be a voice agent: {sorted(VOICE_ONLY_PRESETS)}",
+            )
+        if not preset_allowed_on_channel(preset, "outbound_voice"):
+            raise HTTPException(status_code=400, detail="Invalid agent_voice_preset for voice campaigns")
+
     for key, value in update_dict.items():
         setattr(campaign, key, value)
 
@@ -154,14 +183,23 @@ async def start_campaign(
     db.commit()
     db.refresh(campaign)
 
-    # Run campaign directly via asyncio background task (no Celery needed)
-    asyncio.create_task(_run_campaign_background(str(campaign.id), str(tenant_id)))
+    # A campaign runs for hours; keep it in Celery so it survives deploys and
+    # does not pin a web process. The in-process loop is the no-broker fallback.
+    try:
+        from app.workers.call_worker import run_campaign_task
+
+        run_campaign_task.delay(str(campaign.id), str(tenant_id))
+    except Exception as e:
+        logger.warning(
+            "Could not queue campaign %s (%s); running it in-process", campaign.id, e
+        )
+        asyncio.create_task(_run_campaign_background(str(campaign.id), str(tenant_id)))
 
     return CampaignResponse.model_validate(campaign)
 
 
 async def _run_campaign_background(campaign_id: str, tenant_id: str):
-    """Background task that runs the campaign, calling leads one by one."""
+    """Fallback campaign loop for deployments without a Celery worker."""
     from app.services.calling_service import CallingService
 
     db = SessionLocal()
@@ -203,7 +241,7 @@ async def _run_campaign_background(campaign_id: str, tenant_id: str):
             )
 
             if not eligible:
-                logger.info(f"Campaign {campaign_id} completed — no more leads")
+                logger.info(f"Campaign {campaign_id} completed - no more leads")
                 campaign.status = "completed"
                 campaign.is_active = False
                 campaign.completed_at = datetime.utcnow()

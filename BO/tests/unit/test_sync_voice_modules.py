@@ -1,4 +1,4 @@
-"""Sync voice module rows when Config → Twilio is saved."""
+"""Sync voice module rows when Config -> Twilio is saved."""
 from types import SimpleNamespace
 
 from app.utils.provider_pricing import parse_provider_pricing

@@ -1,0 +1,109 @@
+/* Shared embed robot avatar animations (reference: white chibi bot, cyan visor glow) */
+
+@keyframes embed-avatar-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes embed-avatar-wave {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-18deg); }
+  75% { transform: rotate(22deg); }
+}
+
+@keyframes embed-avatar-wave-alt {
+  0%, 100% { transform: rotate(8deg); }
+  50% { transform: rotate(-14deg); }
+}
+
+@keyframes embed-avatar-bob {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-2px) scale(1.02); }
+}
+
+@keyframes embed-avatar-blink {
+  0%, 88%, 100% { opacity: 1; }
+  92%, 96% { opacity: 0.35; }
+}
+
+@keyframes embed-avatar-glow {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.75; }
+}
+
+@keyframes embed-avatar-think-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+.embed-avatar-root {
+  display: block;
+  overflow: visible;
+}
+
+.embed-avatar-body {
+  transform-origin: 50px 72px;
+  animation: embed-avatar-float 3s ease-in-out infinite;
+}
+
+.embed-avatar-glow {
+  animation: embed-avatar-glow 2.4s ease-in-out infinite;
+}
+
+.embed-avatar-eye {
+  animation: embed-avatar-blink 4s ease-in-out infinite;
+}
+
+.embed-avatar-arm-right {
+  transform-origin: 68px 58px;
+}
+
+.embed-avatar-arm-left {
+  transform-origin: 32px 58px;
+}
+
+/* Per-avatar animation presets */
+.embed-avatar--robot_classic .embed-avatar-arm-right {
+  animation: embed-avatar-wave 1.8s ease-in-out infinite;
+}
+
+.embed-avatar--robot_wave .embed-avatar-arm-right {
+  animation: embed-avatar-wave 1.2s ease-in-out infinite;
+}
+
+.embed-avatar--robot_wave .embed-avatar-body {
+  animation: embed-avatar-bob 2s ease-in-out infinite;
+}
+
+.embed-avatar--robot_support .embed-avatar-arm-right {
+  animation: embed-avatar-wave-alt 2.2s ease-in-out infinite;
+}
+
+.embed-avatar--robot_business .embed-avatar-body {
+  animation: embed-avatar-float 3.5s ease-in-out infinite;
+}
+
+.embed-avatar--robot_excited .embed-avatar-body {
+  animation: embed-avatar-bob 1.4s ease-in-out infinite;
+}
+
+.embed-avatar--robot_excited .embed-avatar-arm-left,
+.embed-avatar--robot_excited .embed-avatar-arm-right {
+  animation: embed-avatar-wave-alt 1.6s ease-in-out infinite;
+}
+
+.embed-avatar--robot_thinking .embed-avatar-eye {
+  animation: embed-avatar-think-pulse 2.8s ease-in-out infinite;
+}
+
+.embed-avatar--robot_thinking .embed-avatar-body {
+  animation: embed-avatar-float 4s ease-in-out infinite;
+}
+
+.embed-avatar--static .embed-avatar-body,
+.embed-avatar--static .embed-avatar-arm-left,
+.embed-avatar--static .embed-avatar-arm-right,
+.embed-avatar--static .embed-avatar-eye,
+.embed-avatar--static .embed-avatar-glow {
+  animation: none !important;
+}

@@ -12,7 +12,7 @@ from app.models.call import Call
 from app.models.tenant_usage import TenantUsage
 from app.models.tenant import Tenant
 from app.utils.admin_auth import require_permission
-from app.utils.provider_pricing import load_provider_pricing
+from app.utils.provider_pricing import load_provider_pricing, openai_wholesale_usd_per_minute
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -23,7 +23,7 @@ def _cost_rates(db: Session):
     twilio_out = cfg.twilio.outbound_usd_per_minute
     twilio_in = cfg.twilio.inbound_usd_per_minute
     openai_1k = cfg.openai.cost_per_1k_tokens
-    openai_per_min = cfg.openai.estimated_usd_per_minute_connected
+    openai_per_min = openai_wholesale_usd_per_minute(cfg.openai)
     return twilio_out, twilio_in, openai_1k, openai_per_min
 
 

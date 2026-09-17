@@ -1,13 +1,19 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useOutletContext } from 'react-router-dom';
 import { MessageCircle, FileText, Code, Copy, Loader2, Send, Wand2, Bot, Headphones } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { tenantApi } from '../services/api';
+import { chatProjectApi, productProjectApi, tenantApi } from '../services/api';
 import { handleApiError } from '../utils/limitReached';
-import type { Tenant } from '../types';
+import { buildEmbedCodes, EMBED_CODE_TABS, type EmbedCodeSnippets, type EmbedCodeTab } from '../utils/embedCode';
+import { EmbedAvatar } from '../components/embed/EmbedAvatar';
+import { DEFAULT_EMBED_AVATAR, EMBED_AVATAR_OPTIONS, normalizeEmbedAvatarId, type EmbedAvatarId } from '../components/embed/embedAvatars';
+import type { Tenant, ProductProject } from '../types';
 import { usePlanFeatures } from '../hooks/usePlanFeatures';
+import type { ChatProjectOutletContext } from './chat/ChatProjectLayout';
 
 export default function CustomerSupport() {
+  const outlet = useOutletContext<ChatProjectOutletContext | undefined>();
+  const project = outlet?.project;
   const { hasFeature } = usePlanFeatures();
   const canSupportAgent = hasFeature('agent_customer_support');
   const [tenant, setTenant] = useState<Tenant | null>(null);
@@ -16,27 +22,54 @@ export default function CustomerSupport() {
   const [embedEnabled, setEmbedEnabled] = useState(false);
   const [embedColor, setEmbedColor] = useState('#6366f1');
   const [embedTemplate, setEmbedTemplate] = useState('template_1');
+  const [embedAvatar, setEmbedAvatar] = useState<EmbedAvatarId>(DEFAULT_EMBED_AVATAR);
   const [embedAgentName, setEmbedAgentName] = useState('Support');
-  const [generatedCode, setGeneratedCode] = useState<{ iframe: string; webComponent: string } | null>(null);
+  const [generatedCode, setGeneratedCode] = useState<EmbedCodeSnippets | null>(null);
+  const [embedCodeTab, setEmbedCodeTab] = useState<EmbedCodeTab>('webComponent');
   const [supportModeEnabled, setSupportModeEnabled] = useState(true);
   const [supportPrompt, setSupportPrompt] = useState('');
   const [savingAiMode, setSavingAiMode] = useState(false);
+  const [catalogs, setCatalogs] = useState<ProductProject[]>([]);
+  const [linkedCatalogId, setLinkedCatalogId] = useState('');
+  const [useProducts, setUseProducts] = useState(false);
+  const [savingCatalog, setSavingCatalog] = useState(false);
 
   useEffect(() => {
-    loadTenant();
-  }, []);
+    loadSettings();
+    if (project && hasFeature('products_catalog')) {
+      productProjectApi.list({ page_size: 100 }).then(({ data }) => setCatalogs(data.projects || [])).catch(() => {});
+    }
+  }, [project?.id]);
 
-  const loadTenant = async () => {
+  const applyProject = (p: NonNullable<typeof project>) => {
+    setEmbedEnabled(p.embed_enabled ?? false);
+    setEmbedColor(p.embed_color || '#6366f1');
+    setEmbedTemplate(p.embed_template || 'template_1');
+    setEmbedAvatar(normalizeEmbedAvatarId(p.embed_avatar));
+    setEmbedAgentName(p.agent_name || 'Support');
+    setSupportModeEnabled((p.agent_voice_preset || '') === 'customer_support');
+    setSupportPrompt(p.agent_system_prompt || '');
+    setLinkedCatalogId(p.product_project_id || '');
+    setUseProducts(p.use_products_enabled ?? false);
+  };
+
+  const loadSettings = async () => {
     try {
-      const { data } = await tenantApi.getCurrent();
-      setTenant(data);
-      setEmbedEnabled(data.embed_enabled ?? false);
-      setEmbedColor(data.embed_color || '#6366f1');
-      setEmbedTemplate(data.embed_template || 'template_1');
-      setEmbedAgentName(data.embed_agent_name || 'Support');
-      setSupportModeEnabled((data.agent_voice_preset || '') === 'customer_support');
-      setSupportPrompt(data.agent_system_prompt || '');
-    } catch (err) {
+      const { data: tenantData } = await tenantApi.getCurrent();
+      setTenant(tenantData);
+      if (project) {
+        const { data: fresh } = await chatProjectApi.get(project.id);
+        applyProject(fresh);
+      } else {
+        setEmbedEnabled(tenantData.embed_enabled ?? false);
+        setEmbedColor(tenantData.embed_color || '#6366f1');
+        setEmbedTemplate(tenantData.embed_template || 'template_1');
+        setEmbedAvatar(normalizeEmbedAvatarId(tenantData.embed_avatar));
+        setEmbedAgentName(tenantData.embed_agent_name || 'Support');
+        setSupportModeEnabled((tenantData.agent_voice_preset || '') === 'customer_support');
+        setSupportPrompt(tenantData.agent_system_prompt || '');
+      }
+    } catch {
       toast.error('Failed to load settings');
     } finally {
       setLoading(false);
@@ -44,33 +77,47 @@ export default function CustomerSupport() {
   };
 
   const handleGenerateCode = () => {
-    if (!tenant) return;
+    if (!tenant || !project) {
+      toast.error('Open a chat project to generate embed code');
+      return;
+    }
     const colorHex = embedColor.replace('#', '');
-    const iframe = `<iframe
-  src="${window.location.origin}/embed/chat/${tenant.id}?color=${encodeURIComponent(colorHex)}&template=${embedTemplate}&agent=${encodeURIComponent(embedAgentName)}"
-  width="400"
-  height="500"
-  frameborder="0"
-  style="border-radius: 12px; border: 1px solid #e5e7eb;"
-></iframe>`;
-    const webComponent = `<!-- Floating Chat Bubble (recommended) -->
-<script src="${window.location.origin}/embed/widget.js" data-tenant="${tenant.id}" data-color="${colorHex}" data-template="${embedTemplate}" data-agent="${embedAgentName}"></script>`;
-    setGeneratedCode({ iframe, webComponent });
-    toast.success('Code generated with your selections. Secure to your account only.');
+    setGeneratedCode(
+      buildEmbedCodes({
+        origin: window.location.origin,
+        tenantId: tenant.id,
+        projectId: project.id,
+        colorHex,
+        template: embedTemplate,
+        agentName: embedAgentName,
+        avatar: embedAvatar,
+      }),
+    );
+    toast.success('Embed code generated for this chat project.');
   };
 
   const handleSave = async () => {
-    if (!tenant) return;
     setSaving(true);
     try {
-      await tenantApi.update({
-        embed_color: embedColor,
-        embed_template: embedTemplate,
-        embed_agent_name: embedAgentName,
-      });
+      if (project) {
+        await chatProjectApi.update(project.id, {
+          embed_color: embedColor,
+          embed_template: embedTemplate,
+          embed_avatar: embedAvatar,
+          agent_name: embedAgentName,
+        });
+      } else if (tenant) {
+        await tenantApi.update({
+          embed_color: embedColor,
+          embed_template: embedTemplate,
+          embed_avatar: embedAvatar,
+          embed_agent_name: embedAgentName,
+        });
+      }
       toast.success('Embed settings saved');
-      loadTenant();
-    } catch (err: any) {
+      loadSettings();
+      outlet?.reloadProject?.();
+    } catch (err: unknown) {
       handleApiError(err, 'Failed to save');
     } finally {
       setSaving(false);
@@ -78,7 +125,6 @@ export default function CustomerSupport() {
   };
 
   const handleSaveAiMode = async () => {
-    if (!tenant) return;
     setSavingAiMode(true);
     try {
       if (supportModeEnabled && !canSupportAgent) {
@@ -91,9 +137,14 @@ export default function CustomerSupport() {
       if (canSupportAgent && supportModeEnabled) {
         update.agent_voice_preset = 'customer_support';
       }
-      await tenantApi.update(update);
+      if (project) {
+        await chatProjectApi.update(project.id, update);
+      } else if (tenant) {
+        await tenantApi.update(update);
+      }
       toast.success('Customer Support AI settings saved');
-      loadTenant();
+      loadSettings();
+      outlet?.reloadProject?.();
     } catch (err: unknown) {
       handleApiError(err, 'Failed to save AI mode settings');
     } finally {
@@ -102,19 +153,49 @@ export default function CustomerSupport() {
   };
 
   const handleToggleEmbed = async () => {
-    if (!tenant) return;
     setSaving(true);
     try {
-      await tenantApi.update({ embed_enabled: !embedEnabled });
+      if (project) {
+        await chatProjectApi.update(project.id, { embed_enabled: !embedEnabled });
+      } else if (tenant) {
+        await tenantApi.update({ embed_enabled: !embedEnabled });
+      }
       setEmbedEnabled(!embedEnabled);
       toast.success(embedEnabled ? 'Chat support disabled' : 'Chat support enabled');
-      loadTenant();
-    } catch (err: any) {
+      loadSettings();
+      outlet?.reloadProject?.();
+    } catch (err: unknown) {
       handleApiError(err, 'Failed to update');
     } finally {
       setSaving(false);
     }
   };
+
+  const handleSaveCatalogLink = async () => {
+    if (!project) return;
+    if (useProducts && !linkedCatalogId) {
+      toast.error('Select a product catalog first');
+      return;
+    }
+    setSavingCatalog(true);
+    try {
+      await chatProjectApi.update(project.id, {
+        product_project_id: linkedCatalogId || null,
+        use_products_enabled: useProducts,
+      });
+      toast.success('Catalog link saved');
+      loadSettings();
+      outlet?.reloadProject?.();
+    } catch (err) {
+      handleApiError(err, 'Failed to save catalog link');
+    } finally {
+      setSavingCatalog(false);
+    }
+  };
+
+  const kbLink = project
+    ? `/chat/projects/${project.id}/knowledge-base`
+    : '/documents';
 
   if (loading) {
     return (
@@ -129,9 +210,13 @@ export default function CustomerSupport() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Customer Support</h1>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
+            {project ? `${project.company_name} — Support` : 'Customer Support'}
+          </h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Manage your document-powered support chatbot and embed it on your website. Works alongside calling.
+            {project
+              ? 'Configure this project\'s chat widget and AI agent. Data is isolated from other projects.'
+              : 'Manage your document-powered support chatbot and embed it on your website. Works alongside calling.'}
           </p>
         </div>
         <button
@@ -244,9 +329,49 @@ export default function CustomerSupport() {
         </div>
       </div>
 
+      {project && hasFeature('products_catalog') && (
+        <div className="card border-2 border-emerald-200 dark:border-emerald-800 bg-emerald-50/20 dark:bg-emerald-900/10">
+          <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-2">Product catalog access</h3>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+            Link a product store so this chat agent can answer product and order questions.{' '}
+            <Link to="/chat/catalogs" className="text-primary-600 hover:underline">Manage catalogs</Link>
+          </p>
+          <div className="grid gap-4 sm:grid-cols-2 mb-4">
+            <div>
+              <label className="block text-sm font-medium mb-1">Linked catalog</label>
+              <select
+                className="input-field"
+                value={linkedCatalogId}
+                onChange={(e) => setLinkedCatalogId(e.target.value)}
+              >
+                <option value="">None</option>
+                {catalogs.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center justify-between p-3 rounded-lg bg-white/60 dark:bg-gray-900/40">
+              <span className="text-sm font-medium">Allow chat to use products</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={useProducts}
+                onClick={() => setUseProducts((v) => !v)}
+                className={`relative inline-flex h-7 w-12 rounded-full transition-colors ${useProducts ? 'bg-emerald-600' : 'bg-gray-300 dark:bg-gray-600'}`}
+              >
+                <span className={`inline-block h-6 w-6 transform rounded-full bg-white shadow transition ${useProducts ? 'translate-x-5' : 'translate-x-1'}`} />
+              </button>
+            </div>
+          </div>
+          <button type="button" onClick={handleSaveCatalogLink} disabled={savingCatalog} className="btn-primary">
+            {savingCatalog ? 'Saving...' : 'Save catalog link'}
+          </button>
+        </div>
+      )}
+
       {/* Quick link to Knowledge Base */}
       <Link
-        to="/documents"
+        to={kbLink}
         className="card hover:border-primary-300 dark:hover:border-primary-600 transition-colors group flex items-center gap-3 w-fit"
       >
         <div className="flex items-center justify-center w-10 h-10 bg-primary-100 dark:bg-primary-900/40 rounded-lg group-hover:bg-primary-200/60 dark:group-hover:bg-primary-800/40 transition-colors">
@@ -254,7 +379,9 @@ export default function CustomerSupport() {
         </div>
         <div>
           <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Knowledge Base</h3>
-          <p className="text-xs text-gray-500 dark:text-gray-400">Upload documents for the chatbot (Chat Support section)</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            {project ? 'Upload documents for this project only' : 'Upload documents for the chatbot (Chat Support section)'}
+          </p>
         </div>
       </Link>
 
@@ -266,7 +393,8 @@ export default function CustomerSupport() {
             Embed Chatbot on Your Website
           </h3>
           <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
-            Customize and embed your document-powered support chatbot. Upload documents in <Link to="/documents" className="text-primary-600 hover:underline">Knowledge Base</Link> first.
+            Customize and embed your document-powered support chatbot. Upload documents in{' '}
+            <Link to={kbLink} className="text-primary-600 hover:underline">Knowledge Base</Link> first.
           </p>
 
           <div className="space-y-6">
@@ -299,6 +427,34 @@ export default function CustomerSupport() {
                 className="input-field"
                 placeholder="e.g. Support, Help Bot, Sarah"
               />
+            </div>
+
+            {/* Avatar picker */}
+            <div>
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Widget Avatar</label>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                Choose an animated robot for the floating bubble. Visitors click it to open chat.
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+                {EMBED_AVATAR_OPTIONS.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => { setEmbedAvatar(a.id); setGeneratedCode(null); }}
+                    className={`p-3 rounded-xl border-2 text-left transition-all ${
+                      embedAvatar === a.id
+                        ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/30 ring-2 ring-primary-200 dark:ring-primary-700'
+                        : 'border-gray-200 dark:border-gray-600 hover:border-gray-300 dark:hover:border-gray-500'
+                    }`}
+                  >
+                    <div className="flex items-center justify-center h-32 rounded-lg bg-transparent mb-2">
+                      <EmbedAvatar id={a.id} size={80} />
+                    </div>
+                    <p className="text-sm font-medium text-gray-900 dark:text-white">{a.name}</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">{a.description}</p>
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* 6 Templates with distinct designs */}
@@ -368,73 +524,69 @@ export default function CustomerSupport() {
                 Embed Code
               </h4>
               <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-                Select your color and template above, then click Generate Code. The code will include your account ID, agent name, color, and template. Each account is isolated — no data overlap.
+                {project
+                  ? 'Generate code for WordPress, Shopify (Liquid), iframe, or floating widget. Each snippet includes your project ID for full isolation.'
+                  : 'Open a chat project to generate embed code tied to that agent.'}
               </p>
+              {project?.company_domain && (
+                <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                  Domain: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{project.company_domain}</code>
+                </p>
+              )}
               <button
                 type="button"
                 onClick={handleGenerateCode}
-                className="btn-primary flex items-center gap-2"
+                disabled={!project}
+                className="btn-primary flex items-center gap-2 disabled:opacity-50"
               >
                 <Wand2 className="w-4 h-4" />
                 Generate Code
               </button>
             </div>
 
-            {/* Generated Code - shown only after Generate Code is clicked */}
             {generatedCode && (
-              <>
-                <div>
-                  <h4 className="text-sm font-semibold text-gray-900 dark:text-white mb-2 flex items-center gap-2">
-                    <Code className="w-4 h-4" />
-                    Iframe Embed Code
-                  </h4>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
-                    Account ID: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{tenant.id}</code> • Agent: {embedAgentName} • Color: {embedColor} • Template: {embedTemplate}
-                  </p>
-                  <div className="relative">
-                    <pre className="p-3 pr-12 text-xs bg-gray-900 text-gray-100 rounded-lg overflow-x-auto font-mono">
-                      {generatedCode.iframe}
-                    </pre>
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  {EMBED_CODE_TABS.map((tab) => (
                     <button
+                      key={tab.id}
                       type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(generatedCode.iframe);
-                        toast.success('Iframe code copied');
-                      }}
-                      className="absolute top-2 right-2 p-1.5 rounded bg-gray-700 hover:bg-gray-600 text-white"
-                      title="Copy"
+                      onClick={() => setEmbedCodeTab(tab.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                        embedCodeTab === tab.id
+                          ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+                          : 'border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:border-gray-300'
+                      }`}
                     >
-                      <Copy className="w-3.5 h-3.5" />
+                      {tab.label}
                     </button>
-                  </div>
+                  ))}
                 </div>
-
-                <div>
-                  <h4 className="text-sm font-semibold text-gray-900 dark:text-white mb-2 flex items-center gap-2">
-                    <Code className="w-4 h-4" />
-                    Floating Chat Bubble (Recommended)
-                  </h4>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
-                    Add this single script tag to your HTML. A floating chat icon appears in the bottom-right corner.
-                  </p>
-                  <div className="relative">
-                    <pre className="p-3 pr-12 text-xs bg-gray-900 text-gray-100 rounded-lg overflow-x-auto font-mono whitespace-pre-wrap">
-                      {generatedCode.webComponent}
-                    </pre>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(generatedCode.webComponent);
-                        toast.success('Web component code copied');
-                      }}
-                      className="absolute top-2 right-2 p-1.5 rounded bg-gray-700 hover:bg-gray-600 text-white"
-                      title="Copy"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  {EMBED_CODE_TABS.find((t) => t.id === embedCodeTab)?.hint}
+                </p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Account: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{tenant.id}</code>
+                  {' · '}Project: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{project?.id}</code>
+                  {' · '}Agent: {embedAgentName} · Color: {embedColor} · Template: {embedTemplate} · Avatar: {embedAvatar}
+                </p>
+                <div className="relative">
+                  <pre className="p-3 pr-12 text-xs bg-gray-900 text-gray-100 rounded-lg overflow-x-auto font-mono whitespace-pre-wrap">
+                    {generatedCode[embedCodeTab]}
+                  </pre>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(generatedCode[embedCodeTab]);
+                      toast.success(`${EMBED_CODE_TABS.find((t) => t.id === embedCodeTab)?.label} code copied`);
+                    }}
+                    className="absolute top-2 right-2 p-1.5 rounded bg-gray-700 hover:bg-gray-600 text-white"
+                    title="Copy"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-              </>
+              </div>
             )}
           </div>
         </div>

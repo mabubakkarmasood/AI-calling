@@ -30,7 +30,7 @@ router = APIRouter()
 
 
 def _appeal_plan_for_display(db: Session, a: CancellationAppeal, tenant: Tenant | None) -> tuple[str, str | None]:
-    """Return (slug, display_name) frozen on appeal — not live tenant plan after revoke."""
+    """Return (slug, display_name) frozen on appeal - not live tenant plan after revoke."""
     slug = (a.cancelled_subscription_plan or "").strip()
     name = (a.cancelled_plan_name or "").strip() or None
     if not slug and tenant:
@@ -130,7 +130,7 @@ def get_cancellation_appeal_settlement(
     if a.status not in ("settlement", "accepted"):
         raise HTTPException(
             status_code=400,
-            detail="Settlement is only available after accepting the appeal to continue (pending → settlement).",
+            detail="Settlement is only available after accepting the appeal to continue (pending -> settlement).",
         )
     try:
         payload = refresh_settlement_remaining_in_db(db, a)
@@ -305,7 +305,7 @@ def complete_funds_no_refund(
     admin: AdminUser = Depends(require_permission("billing")),
     db: Session = Depends(get_db),
 ):
-    """Step 2 without Stripe refund — mark section complete only."""
+    """Step 2 without Stripe refund - mark section complete only."""
     a = db.query(CancellationAppeal).filter(CancellationAppeal.id == appeal_id).first()
     if not a:
         raise HTTPException(status_code=404, detail="Appeal not found")

@@ -231,7 +231,7 @@ def platform_activity(
                 "status": i.status,
                 "tenant_id": str(i.tenant_id),
                 "tenant_name": tenant_name(i.tenant_id),
-                "title": f"{i.integration.replace('_', ' ').title()} — {i.action.replace('_', ' ')}",
+                "title": f"{i.integration.replace('_', ' ').title()} - {i.action.replace('_', ' ')}",
                 "message": (i.details or "")[:500] if i.details else f"{i.record_count} record(s)",
                 "detail": {
                     "integration": i.integration,
@@ -257,7 +257,7 @@ def platform_activity(
                 leads_map[str(lead.id)] = lead
         for c in calls:
             lead = leads_map.get(str(c.lead_id)) if c.lead_id else None
-            phone = lead.phone if lead else (c.caller_number or "—")
+            phone = lead.phone if lead else (c.caller_number or "-")
             direction = getattr(c, "direction", "outbound") or "outbound"
             events.append({
                 "id": str(c.id),

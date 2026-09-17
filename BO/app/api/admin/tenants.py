@@ -51,7 +51,7 @@ def list_tenants(
     admin: AdminUser = Depends(require_permission("tenants")),
     db: Session = Depends(get_db),
 ):
-    # First admin user per tenant (by created_at) — same as billing contact name
+    # First admin user per tenant (by created_at) - same as billing contact name
     rn = func.row_number().over(
         partition_by=User.tenant_id,
         order_by=User.created_at.asc(),
@@ -68,7 +68,7 @@ def list_tenants(
     )
 
     def _apply_filters(base_query):
-        # Note: parameter must not be named `q` — that shadows the endpoint search string `q`.
+        # Note: parameter must not be named `q` - that shadows the endpoint search string `q`.
         if q and str(q).strip():
             qc = f"%{str(q).strip()}%"
             base_query = base_query.filter(or_(
@@ -294,3 +294,67 @@ def impersonate_tenant(
         "user_email": user.email,
         "redirect_url": "/",
     }
+
+
+@router.get("/{tenant_id}/chat-tokens")
+def admin_chat_token_summary(
+    tenant_id: UUID,
+    admin: AdminUser = Depends(require_permission("tenants")),
+    db: Session = Depends(get_db),
+):
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    from app.services.chat_token_service import ChatTokenService
+
+    svc = ChatTokenService(db)
+    summary = svc.get_summary(tenant_id)
+    return {
+        "subscription_limit": summary.subscription_limit,
+        "subscription_used": summary.subscription_used,
+        "subscription_remaining": summary.subscription_remaining,
+        "subscription_resets_at": summary.subscription_resets_at,
+        "addon_balance": summary.addon_balance,
+        "total_available": summary.total_available,
+        "total_allocated": summary.total_allocated,
+        "total_used": summary.total_used,
+        "unallocated": summary.unallocated,
+        "projects": [
+            {
+                "project_id": p.project_id,
+                "company_name": p.company_name,
+                "tokens_allocated": p.tokens_allocated,
+                "tokens_used": p.tokens_used,
+                "tokens_remaining": p.tokens_remaining,
+                "is_stopped": p.is_stopped,
+            }
+            for p in summary.projects
+        ],
+        "reallocations": svc.list_reallocations(tenant_id, limit=30),
+    }
+
+
+@router.post("/{tenant_id}/chat-tokens/credit-addon")
+def admin_credit_chat_addon(
+    tenant_id: UUID,
+    amount: int = Query(..., gt=0),
+    admin: AdminUser = Depends(require_permission("tenants")),
+    db: Session = Depends(get_db),
+):
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    from app.services.chat_token_service import ChatTokenService
+
+    summary = ChatTokenService(db).credit_addon(tenant_id, amount)
+    log_admin_action(
+        db,
+        admin.id,
+        admin.email,
+        "chat_tokens.credit_addon",
+        "tenant",
+        str(tenant_id),
+        {"amount": amount},
+        None,
+    )
+    return {"addon_balance": summary.addon_balance, "total_available": summary.total_available}

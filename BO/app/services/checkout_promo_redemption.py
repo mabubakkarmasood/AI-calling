@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Any, Dict, Optional
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -11,8 +11,26 @@ from sqlalchemy.orm import Session
 from app.models.checkout_promo_consumption import CheckoutPromoConsumption
 from app.models.package_promotion import PackagePromotion
 from app.models.promo_code import PromoCode
+from app.utils.package_promotions import infer_promotion_id_from_checkout_metadata
 
 logger = logging.getLogger(__name__)
+
+
+def consume_from_checkout_metadata(
+    db: Session,
+    checkout_session_id: Optional[str],
+    metadata: Optional[Dict[str, Any]],
+) -> None:
+    """Resolve promotion/coupon ids from Stripe session metadata, then count usage once."""
+    meta = metadata if isinstance(metadata, dict) else {}
+    cid = (meta.get("coupon_id") or "").strip()
+    pid = infer_promotion_id_from_checkout_metadata(db, meta) or ""
+    consume_promo_redemptions_if_first_for_session(
+        db,
+        checkout_session_id,
+        pid or None,
+        cid or None,
+    )
 
 
 def consume_promo_redemptions_if_first_for_session(
@@ -22,11 +40,11 @@ def consume_promo_redemptions_if_first_for_session(
     coupon_id_str: Optional[str],
 ) -> None:
     """
-    Increment package_promotion.redemptions_used and/or promo_codes.used_count once per
-    Stripe Checkout Session id.
+    Increment package_promotion.used_count (redemptions_used) and/or promo_codes.used_count
+    once per Stripe Checkout Session id.
 
     Safe to call from both POST /billing/verify-checkout-session and Stripe
-    checkout.session.completed — only the first successful insert for ``cs_…`` wins.
+    checkout.session.completed - only the first successful insert for ``cs_...`` wins.
     """
     sid = (checkout_session_id or "").strip()
     if not sid.startswith("cs_"):
@@ -84,6 +102,15 @@ def consume_promo_redemptions_if_first_for_session(
                         sid[:40],
                     )
                     return
+
+    if not pr and not pc:
+        logger.warning(
+            "checkout promo: session %s had promo/coupon ids but no matching rows (promotion=%s coupon=%s)",
+            sid[:40],
+            pid[:36] if pid else "",
+            cid[:36] if cid else "",
+        )
+        return
 
     try:
         with db.begin_nested():

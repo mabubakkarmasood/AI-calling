@@ -4,6 +4,7 @@ import { billingApi } from '../services/api';
 import toast from 'react-hot-toast';
 import UsageGauge from '../components/billing/UsageGauge';
 import UsageHeroMeter from '../components/billing/UsageHeroMeter';
+import { UsageLogAddonSection, type AddonUsagePanel } from './admin/UsageLogAddonSection';
 import {
   catalogLabel,
   limitUsedMetrics,
@@ -27,6 +28,7 @@ interface CurrentUsagePayload {
     feature_limits?: Record<string, { value: number; unit: string }>;
   };
   current_usage?: CurrentUsageRow;
+  addon_usage?: AddonUsagePanel | null;
 }
 
 function fmtPeriodDate(iso: string | null | undefined): string {
@@ -195,6 +197,11 @@ export default function Usage() {
           </div>
         )}
       </div>
+
+      <UsageLogAddonSection
+        addonUsage={data?.addon_usage}
+        orderLinkTo={(id) => `/billing?order=${id}`}
+      />
     </div>
   );
 }

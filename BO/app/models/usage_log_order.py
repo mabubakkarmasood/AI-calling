@@ -10,7 +10,7 @@ from app.database import Base
 
 class UsageLogOrder(Base):
     """
-    One row per paid (or recorded) commercial event — keyed by Stripe invoice when present.
+    One row per paid (or recorded) commercial event - keyed by Stripe invoice when present.
     Frozen JSON copies support refund policy without re-reading live catalog.
     """
 

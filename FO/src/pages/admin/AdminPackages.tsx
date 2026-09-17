@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
-  Plus, Pencil, Trash2, Check, X, Search, Package, BookOpen,
+  Plus, Pencil, Trash2, Check, X, Search, Package, BookOpen, Coins,
   Phone, Megaphone, Users, FileText, Globe, Database, MessageCircle,
-  ShoppingCart, Headphones, Zap, ChevronDown, ChevronRight, Tag, Eye, Bot,
+  Mail, Zap, ChevronDown, ChevronRight, Tag, Eye, Bot,
 } from 'lucide-react';
+import AdminAddonsTab from './AdminAddonsTab';
 import { adminApi } from '../../services/api';
 import toast from 'react-hot-toast';
 import { labelForBillingUnitContext } from '../../utils/featureModuleUnits';
-import { getEnabledPackageOptions, getLinePriceAndLimitForRow } from '../../utils/billingOptions';
+import { getLinePriceAndLimitForRow } from '../../utils/billingOptions';
 import { computePackageLineSellPrice, isQuantityMultipliedBillingUnit } from '../../utils/packageLinePricing';
 import { formatUnitPriceUsd } from '../../utils/providerPricing';
 import { isVoiceBillingFeatureKey } from '../../utils/voiceBillingRules';
 import { resolvePackageLimitUnit } from '../../utils/packageLimitUnits';
 import { clampDataLimitForPackage, getMaxDataLimitCap } from '../../utils/propertyLimits';
 import { termTotalFromMonthly } from '../../utils/planLimitDisplay';
+import { getPackageUnitOptionsForRow } from '../../utils/packageUnitOptions';
 
 // ─── Features Catalog ──────────────────────────────────────────────────────
 
@@ -43,7 +46,7 @@ export const FEATURES_CATALOG: CatalogFeature[] = [
   { key: 'lead_followup_page',    label: 'Lead Follow-Up Dashboard',       category: 'Leads & Lists',     description: 'Dedicated follow-up management page for warm leads and email outreach' },
   // Knowledge Base
   { key: 'knowledge_base_calling',label: 'Knowledge Base (Calling)',       category: 'Knowledge Base',    description: 'Upload documents the AI references live during voice calls' },
-  { key: 'knowledge_base_chat',   label: 'Knowledge Base (Chat Support)',  category: 'Knowledge Base',    description: 'Separate knowledge base documents for the embed chat widget' },
+  { key: 'knowledge_base_ecommerce', label: 'Knowledge Base (E-commerce)', category: 'Knowledge Base',    description: 'Store policies and product docs per product catalog (agency mode)' },
   // Google Integrations
   { key: 'google_sheets',         label: 'Google Sheets Sync',             category: 'Google Integrations', description: 'Import leads from and export call results to Google Sheets' },
   { key: 'google_calendar',       label: 'Google Calendar Booking',        category: 'Google Integrations', description: 'AI books meetings directly on the client\'s Google Calendar during calls' },
@@ -54,15 +57,14 @@ export const FEATURES_CATALOG: CatalogFeature[] = [
   { key: 'crm_hubspot',           label: 'HubSpot CRM',                    category: 'CRM Integrations',  description: 'Two-way sync of leads and contacts with HubSpot (OAuth2)' },
   { key: 'crm_brevo',             label: 'Brevo (Email Marketing)',        category: 'CRM Integrations',  description: 'Sync contacts with Brevo for email marketing campaigns' },
   { key: 'crm_apollo',            label: 'Apollo.io Lead Import',          category: 'CRM Integrations',  description: 'Import and enrich leads from Apollo.io\'s database' },
-  // Messaging
-  { key: 'whatsapp',              label: 'WhatsApp Business Messaging',    category: 'Messaging',         description: 'AI sends WhatsApp text and product catalog messages to leads' },
-  { key: 'bulk_email',            label: 'Bulk Email Campaigns',           category: 'Messaging',         description: 'Send bulk personalised email campaigns to leads and lists' },
-  // E-commerce
-  { key: 'products_catalog',      label: 'Product Catalog',                category: 'E-commerce',        description: 'Product inventory for AI calls and widgets. Limit is per product (e.g. 100 products in catalog).' },
-  { key: 'ecommerce_orders',      label: 'AI Order Taking',                category: 'E-commerce',        description: 'AI takes orders on calls and logs to Google Sheets. Flat feature — unlimited orders while enabled.' },
-  // Customer Support
-  { key: 'embed_chat_widget',     label: 'Embeddable Chat Widget',         category: 'Customer Support',  description: 'AI chat bubble embeddable on the client\'s own website (no login required)' },
-  { key: 'customer_support_mode', label: 'Customer Support AI Mode',       category: 'Customer Support',  description: 'AI preset and prompt tuned for inbound customer support interactions' },
+  // Email
+  { key: 'bulk_email',            label: 'Bulk Email Campaigns',           category: 'Email',             description: 'Send bulk personalised email campaigns to leads and lists' },
+  // Chat
+  { key: 'chat_projects',         label: 'Chat Agent Projects',            category: 'Chat',              description: 'One-time per project (embed code is free). WhatsApp + handoff included. Price × limit (e.g. $2 × 5 = $10).' },
+  { key: 'embed_chat_widget',     label: 'Chat Tokens (Subscription Pool)', category: 'Chat',             description: 'Monthly token pool for embed, WhatsApp AI, and order-taking. FAQ cache = 5 tokens. Addon top-ups never expire.' },
+  { key: 'knowledge_base_chat',   label: 'Chat Knowledge Base',            category: 'Chat',              description: 'Documents per chat project — per document (price × doc limit).' },
+  { key: 'product_projects',      label: 'Product Catalog Projects',       category: 'Chat',              description: 'Separate product stores per client. Price × catalog limit (e.g. $2 × 5 = $10).' },
+  { key: 'products_catalog',      label: 'Product Catalog',                category: 'Chat',              description: 'Max products per catalog — per product only.' },
   // Phone
   { key: 'dedicated_phone_number',label: 'Dedicated Phone Number',         category: 'Phone',             description: 'Auto-provisioned dedicated Twilio phone number assigned on subscription' },
   // AI Agents (per-preset entitlement + token metering)
@@ -86,9 +88,8 @@ export const CATEGORY_ICONS: Record<string, typeof Phone> = {
   'Knowledge Base': Database,
   'Google Integrations': Globe,
   'CRM Integrations': Globe,
-  Messaging: MessageCircle,
-  'E-commerce': ShoppingCart,
-  'Customer Support': Headphones,
+  Chat: MessageCircle,
+  Email: Mail,
   Phone,
   'AI Agents': Bot,
   Advanced: Zap,
@@ -119,13 +120,15 @@ export const FEATURE_LIMIT_UNITS: Record<string, string> = {
   lead_management:        'leads',
   campaigns:              'campaigns',
   follow_up_calls:        'calls',
-  whatsapp:               'messages',
   bulk_email:             'emails',
   knowledge_base_calling: 'documents',
   knowledge_base_chat:    'documents',
+  knowledge_base_ecommerce: 'documents',
   csv_import:             'imports',
   lists:                  'lists',
   products_catalog:       'products',
+  chat_projects:          'projects',
+  product_projects:       'catalogs',
   agent_marketing_pro:         'tokens',
   agent_cold_caller:           'tokens',
   agent_warm_outreach:         'tokens',
@@ -143,13 +146,15 @@ export const FEATURES_WITH_PACKAGE_LIMIT = new Set<string>([
   'lead_management',
   'campaigns',
   'follow_up_calls',
-  'whatsapp',
   'bulk_email',
   'knowledge_base_calling',
   'knowledge_base_chat',
+  'knowledge_base_ecommerce',
   'csv_import',
   'lists',
   'products_catalog',
+  'chat_projects',
+  'product_projects',
   'agent_marketing_pro',
   'agent_cold_caller',
   'agent_warm_outreach',
@@ -467,149 +472,6 @@ function PackageForm({
       return { ...prev, builder_line_items: newLines };
     });
   }, [moduleByCategory, moduleLoaded]);
-
-  /**
-   * Billing units per row — Calling: call/minute; Messaging: message/email units;
-   * dashboards/integrations: flat/month only (no irrelevant "per call").
-   */
-  const getPackageUnitOptionsForRow = (row: ModuleRow): { value: string; label: string }[] => {
-    const fromProperty = getEnabledPackageOptions(row, row.category || '');
-    if (fromProperty.length > 0) {
-      return fromProperty.map((o) => ({ value: o.value, label: o.label }));
-    }
-
-    const meta = row.extra_metadata as { allowed_price_units?: string[] } | null | undefined;
-    const allowed = meta?.allowed_price_units;
-    if (Array.isArray(allowed) && allowed.length > 0) {
-      return allowed.map((value) => ({
-        value,
-        label: labelForBillingUnitContext(value, row.category, row.feature_key),
-      }));
-    }
-
-    const k = row.feature_key;
-    const c = row.category || '';
-
-    if (k === 'whatsapp') {
-      return [
-        { value: 'per_month', label: 'Per month' },
-        { value: 'per_unit', label: 'Per message' },
-        { value: 'flat', label: 'Flat' },
-      ];
-    }
-    if (k === 'bulk_email') {
-      return [
-        { value: 'per_month', label: 'Per month' },
-        { value: 'per_unit', label: 'Per email' },
-        { value: 'flat', label: 'Flat' },
-      ];
-    }
-    if (k === 'dedicated_phone_number') {
-      return [
-        { value: 'flat', label: 'Flat' },
-        { value: 'per_month', label: 'Per month' },
-      ];
-    }
-    if (k === 'lead_followup_page' || k === 'lists' || k === 'csv_import') {
-      return [
-        { value: 'per_month', label: 'Per month' },
-        { value: 'per_unit', label: 'Per lead / import' },
-        { value: 'flat', label: 'Flat' },
-      ];
-    }
-    if (k === 'embed_chat_widget' || k === 'customer_support_mode') {
-      return [
-        { value: 'flat', label: 'Flat' },
-        { value: 'per_month', label: 'Per month' },
-      ];
-    }
-    if (k === 'knowledge_base_calling' || k === 'knowledge_base_chat') {
-      return [
-        { value: 'per_month', label: 'Per month' },
-        { value: 'per_unit', label: 'Per unit' },
-        { value: 'flat', label: 'Flat' },
-      ];
-    }
-    if (k === 'products_catalog') {
-      return [
-        { value: 'flat', label: 'Flat' },
-        { value: 'per_month', label: 'Per month' },
-        { value: 'per_unit', label: 'Per product' },
-      ];
-    }
-    if (k === 'ecommerce_orders') {
-      return [
-        { value: 'flat', label: 'Flat (unlimited orders)' },
-        { value: 'per_month', label: 'Per month' },
-      ];
-    }
-
-    switch (c) {
-      case 'Calling':
-        return [
-          { value: 'per_month', label: 'Per month' },
-          { value: 'per_call', label: 'Per call' },
-          { value: 'per_minute', label: 'Per min' },
-        ];
-      case 'Campaigns':
-        return [
-          { value: 'flat', label: 'Flat' },
-          { value: 'per_month', label: 'Per month' },
-          { value: 'per_unit', label: 'Per campaign' },
-        ];
-      case 'Leads & Lists':
-        return [
-          { value: 'per_month', label: 'Per month' },
-          { value: 'per_unit', label: 'Per lead' },
-          { value: 'flat', label: 'Flat' },
-        ];
-      case 'Knowledge Base':
-        return [
-          { value: 'per_month', label: 'Per month' },
-          { value: 'per_unit', label: 'Per unit' },
-          { value: 'flat', label: 'Flat' },
-        ];
-      case 'Google Integrations':
-      case 'CRM Integrations':
-        return [
-          { value: 'flat', label: 'Flat' },
-          { value: 'per_month', label: 'Per month' },
-        ];
-      case 'Messaging':
-        return [
-          { value: 'per_month', label: 'Per month' },
-          { value: 'per_unit', label: 'Per unit' },
-          { value: 'flat', label: 'Flat' },
-        ];
-      case 'E-commerce':
-        return [
-          { value: 'flat', label: 'Flat' },
-          { value: 'per_month', label: 'Per month' },
-          { value: 'per_unit', label: 'Per unit' },
-        ];
-      case 'Customer Support':
-        return [
-          { value: 'flat', label: 'Flat' },
-          { value: 'per_month', label: 'Per month' },
-        ];
-      case 'Phone':
-        return [
-          { value: 'flat', label: 'Flat' },
-          { value: 'per_month', label: 'Per month' },
-        ];
-      case 'Advanced':
-        return [
-          { value: 'flat', label: 'Flat' },
-          { value: 'per_month', label: 'Per month' },
-        ];
-      default:
-        return [
-          { value: 'per_month', label: 'Per month' },
-          { value: 'flat', label: 'Flat' },
-          { value: 'per_unit', label: 'Per unit' },
-        ];
-    }
-  };
 
   const unitAllowedForRow = (row: ModuleRow, u: string | undefined) =>
     !!u && getPackageUnitOptionsForRow(row).some((o) => o.value === u);
@@ -1296,10 +1158,16 @@ function PackagesTab() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    const listTotal = form.builder_line_items.reduce((s, li) => s + lineListAmount(li), 0);
+    const salePrice = Number(form.price_monthly) > 0 ? Number(form.price_monthly) : listTotal;
+    if (salePrice <= 0) {
+      toast.error('Set a sale price greater than $0 (or add priced features in Package Builder).');
+      return;
+    }
     try {
       await adminApi.createPlan({
         name: form.name,
-        price_monthly: form.price_monthly,
+        price_monthly: salePrice,
         price_annually: null,
         billing_period_months: 1,
         billing_period_pricing: serializeOfferedPeriodsOnly(form.billing_periods_offered, bpOfferable),
@@ -1308,6 +1176,7 @@ function PackagesTab() {
         features: form.features,
         feature_limits: form.feature_limits,
         builder_line_items: form.builder_line_items,
+        is_active: true,
       });
       toast.success('Package created');
       setShowForm(false);
@@ -1646,8 +1515,30 @@ function PackagesTab() {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
+type PackagesPageTab = Tab | 'addons';
+
 export default function AdminPackages() {
-  const [tab, setTab] = useState<Tab>('packages');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const initialTab: PackagesPageTab =
+    tabParam === 'addons' ? 'addons' : tabParam === 'catalog' ? 'catalog' : 'packages';
+  const [tab, setTab] = useState<PackagesPageTab>(initialTab);
+
+  useEffect(() => {
+    if (tabParam === 'addons' || tabParam === 'catalog' || tabParam === 'packages') {
+      setTab(tabParam);
+    }
+  }, [tabParam]);
+
+  const selectTab = (key: PackagesPageTab) => {
+    setTab(key);
+    if (key === 'packages') {
+      searchParams.delete('tab');
+    } else {
+      searchParams.set('tab', key);
+    }
+    setSearchParams(searchParams, { replace: true });
+  };
 
   return (
     <div className="space-y-6">
@@ -1657,7 +1548,9 @@ export default function AdminPackages() {
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
             <Package className="w-6 h-6" /> Packages
           </h1>
-          <p className="text-sm text-gray-500 mt-0.5">Manage subscription packages and the master features catalog.</p>
+          <p className="text-sm text-gray-500 mt-0.5">
+            Manage subscription packages, one-time token add-ons, and the features catalog.
+          </p>
         </div>
       </div>
 
@@ -1665,9 +1558,10 @@ export default function AdminPackages() {
       <div className="flex flex-wrap gap-1 bg-gray-100 dark:bg-gray-800 rounded-xl p-1 w-fit">
         {([
           { key: 'packages', icon: Package, label: 'Packages' },
-          { key: 'catalog',  icon: BookOpen, label: 'Features Catalog' },
+          { key: 'addons', icon: Coins, label: 'Add-ons' },
+          { key: 'catalog', icon: BookOpen, label: 'Features Catalog' },
         ] as const).map(({ key, icon: Icon, label }) => (
-          <button key={key} onClick={() => setTab(key)}
+          <button key={key} onClick={() => selectTab(key)}
             className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${tab === key ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'}`}>
             <Icon className="w-4 h-4" /> {label}
           </button>
@@ -1676,7 +1570,8 @@ export default function AdminPackages() {
 
       {/* Tab content */}
       {tab === 'packages' && <PackagesTab />}
-      {tab === 'catalog'  && <CatalogTab />}
+      {tab === 'addons' && <AdminAddonsTab />}
+      {tab === 'catalog' && <CatalogTab />}
     </div>
   );
 }

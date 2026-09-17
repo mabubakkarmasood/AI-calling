@@ -105,7 +105,7 @@ def limit_used_metrics(
     cu: Mapping[str, Any],
     plan_cap: Mapping[str, Any],
 ) -> Tuple[str, int, Optional[int], Optional[int]]:
-    """Returns (limit_label, limit_num, used_num, remaining_num) — label simplified for pool math."""
+    """Returns (limit_label, limit_num, used_num, remaining_num) - label simplified for pool math."""
     fl = feature_limits.get(feature_key)
     line = next((li for li in purchased_lines if li.get("feature_key") == feature_key), None)
     default_unit = _DEFAULT_LIMIT_UNITS.get(feature_key, "")

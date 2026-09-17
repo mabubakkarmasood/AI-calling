@@ -37,7 +37,7 @@ def primary_usable_promotion(
     promos: List[PackagePromotion],
     now: Optional[datetime] = None,
 ) -> Optional[PackagePromotion]:
-    """First usable promotion — same order as catalog pricing in GET /billing/plans."""
+    """First usable promotion - same order as catalog pricing in GET /billing/plans."""
     now = now or utc_now_naive()
     for pr in promos:
         if is_promotion_usable(pr, now):
@@ -80,7 +80,7 @@ def package_promotion_block_reason(
             return f'Promotion "{pr.name}" has expired.'
         cap = pr.max_redemptions
         if cap is not None and (pr.redemptions_used or 0) >= cap:
-            return f'Promotion "{pr.name}" has reached its maximum redemptions ({cap}).'
+            return f'Promotion "{pr.name}" has reached its maximum uses ({cap}).'
         if billing_period_months is not None:
             pd = getattr(pr, "period_discounts", None)
             if isinstance(pd, dict) and pd:
@@ -109,7 +109,7 @@ def resolve_checkout_package_promotion(
     """
     Resolve package promotion for Stripe checkout metadata + redemption counting.
 
-    Order: explicit UUID → typed name/description → catalog sale promo (sale < list) → price infer.
+    Order: explicit UUID -> typed name/description -> catalog sale promo (sale < list) -> price infer.
     """
     if not plan_row:
         return None, ""
@@ -315,6 +315,7 @@ def promotion_to_dict(p: PackagePromotion, now: Optional[datetime] = None) -> Di
         "promo_price_monthly": float(p.promo_price_monthly) if p.promo_price_monthly is not None else None,
         "promo_price_annually": float(p.promo_price_annually) if p.promo_price_annually is not None else None,
         "max_redemptions": cap,
+        "used_count": used,
         "redemptions_used": used,
         "redemptions_remaining": remaining,
         "period_discounts": getattr(p, "period_discounts", None) if isinstance(getattr(p, "period_discounts", None), dict) else None,
@@ -393,4 +394,105 @@ def infer_package_promotion_for_target_monthly(
         eff_final = min(cand, sale_cap)
         if abs(eff_final - target) <= 0.02:
             return pr
+    return None
+
+
+def infer_promotion_id_from_checkout_metadata(
+    db: Session,
+    meta: Optional[dict],
+) -> Optional[str]:
+    """
+    Resolve package promotion UUID for redemption counting from Stripe Checkout metadata.
+
+    Uses explicit promotion_id / package_promotion_id when the row still exists, then typed
+    promotion name, then pricing inference (same approach as stripe tenant sync).
+    """
+    if not meta or not isinstance(meta, dict):
+        return None
+
+    for key in ("promotion_id", "package_promotion_id"):
+        raw = (meta.get(key) or "").strip()
+        if not raw:
+            continue
+        try:
+            uid = UUID(raw)
+        except (ValueError, TypeError, AttributeError):
+            continue
+        pr = db.query(PackagePromotion).filter(PackagePromotion.id == uid).first()
+        if pr and is_promotion_usable(pr):
+            return str(pr.id)
+
+    plan_slug = (meta.get("plan") or "").strip()
+    if not plan_slug:
+        return None
+
+    from app.models.plan import Plan as PlanModel
+
+    plan_row = db.query(PlanModel).filter(PlanModel.slug == plan_slug).first()
+    if not plan_row:
+        return None
+
+    try:
+        lst_f = float(meta.get("list_price_monthly"))
+        eff_f = float(meta.get("price_monthly_effective"))
+        bpm_i = int(meta.get("billing_period_months"))
+    except (TypeError, ValueError):
+        return None
+
+    raw_code = (meta.get("promo_code_entered") or "").strip()
+    if raw_code:
+        promos = (
+            db.query(PackagePromotion)
+            .filter(PackagePromotion.plan_id == plan_row.id, PackagePromotion.is_active == True)
+            .order_by(PackagePromotion.starts_at.desc())
+            .all()
+        )
+        for pr in promos:
+            if is_promotion_usable(pr) and promotion_matches_entered_code(pr, raw_code):
+                return str(pr.id)
+
+    from app.utils.billing_period_price import compute_period_prices_snapshot
+    from app.utils.billing_periods import get_snapshot_months_tuple
+
+    bpp = getattr(plan_row, "billing_period_pricing", None) or {}
+    if not isinstance(bpp, dict):
+        bpp = {}
+    vm = get_snapshot_months_tuple(db)
+    list_period = compute_period_prices_snapshot(float(plan_row.price_monthly), bpp, vm)
+    sale_cap = float(list_period.get(str(bpm_i), lst_f))
+
+    target_m = eff_f
+    coupon_id = (meta.get("coupon_id") or "").strip()
+    if coupon_id:
+        try:
+            from app.models.promo_code import PromoCode
+
+            coupon_row = db.query(PromoCode).filter(PromoCode.id == UUID(coupon_id)).first()
+            if coupon_row and coupon_row.discount_value is not None:
+                dv = float(coupon_row.discount_value)
+                dty = (coupon_row.discount_type or "percent").strip().lower()
+                if dty in ("percent", "percentage", "pct") and 0 < dv < 100:
+                    target_m = float(eff_f) / (1.0 - dv / 100.0)
+                elif dty not in ("percent", "percentage", "pct"):
+                    target_m = float(eff_f) + float(dv)
+        except Exception:
+            pass
+
+    prx = infer_package_promotion_for_target_monthly(
+        db, plan_row, bpm_i, float(lst_f), sale_cap, target_m
+    )
+    if prx:
+        return str(prx.id)
+
+    if sale_cap < float(lst_f) - 1e-4:
+        promos = (
+            db.query(PackagePromotion)
+            .filter(PackagePromotion.plan_id == plan_row.id, PackagePromotion.is_active == True)
+            .order_by(PackagePromotion.starts_at.desc())
+            .all()
+        )
+        pr0 = primary_usable_promotion(promos)
+        if pr0:
+            return str(pr0.id)
+
     return None

@@ -86,7 +86,7 @@ def main() -> None:
         else:
             slug = _best_plan_slug(db)
             tenant = Tenant(
-                name=f"Developer — {email.split('@')[0]}",
+                name=f"Developer - {email.split('@')[0]}",
                 subscription_plan=slug,
             )
             db.add(tenant)

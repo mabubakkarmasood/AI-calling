@@ -40,6 +40,7 @@ export interface Tenant {
   embed_enabled: boolean | null;
   embed_color: string | null;
   embed_template: string | null;
+  embed_avatar: string | null;
   embed_agent_name: string | null;
   google_client_id: string | null; // Customer's own Google OAuth Client ID
   company_description: string | null;
@@ -48,6 +49,193 @@ export interface Tenant {
   agent_name: string | null; // Name AI says when calling: "Hi, this is [agent_name] from [company]"
   outbound_phone_number: string | null;
   created_at: string;
+}
+
+export interface ChatProject {
+  id: string;
+  tenant_id: string;
+  company_name: string;
+  company_description: string | null;
+  company_domain: string | null;
+  agent_name: string;
+  status: string;
+  embed_enabled: boolean;
+  embed_color: string | null;
+  embed_template: string | null;
+  embed_avatar: string | null;
+  agent_system_prompt: string | null;
+  agent_voice_preset: string | null;
+  product_project_id: string | null;
+  use_products_enabled: boolean;
+  linked_catalog_name: string | null;
+  whatsapp_enabled: boolean;
+  whatsapp_configured: boolean;
+  document_count: number;
+  staff_unread_count?: number;
+  pending_handoffs?: number;
+  tokens_allocated?: number;
+  tokens_used?: number;
+  tokens_remaining?: number;
+  is_token_stopped?: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversation_id: string;
+  sender_type: string;
+  body: string;
+  products?: Record<string, unknown>[] | null;
+  created_at: string;
+}
+
+export interface ChatConversation {
+  id: string;
+  chat_project_id: string;
+  channel: string;
+  customer_phone: string | null;
+  session_id: string | null;
+  customer_label: string | null;
+  status: string;
+  staff_unread_count: number;
+  last_message_at: string | null;
+  last_message_preview: string | null;
+  pending_handoff: boolean;
+  is_customer_blocked?: boolean;
+  created_at: string;
+}
+
+export interface ChatConversationDetail extends ChatConversation {
+  messages: ChatMessage[];
+}
+
+export interface ChatProjectContact {
+  id: string;
+  phone_e164: string;
+  label: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  message_count: number;
+  last_message_preview: string | null;
+}
+
+export interface ChatWebsiteVisitor {
+  id: string;
+  session_id: string | null;
+  conversation_id: string;
+  label: string;
+  last_seen_at: string | null;
+  last_message_preview: string | null;
+}
+
+export interface ChatProjectStats {
+  messages_today: number;
+  cache_hits_today: number;
+  cache_hit_rate: number;
+  total_conversations: number;
+  pending_handoffs: number;
+  staff_unread_total: number;
+}
+
+export interface ChatTokenSummary {
+  subscription_limit: number;
+  subscription_used: number;
+  subscription_remaining: number;
+  subscription_resets_at: string | null;
+  addon_balance: number;
+  addon_pool_locked?: boolean;
+  total_available: number;
+  total_allocated: number;
+  total_used: number;
+  total_remaining_in_projects: number;
+  unallocated: number;
+  projects: {
+    project_id: string;
+    company_name: string;
+    tokens_allocated: number;
+    tokens_used: number;
+    tokens_remaining: number;
+    is_stopped: boolean;
+  }[];
+}
+
+export interface ChatTokenUsageReport {
+  period_days: number;
+  since: string;
+  totals: {
+    input_tokens: number;
+    output_tokens: number;
+    cache_tokens: number;
+    total_tokens: number;
+  };
+  projects: {
+    project_id: string;
+    company_name: string;
+    input_tokens: number;
+    output_tokens: number;
+    cache_tokens: number;
+    total_tokens: number;
+    message_count: number;
+  }[];
+}
+
+export interface ChatTokenReallocation {
+  id: string;
+  action: string;
+  from_project_id: string | null;
+  to_project_id: string | null;
+  from_label?: string;
+  to_label?: string;
+  amount: number;
+  note: string | null;
+  created_at: string | null;
+}
+
+export interface ChatTokenUsageEntry {
+  id: string;
+  created_at: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  cache_tokens: number;
+  total_tokens: number;
+  source: string;
+  channel: string | null;
+}
+
+export interface ChatProjectTokenLedger {
+  project_id: string;
+  company_name: string;
+  period_days: number;
+  usage_totals: {
+    input_tokens: number;
+    output_tokens: number;
+    cache_tokens: number;
+    total_tokens: number;
+  };
+  usage_entries: ChatTokenUsageEntry[];
+  reallocations: ChatTokenReallocation[];
+}
+
+export interface ProductProject {
+  id: string;
+  tenant_id: string;
+  name: string;
+  description: string | null;
+  store_domain: string | null;
+  status: string;
+  ai_order_taking_enabled: boolean;
+  show_store_links: boolean;
+  google_sheet_orders_id: string | null;
+  google_sheet_orders_name: string | null;
+  checkout_base_url: string | null;
+  checkout_url_pattern: string;
+  buy_now_button_label: string;
+  whatsapp_buy_now_enabled: boolean;
+  product_count: number;
+  document_count: number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AgentVoicePreset {

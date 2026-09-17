@@ -1,4 +1,4 @@
-"""Provider pricing config (Admin → Config)."""
+"""Provider pricing config (Admin -> Config)."""
 from app.utils.provider_pricing import estimate_minutes_cost, parse_provider_pricing
 
 
@@ -35,7 +35,11 @@ def test_parse_openai_and_twilio():
             "customer_outbound_usd_per_minute": 0.06,
             "customer_inbound_usd_per_minute": 0.05,
         },
-        "openai": {"estimated_usd_per_minute_connected": 0.08},
+        "openai": {
+            "estimated_usd_per_minute_connected": 0.08,
+            "customer_usd_per_1k_tokens": 0.04,
+            "cache_token_cost": 7,
+        },
         "sendgrid": {
             "usd_per_email": 0.001,
             "customer_usd_per_email": 0.0025,
@@ -48,8 +52,31 @@ def test_parse_openai_and_twilio():
     assert cfg.twilio.charge_customer_on_no_answer is True
     assert cfg.twilio.charge_customer_on_busy_failed is False
     assert cfg.openai.estimated_usd_per_minute_connected == 0.08
+    assert cfg.openai.customer_usd_per_1k_tokens == 0.04
+    assert cfg.openai.cache_token_cost == 7
     assert abs(cfg.sendgrid.usd_per_email - 0.001) < 1e-9
     assert abs(cfg.sendgrid.customer_usd_per_email - 0.0025) < 1e-9
+
+
+def test_openai_wholesale_usd_per_minute_from_audio_rates():
+    from app.utils.provider_pricing import openai_wholesale_usd_per_minute, parse_openai_pricing
+
+    cfg = parse_openai_pricing(
+        {
+            "realtime_audio_input_usd_per_1m_tokens": 100.0,
+            "realtime_audio_output_usd_per_1m_tokens": 200.0,
+            "estimated_usd_per_minute_connected": 0.06,
+        }
+    )
+    # 500 in + 500 out tokens/min -> 0.05 + 0.10 = 0.15
+    assert abs(openai_wholesale_usd_per_minute(cfg) - 0.15) < 1e-6
+
+
+def test_addon_pack_price_from_openai():
+    from app.utils.provider_pricing import addon_pack_price_from_openai
+
+    assert addon_pack_price_from_openai(10_000, 0.03) == 0.3
+    assert addon_pack_price_from_openai(50_000, 0.05) == 2.5
 
 
 def test_estimate_emails_cost():

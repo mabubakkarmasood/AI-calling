@@ -76,7 +76,7 @@ def _unlimited() -> bool:
     return _max_global() <= 0 and _max_tenant() <= 0
 
 
-# Lua: atomic acquire — INCR both only if under caps
+# Lua: atomic acquire - INCR both only if under caps
 _ACQUIRE_LUA = """
 local gkey = KEYS[1]
 local tkey = KEYS[2]
@@ -97,7 +97,7 @@ redis.call('EXPIRE', tkey, 172800)
 return {1, 'ok'}
 """
 
-# Lua: release — DECR both, floor at 0
+# Lua: release - DECR both, floor at 0
 _RELEASE_LUA = """
 local gkey = KEYS[1]
 local tkey = KEYS[2]
@@ -183,7 +183,7 @@ def _release_fallback(tenant_id: str) -> None:
 
 def should_reject_new_dial(tenant_id: str) -> Tuple[bool, str]:
     """
-    Before Twilio calls.create — if already at live capacity, skip dial (saves Twilio + user confusion).
+    Before Twilio calls.create - if already at live capacity, skip dial (saves Twilio + user confusion).
     Returns (True, message) if should reject, else (False, "").
     """
     if _unlimited():
@@ -219,7 +219,7 @@ def reject_new_dial_if_full(tenant_id: str) -> None:
 
 
 def get_scale_snapshot() -> dict:
-    """For /api/health/scale — observability."""
+    """For /api/health/scale - observability."""
     mg, mt = _max_global(), _max_tenant()
     out: dict = {
         "max_concurrent_live_calls_global": mg if mg > 0 else None,

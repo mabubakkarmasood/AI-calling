@@ -1,4 +1,4 @@
-"""Global Twilio / OpenAI cost config (Admin → Config → Modules)."""
+"""Global Twilio / OpenAI cost config (Admin -> Config -> Modules)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -22,10 +22,17 @@ DEFAULT_TWILIO = {
 
 DEFAULT_OPENAI = {
     "cost_per_1k_tokens": 0.015,
+    "customer_usd_per_1k_tokens": 0.03,
     "estimated_usd_per_minute_connected": 0.06,
+    "customer_usd_per_minute_connected": 0.12,
     "realtime_audio_input_usd_per_1m_tokens": 100.0,
     "realtime_audio_output_usd_per_1m_tokens": 200.0,
+    "cache_token_cost": 5,
 }
+
+# Planning assumption when deriving $/min from Realtime audio token rates.
+_OPENAI_AUDIO_INPUT_TOKENS_PER_MIN = 500.0
+_OPENAI_AUDIO_OUTPUT_TOKENS_PER_MIN = 500.0
 
 DEFAULT_SENDGRID = {
     "usd_per_email": 0.001,
@@ -96,7 +103,7 @@ class TwilioPricingConfig:
         return self.outbound_usd_per_minute
 
     def twilio_min_cost_usd_for_voice_rules(self, direction: str) -> float:
-        """Cost for min_billable window — equals $/min when min and block are both 60."""
+        """Cost for min_billable window - equals $/min when min and block are both 60."""
         rate = self.usd_per_minute_for_direction(direction)
         block = max(1, self.billing_block_sec)
         min_sec = max(1, self.min_billable_sec)
@@ -106,16 +113,46 @@ class TwilioPricingConfig:
 @dataclass(frozen=True)
 class OpenAIPricingConfig:
     cost_per_1k_tokens: float
+    customer_usd_per_1k_tokens: float
     estimated_usd_per_minute_connected: float
+    customer_usd_per_minute_connected: float
     realtime_audio_input_usd_per_1m_tokens: float
     realtime_audio_output_usd_per_1m_tokens: float
+    cache_token_cost: int
 
     def to_dict(self) -> dict:
         return {
             "cost_per_1k_tokens": self.cost_per_1k_tokens,
+            "customer_usd_per_1k_tokens": self.customer_usd_per_1k_tokens,
             "estimated_usd_per_minute_connected": self.estimated_usd_per_minute_connected,
+            "customer_usd_per_minute_connected": self.customer_usd_per_minute_connected,
             "realtime_audio_input_usd_per_1m_tokens": self.realtime_audio_input_usd_per_1m_tokens,
             "realtime_audio_output_usd_per_1m_tokens": self.realtime_audio_output_usd_per_1m_tokens,
+            "cache_token_cost": self.cache_token_cost,
+        }
+
+    def wholesale_usd_per_token(self) -> float:
+        return round(self.cost_per_1k_tokens / 1000.0, 6)
+
+    def customer_usd_per_token(self) -> float:
+        return round(self.customer_usd_per_1k_tokens / 1000.0, 6)
+
+    def wholesale_usd_per_minute_connected(self) -> float:
+        return openai_wholesale_usd_per_minute(self)
+
+    def openai_billing_snapshot(self) -> dict:
+        return {
+            "cost_per_1k_tokens": self.cost_per_1k_tokens,
+            "customer_usd_per_1k_tokens": self.customer_usd_per_1k_tokens,
+            "cost_usd_per_token": self.wholesale_usd_per_token(),
+            "customer_usd_per_token": self.customer_usd_per_token(),
+            "estimated_usd_per_minute_connected": self.estimated_usd_per_minute_connected,
+            "customer_usd_per_minute_connected": self.customer_usd_per_minute_connected,
+            "realtime_audio_input_usd_per_1m_tokens": self.realtime_audio_input_usd_per_1m_tokens,
+            "realtime_audio_output_usd_per_1m_tokens": self.realtime_audio_output_usd_per_1m_tokens,
+            "wholesale_usd_per_minute_connected": self.wholesale_usd_per_minute_connected(),
+            "cache_token_cost": self.cache_token_cost,
+            "source": "provider_pricing",
         }
 
 
@@ -184,14 +221,34 @@ def parse_twilio_pricing(raw: Any) -> TwilioPricingConfig:
 
 def parse_openai_pricing(raw: Any) -> OpenAIPricingConfig:
     d = raw if isinstance(raw, dict) else {}
+    wholesale_1k = _parse_nonneg_float(
+        d.get("cost_per_1k_tokens"), DEFAULT_OPENAI["cost_per_1k_tokens"]
+    )
+    customer_1k = _parse_nonneg_float(
+        d.get("customer_usd_per_1k_tokens"), DEFAULT_OPENAI["customer_usd_per_1k_tokens"]
+    )
+    if customer_1k <= 0 and wholesale_1k > 0:
+        customer_1k = wholesale_1k * 2
+    wholesale_min = _parse_nonneg_float(
+        d.get("estimated_usd_per_minute_connected"),
+        DEFAULT_OPENAI["estimated_usd_per_minute_connected"],
+    )
+    customer_min = _parse_nonneg_float(
+        d.get("customer_usd_per_minute_connected"),
+        DEFAULT_OPENAI["customer_usd_per_minute_connected"],
+    )
+    if customer_min <= 0 and wholesale_min > 0:
+        customer_min = wholesale_min * 2
+    try:
+        cache_cost = int(d.get("cache_token_cost", DEFAULT_OPENAI["cache_token_cost"]))
+    except (TypeError, ValueError):
+        cache_cost = DEFAULT_OPENAI["cache_token_cost"]
+    cache_cost = max(1, min(1000, cache_cost))
     return OpenAIPricingConfig(
-        cost_per_1k_tokens=_parse_nonneg_float(
-            d.get("cost_per_1k_tokens"), DEFAULT_OPENAI["cost_per_1k_tokens"]
-        ),
-        estimated_usd_per_minute_connected=_parse_nonneg_float(
-            d.get("estimated_usd_per_minute_connected"),
-            DEFAULT_OPENAI["estimated_usd_per_minute_connected"],
-        ),
+        cost_per_1k_tokens=wholesale_1k,
+        customer_usd_per_1k_tokens=customer_1k,
+        estimated_usd_per_minute_connected=wholesale_min,
+        customer_usd_per_minute_connected=customer_min,
         realtime_audio_input_usd_per_1m_tokens=_parse_nonneg_float(
             d.get("realtime_audio_input_usd_per_1m_tokens"),
             DEFAULT_OPENAI["realtime_audio_input_usd_per_1m_tokens"],
@@ -200,7 +257,33 @@ def parse_openai_pricing(raw: Any) -> OpenAIPricingConfig:
             d.get("realtime_audio_output_usd_per_1m_tokens"),
             DEFAULT_OPENAI["realtime_audio_output_usd_per_1m_tokens"],
         ),
+        cache_token_cost=cache_cost,
     )
+
+
+def openai_wholesale_usd_per_minute(cfg: OpenAIPricingConfig) -> float:
+    """Wholesale OpenAI $/min - from Realtime audio rates when set, else flat estimate."""
+    in_rate = cfg.realtime_audio_input_usd_per_1m_tokens
+    out_rate = cfg.realtime_audio_output_usd_per_1m_tokens
+    if in_rate > 0 and out_rate > 0:
+        derived = (
+            _OPENAI_AUDIO_INPUT_TOKENS_PER_MIN / 1_000_000.0 * in_rate
+            + _OPENAI_AUDIO_OUTPUT_TOKENS_PER_MIN / 1_000_000.0 * out_rate
+        )
+        if derived > 0:
+            return round(derived, 6)
+    return round(cfg.estimated_usd_per_minute_connected, 6)
+
+
+def addon_pack_price_from_openai(quantity: int, customer_usd_per_1k: float) -> float:
+    """Suggest one-time chat token add-on price from customer $/1K tokens."""
+    qty = max(0, int(quantity))
+    rate = max(0.0, float(customer_usd_per_1k))
+    return round(qty / 1000.0 * rate, 2)
+
+
+def get_cache_token_cost(db: Session) -> int:
+    return load_provider_pricing(db).openai.cache_token_cost
 
 
 def parse_sendgrid_pricing(raw: Any) -> SendGridPricingConfig:

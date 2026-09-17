@@ -1,5 +1,5 @@
 """
-Central feature usage registry — measure, limit, increment, enforce.
+Central feature usage registry - measure, limit, increment, enforce.
 
 All catalog features should be registered in feature_usage_catalog.py.
 """
@@ -10,10 +10,9 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from uuid import UUID
 
-from sqlalchemy import case, func
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.billing import _get_plans_dict
 from app.models.call import Call
 from app.models.campaign import Campaign
 from app.models.document import Document
@@ -21,6 +20,8 @@ from app.models.integration_activity import IntegrationActivity
 from app.models.lead import Lead
 from app.models.list import List as TenantList
 from app.models.product import Product
+from app.models.chat_project import ChatProject
+from app.models.product_project import ProductProject
 from app.models.tenant import Tenant
 from app.models.tenant_entitlement_usage import TenantEntitlementUsage
 from app.models.tenant_usage import TenantUsage
@@ -75,6 +76,8 @@ def _resolve_plan_data(tenant: Tenant, db: Session, snapshot_override: Optional[
     snap = tenant.subscription_plan_snapshot
     if snap and isinstance(snap, dict) and snap.get("plan_slug"):
         return snap
+    from app.api.billing import _get_plans_dict
+
     plans = _get_plans_dict(db)
     slug = tenant.subscription_plan
     if slug and slug in plans:
@@ -492,16 +495,10 @@ class FeatureUsageRegistry:
         if mode == "follow_up_outbound":
             from app.utils.follow_up_call_metering import FOLLOWUP_CAMPAIGN_TYPE, FOLLOW_UP_CALL_TYPE
 
-            followup_campaign_ids = (
-                self.db.query(Campaign.id)
-                .filter(
-                    Campaign.tenant_id == tenant_id,
-                    Campaign.campaign_type == FOLLOWUP_CAMPAIGN_TYPE,
-                )
-                .subquery()
+            followup_campaign_ids = select(Campaign.id).where(
+                Campaign.tenant_id == tenant_id,
+                Campaign.campaign_type == FOLLOWUP_CAMPAIGN_TYPE,
             )
-            from sqlalchemy import or_
-
             return (
                 base.filter(
                     Call.direction == "outbound",
@@ -530,6 +527,8 @@ class FeatureUsageRegistry:
         )
         if knowledge_base_type == "chat_support":
             return q.filter(Document.knowledge_base_type == "chat_support").count()
+        if knowledge_base_type == "ecommerce":
+            return q.filter(Document.knowledge_base_type == "ecommerce").count()
         from sqlalchemy import or_
 
         return q.filter(
@@ -551,6 +550,18 @@ class FeatureUsageRegistry:
         ent = self.get_or_create_entitlement_usage(tenant)
 
         mt = spec.measure_type
+        if feature_key == "chat_projects":
+            return (
+                self.db.query(ChatProject)
+                .filter(ChatProject.tenant_id == tenant.id, ChatProject.status == "active")
+                .count()
+            )
+        if feature_key == "product_projects":
+            return (
+                self.db.query(ProductProject)
+                .filter(ProductProject.tenant_id == tenant.id, ProductProject.status == "active")
+                .count()
+            )
         if mt == MeasureType.VOICE_OUTBOUND:
             ob, _, _ = self._voice_split(tenant, snap=snap)
             return ob
@@ -571,6 +582,8 @@ class FeatureUsageRegistry:
                 return self._document_count(tenant.id, "calling", start, end)
             if feature_key == "knowledge_base_chat":
                 return self._document_count(tenant.id, "chat_support", start, end)
+            if feature_key == "knowledge_base_ecommerce":
+                return self._document_count(tenant.id, "ecommerce", start, end)
             if ent:
                 return int(ent.documents_count or 0)
             return 0
@@ -603,6 +616,26 @@ class FeatureUsageRegistry:
         snap: Optional[Dict[str, Any]] = None,
         plan: Optional[dict] = None,
     ) -> Optional[int]:
+        package_lim = self.get_package_only_limit(tenant, feature_key, snap=snap, plan=plan)
+        extra = 0
+        credits = getattr(tenant, "addon_credits", None)
+        if isinstance(credits, dict):
+            extra = int(credits.get(feature_key) or 0)
+        if package_lim is not None and package_lim > 0:
+            return int(package_lim) + extra
+        if extra > 0:
+            return extra
+        return package_lim
+
+    def get_package_only_limit(
+        self,
+        tenant: Tenant,
+        feature_key: str,
+        *,
+        snap: Optional[Dict[str, Any]] = None,
+        plan: Optional[dict] = None,
+    ) -> Optional[int]:
+        """Package/subscription allowance only (excludes add-on credits)."""
         plan = plan or _resolve_plan_data(tenant, self.db, snap)
         lim = get_feature_limit_from_plan(plan, feature_key)
         if lim is not None and lim > 0:
@@ -614,7 +647,11 @@ class FeatureUsageRegistry:
                 return None
             cap = int(plan.get("max_calls_per_month") or 0)
             return cap if cap > 0 else None
-        if feature_key in ("knowledge_base_calling", "knowledge_base_chat"):
+        if feature_key in (
+            "knowledge_base_calling",
+            "knowledge_base_chat",
+            "knowledge_base_ecommerce",
+        ):
             cap = int(plan.get("max_documents") or 0)
             return cap if cap > 0 else None
         return None
@@ -655,7 +692,7 @@ class FeatureUsageRegistry:
         entitlement_id: UUID,
     ) -> Dict[str, Any]:
         """
-        Frozen usage for a past package (suspended order). Uses only stored entitlement counters —
+        Frozen usage for a past package (suspended order). Uses only stored entitlement counters -
         does not re-query live ORM tables (avoids attributing Package 2 activity to Package 1).
         """
         ent = self.get_entitlement_usage_row(tenant.id, entitlement_id)
@@ -1040,13 +1077,39 @@ class FeatureUsageRegistry:
             return
 
         d = dict(ent.feature_usage_counts) if isinstance(ent.feature_usage_counts, dict) else {}
-        ent.calls_count = int(ent.calls_count or 0) + count
-        if ivr and direction == "inbound":
-            d["ivr_mode"] = int(d.get("ivr_mode", 0) or 0) + count
-        elif direction == "inbound":
-            d["inbound_calling"] = int(d.get("inbound_calling", 0) or 0) + count
+        fk = "ivr_mode" if ivr and direction == "inbound" else ("inbound_calling" if direction == "inbound" else "outbound_calling")
+        current = int(d.get(fk, 0) or 0)
+        package_lim = self.get_package_only_limit(tenant, fk)
+        if package_lim is None:
+            apply_count = count
         else:
-            d["outbound_calling"] = int(d.get("outbound_calling", 0) or 0) + count
+            room = max(0, int(package_lim) - current)
+            from_pkg = min(count, room)
+            from_addon = count - from_pkg
+            if from_addon > 0:
+                from app.services.addon_entitlement_usage import (
+                    addons_usable_for_tenant,
+                    debit_tenant_addon_credit,
+                )
+
+                if not addons_usable_for_tenant(self.db, tenant) or not debit_tenant_addon_credit(
+                    self.db, tenant, fk, from_addon
+                ):
+                    if from_pkg <= 0:
+                        return
+                    apply_count = from_pkg
+                else:
+                    apply_count = count
+            else:
+                apply_count = from_pkg
+
+        ent.calls_count = int(ent.calls_count or 0) + apply_count
+        if ivr and direction == "inbound":
+            d["ivr_mode"] = int(d.get("ivr_mode", 0) or 0) + apply_count
+        elif direction == "inbound":
+            d["inbound_calling"] = int(d.get("inbound_calling", 0) or 0) + apply_count
+        else:
+            d["outbound_calling"] = int(d.get("outbound_calling", 0) or 0) + apply_count
         if "outbound_calling" not in d and "inbound_calling" not in d and "ivr_mode" not in d:
             d["outbound_calling"] = int(ent.calls_count or 0)
         ent.feature_usage_counts = d
@@ -1063,7 +1126,31 @@ class FeatureUsageRegistry:
         ent = self.get_or_create_entitlement_usage(tenant)
         if ent:
             d = dict(ent.feature_usage_counts) if isinstance(ent.feature_usage_counts, dict) else {}
-            d[feature_key] = int(d.get(feature_key, 0) or 0) + int(delta)
+            current = int(d.get(feature_key, 0) or 0)
+            package_lim = self.get_package_only_limit(tenant, feature_key)
+            if package_lim is None:
+                d[feature_key] = current + int(delta)
+            else:
+                room = max(0, int(package_lim) - current)
+                from_pkg = min(int(delta), room)
+                from_addon = int(delta) - from_pkg
+                if from_pkg:
+                    d[feature_key] = current + from_pkg
+                if from_addon:
+                    from app.services.addon_entitlement_usage import (
+                        addons_usable_for_tenant,
+                        debit_tenant_addon_credit,
+                    )
+
+                    if not addons_usable_for_tenant(self.db, tenant) or not debit_tenant_addon_credit(
+                        self.db, tenant, feature_key, from_addon
+                    ):
+                        if from_pkg:
+                            ent.feature_usage_counts = d
+                            ent.updated_at = datetime.utcnow()
+                            self._sync_legacy_month_row(tenant_id, ent)
+                            self.db.commit()
+                        return
             ent.feature_usage_counts = d
             ent.updated_at = datetime.utcnow()
             self._sync_legacy_month_row(tenant_id, ent)
@@ -1075,9 +1162,33 @@ class FeatureUsageRegistry:
         tenant = self.db.query(Tenant).filter(Tenant.id == tenant_id).first()
         if not tenant:
             return
+        fk = "knowledge_base_calling"
         ent = self.get_or_create_entitlement_usage(tenant)
         if ent:
-            ent.documents_count = int(ent.documents_count or 0) + count
+            package_lim = self.get_package_only_limit(tenant, fk)
+            current = int(ent.documents_count or 0)
+            if package_lim is None:
+                ent.documents_count = current + count
+            else:
+                room = max(0, int(package_lim) - current)
+                from_pkg = min(count, room)
+                from_addon = count - from_pkg
+                if from_pkg:
+                    ent.documents_count = current + from_pkg
+                if from_addon:
+                    from app.services.addon_entitlement_usage import (
+                        addons_usable_for_tenant,
+                        debit_tenant_addon_credit,
+                    )
+
+                    if not addons_usable_for_tenant(self.db, tenant) or not debit_tenant_addon_credit(
+                        self.db, tenant, fk, from_addon
+                    ):
+                        if from_pkg:
+                            ent.updated_at = datetime.utcnow()
+                            self._sync_legacy_month_row(tenant_id, ent)
+                            self.db.commit()
+                        return
             ent.updated_at = datetime.utcnow()
             self._sync_legacy_month_row(tenant_id, ent)
             self.db.commit()

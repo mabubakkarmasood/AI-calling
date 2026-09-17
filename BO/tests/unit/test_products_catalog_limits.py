@@ -1,5 +1,5 @@
 """Tests for product import, HTML strip, currency, and catalog limits."""
-from app.services.currency_service import convert_amount, currency_for_country
+from app.services.currency_service import currency_for_country
 from app.services.product_import import (
     apply_product_mapping,
     fallback_map_product_columns,
@@ -54,10 +54,9 @@ class TestCurrency:
         assert currency_for_country("PK") == "PKR"
         assert currency_for_country("US") == "USD"
 
-    def test_convert_usd_to_pkr(self):
-        result = convert_amount(100, "USD", "PKR")
-        assert result is not None
-        assert result > 100
+    def test_unknown_country_has_no_currency(self):
+        assert currency_for_country("ZZ") == ""
+        assert currency_for_country(None) == ""
 
 
 class TestImportCap:

@@ -5,7 +5,7 @@ import json
 import logging
 import re
 
-from openai import OpenAI
+from app.utils.openai_client import openai_client
 
 from app.config import get_settings
 
@@ -14,11 +14,21 @@ settings = get_settings()
 
 PRODUCT_FIELDS = {
     "name": "Product name or title (required)",
-    "description": "Product description (may contain HTML — will be stripped)",
-    "price": "Sale price or unit price (numeric)",
+    "brand": "Brand or manufacturer name (searchable)",
+    "description": "Product description (may contain HTML - will be stripped)",
+    "price": "Original/list price (numeric)",
+    "discount_price": "Optional sale/discounted price (numeric; lower than list price)",
     "currency": "Currency code e.g. USD, PKR, AED",
     "category": "Product category or type",
-    "image_url": "Primary product image URL — prefer full/large image columns over thumbnails",
+    "image_url": "Primary product image URL - prefer full/large image columns over thumbnails",
+    "store_url": "Product page URL on merchant website (https://...)",
+    "store_product_id": "Merchant store product ID used in checkout URL (NOT Advancall UUID)",
+    "color": "Product color name (variant label, searchable)",
+    "color_hex": "Hex swatch for website cards e.g. #DC2626 (optional)",
+    "size": "Primary size variant — S/M/L, a number, a volume, a length, whatever this store uses",
+    "cup_size": "Secondary size variant for products with two size dimensions — usually empty",
+    "meta_keywords": "Optional short search tags (synonyms, use cases) comma-separated — usually empty",
+    "audience": "Target audience: men, women, unisex, or kids (optional)",
     "is_active": "Active/visible flag (true/false, 1/0, yes/no)",
     "sort_order": "Display sort order (integer)",
 }
@@ -49,8 +59,11 @@ RULES:
 - SKIP: internal IDs, SKUs-only columns, slugs, catalog URLs, video URLs, timestamps, stock counts unless clearly price.
 - name: product title columns (Product Name, Title, etc.)
 - description: long text / HTML description columns
-- price: numeric price — NOT product ID or barcode
+- price: original/list price - NOT product ID or barcode
+- discount_price: optional sale price when product is on discount
 - image_url: columns with http image URLs; prefer columns named like "image full", "full image", "Image URL" over "small" or "thumbnail"
+- store_url: product page link on merchant site (full https URL)
+- store_product_id: merchant's numeric/string product ID for checkout - NOT internal spreadsheet row ID unless that is the store ID
 - If multiple image columns exist, map ONLY the best one (full > medium > small) to image_url; skip the rest.
 - currency: explicit currency code column if present
 
@@ -59,7 +72,7 @@ JSON:"""
 
     raw = ""
     try:
-        client = OpenAI(api_key=settings.OPENAI_API_KEY)
+        client = openai_client()
         response = client.chat.completions.create(
             model="gpt-4o-mini",
             messages=[{"role": "user", "content": prompt}],

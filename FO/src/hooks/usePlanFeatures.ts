@@ -91,7 +91,7 @@ export function usePlanFeatures() {
       clearPlanFeaturesCache();
     }
     let active = true;
-    const hadFeatures = features.length > 0;
+    const hadFeatures = features.length > 0 || (cachedFeatures != null && cachedFeatures.length > 0);
     if (!hadFeatures) setLoading(true);
     fetchPlanFeatures()
       .then((result) => {
@@ -133,6 +133,13 @@ export function usePlanFeatures() {
       lists: ['lists', 'lead_management', 'outbound_calling'],
       csv_import: ['csv_import', 'csv_export', 'lead_management', 'outbound_calling'],
       csv_export: ['csv_export', 'csv_import', 'lead_management', 'outbound_calling'],
+      customer_support_mode: ['embed_chat_widget', 'chat_projects', 'customer_support_mode'],
+      chat_conversations: ['embed_chat_widget', 'chat_projects', 'chat_conversations'],
+      embed_chat_widget: ['embed_chat_widget', 'chat_projects', 'customer_support_mode'],
+      chat_projects: ['chat_projects', 'embed_chat_widget', 'customer_support_mode', 'chat_conversations'],
+      knowledge_base_chat: ['knowledge_base_chat', 'chat_projects', 'embed_chat_widget'],
+      ecommerce_orders: ['embed_chat_widget', 'chat_projects', 'ecommerce_orders'],
+      whatsapp: ['embed_chat_widget', 'chat_projects', 'whatsapp'],
     };
     return aliases[required] || [required];
   };
@@ -143,13 +150,13 @@ export function usePlanFeatures() {
     return requiredFeatureKeys(key).some((alias) => featureSet.has(alias));
   };
 
-  const hasFeature = (required?: string | string[]) => {
+  const hasFeature = (required?: string | readonly string[]) => {
     if (fullPlatformAccess) return true;
     if (!required) return true;
-    if (Array.isArray(required)) {
-      return required.some((k) => featureEntitled(k));
+    if (typeof required === 'string') {
+      return featureEntitled(required);
     }
-    return featureEntitled(required);
+    return required.some((k) => featureEntitled(k));
   };
 
   return { loading, planSlug, features, hasFeature };

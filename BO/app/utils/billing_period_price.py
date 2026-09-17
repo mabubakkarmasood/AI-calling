@@ -1,4 +1,4 @@
-"""Resolve per–billing-period monthly price from optional plan JSON."""
+"""Resolve per-billing-period monthly price from optional plan JSON."""
 from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
@@ -17,7 +17,7 @@ def effective_monthly_for_period(
     `pricing` shape (keys match valid_months as strings, e.g. "1","3","9"):
       - {"mode": "price", "price_per_month": 50}
       - {"mode": "discount", "discount_type": "fixed"|"percent", "value": 10}
-    Missing key → use base_monthly.
+    Missing key -> use base_monthly.
     """
     if period_months not in valid_months:
         period_months = 1

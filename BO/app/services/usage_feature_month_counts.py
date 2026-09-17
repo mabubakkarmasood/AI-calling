@@ -1,5 +1,5 @@
 """
-Legacy calendar-month feature counts — thin wrapper around FeatureUsageRegistry.
+Legacy calendar-month feature counts - thin wrapper around FeatureUsageRegistry.
 
 Prefer FeatureUsageRegistry directly for new code. This module remains for callers
 that pass month_year + TenantUsage JSON overlay when no entitlement exists.
@@ -116,7 +116,7 @@ def feature_usage_counts_for_tenant_month(
                 continue
             counts.setdefault(fk, 0)
 
-    # Inbound / outbound: overlay split when either key exists on the row; else legacy total → outbound only.
+    # Inbound / outbound: overlay split when either key exists on the row; else legacy total -> outbound only.
     explicit_voice_split = "outbound_calling" in overlay or "inbound_calling" in overlay
     if explicit_voice_split:
         counts["outbound_calling"] = _int_overlay(overlay, "outbound_calling")

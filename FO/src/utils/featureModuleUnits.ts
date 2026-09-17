@@ -20,9 +20,8 @@ const PER_UNIT_LABEL_BY_FEATURE: Record<string, string> = {
   follow_up_calls: 'Per call',
   custom_agent_prompt: 'Per campaign',
   campaign_scheduling: 'Per campaign',
-  // Messaging
+  // Email
   bulk_email: 'Per email',
-  whatsapp: 'Per message',
   // Leads & Lists
   lead_management: 'Per lead',
   lists: 'Per lead',
@@ -31,7 +30,10 @@ const PER_UNIT_LABEL_BY_FEATURE: Record<string, string> = {
   // Knowledge Base
   knowledge_base_calling: 'Per document',
   knowledge_base_chat: 'Per document',
-  // E-commerce
+  // Chat
+  chat_projects: 'Per project',
+  product_projects: 'Per catalog',
+  embed_chat_widget: 'Per token',
   products_catalog: 'Per product',
   ecommerce_orders: 'Per order',
   // AI Agents
@@ -53,9 +55,9 @@ function perUnitLabelForCategory(category?: string): string {
       return 'Per lead';
     case 'Knowledge Base':
       return 'Per document';
-    case 'Messaging':
-      return 'Per message';
-    case 'E-commerce':
+    case 'Email':
+      return 'Per email';
+    case 'Chat':
       return 'Per unit';
     case 'AI Agents':
       return 'Per token';

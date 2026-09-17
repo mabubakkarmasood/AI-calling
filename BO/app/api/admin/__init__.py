@@ -24,6 +24,9 @@ from app.api.admin.feature_modules import router as feature_modules_router
 from app.api.admin.service_providers import router as service_providers_router
 from app.api.admin.billing_periods import router as billing_periods_router
 from app.api.admin.payments import router as payments_router
+from app.api.admin.chat_panel import router as chat_panel_router
+from app.api.admin.chat_analysis import router as chat_analysis_admin_router
+from app.api.admin.orchestrator import router as orchestrator_admin_router
 
 router = APIRouter()
 
@@ -51,3 +54,6 @@ router.include_router(feature_modules_router, prefix="/feature-modules", tags=["
 router.include_router(service_providers_router, prefix="/service-providers", tags=["Admin Service Providers"])
 router.include_router(billing_periods_router, prefix="/billing-periods", tags=["Admin Billing Periods"])
 router.include_router(payments_router, prefix="/payments", tags=["Admin Payments"])
+router.include_router(chat_panel_router, prefix="/panel/chat", tags=["Admin Chat Panel"])
+router.include_router(chat_analysis_admin_router, prefix="/panel/chat", tags=["Admin Chat Analysis"])
+router.include_router(orchestrator_admin_router, prefix="/orchestrator", tags=["Admin Orchestrator"])

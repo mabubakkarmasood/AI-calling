@@ -20,6 +20,7 @@ const AGGREGATE_ONLY_FEATURE_KEYS = new Set([
   'inbound_calling',
   'knowledge_base_calling',
   'knowledge_base_chat',
+  'knowledge_base_ecommerce',
 ]);
 
 export interface CurrentUsageRow {
@@ -80,7 +81,7 @@ export function usedForLimitUnit(unit: string, cu: CurrentUsageRow, featureKey?:
     }
     return 0;
   }
-  if (featureKey === 'knowledge_base_calling' || featureKey === 'knowledge_base_chat') {
+  if (featureKey === 'knowledge_base_calling' || featureKey === 'knowledge_base_chat' || featureKey === 'knowledge_base_ecommerce') {
     const u = (unit || '').toLowerCase();
     if (u === 'tokens' || u === 'token') {
       return cu.tokens_used;
@@ -180,7 +181,7 @@ export function limitUsedMetrics(
 
   let kbDocLimitFromPlanCap = false;
   if (limitNum <= 0 && planCap && planCap.max_documents > 0) {
-    if (featureKey === 'knowledge_base_calling' || featureKey === 'knowledge_base_chat') {
+    if (featureKey === 'knowledge_base_calling' || featureKey === 'knowledge_base_chat' || featureKey === 'knowledge_base_ecommerce') {
       limitNum = planCap.max_documents;
       limit = `${limitNum.toLocaleString()} documents`;
       kbDocLimitFromPlanCap = true;

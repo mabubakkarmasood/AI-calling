@@ -150,12 +150,12 @@ async def send_email_to_leads(
 
 def _personalize_with_ai(tenant_id: UUID, subject: str, body: str, lead: Lead, db: Session) -> tuple[str, str]:
     """Use AI to personalize subject and body for this lead."""
-    from openai import OpenAI
     from app.config import get_settings
+    from app.utils.openai_client import openai_client
     import json
 
     settings = get_settings()
-    client = OpenAI(api_key=settings.OPENAI_API_KEY)
+    client = openai_client()
 
     prompt = f"""Personalize this email for ONE recipient. Replace placeholders with their actual data.
 Recipient: name={lead.name or 'there'}, company={lead.company or 'their company'}, industry={lead.industry or 'their industry'}, title={lead.title or ''}
@@ -384,10 +384,10 @@ async def generate_followup_email(
         raise HTTPException(status_code=400, detail="No valid leads found")
 
     try:
-        from openai import OpenAI
+        from app.utils.openai_client import openai_client
         import json
 
-        client = OpenAI(api_key=settings.OPENAI_API_KEY)
+        client = openai_client()
 
         prompt = f"""Generate a professional {req.purpose.replace('_', ' ')} email for a sales follow-up.
 
@@ -437,7 +437,7 @@ def get_followup_leads(
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
-    """Leads with at least one finished call — driven by call rows, not stale lead.status."""
+    """Leads with at least one finished call - driven by call rows, not stale lead.status."""
     terminal_call_exists = exists().where(
         and_(
             Call.lead_id == Lead.id,

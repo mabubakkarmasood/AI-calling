@@ -20,6 +20,53 @@ _VOICE_KEYS = (
 _CALLING_BILLING_UNITS = ("per_call", "per_minute", "per_month")
 _MESSAGING_EMAIL_UNITS = ("per_unit", "per_month", "flat")
 _BULK_EMAIL_KEY = "bulk_email"
+_AGENT_PREFIX = "agent_"
+_CHAT_TOKENS_KEY = "embed_chat_widget"
+
+
+def _set_billing_option_price(extra: dict[str, Any], unit: str, price: float) -> None:
+    raw = extra.get("billing_options")
+    if not isinstance(raw, list):
+        return
+    updated: list[dict[str, Any]] = []
+    for item in raw:
+        if isinstance(item, dict) and str(item.get("unit")) == unit:
+            updated.append({**item, "price_usd": price, "enabled": True})
+        elif isinstance(item, dict):
+            updated.append(dict(item))
+    extra["billing_options"] = updated
+
+
+def sync_openai_modules_from_provider_pricing(
+    db: Session,
+    pricing: ProviderPricingConfig,
+) -> list[str]:
+    """Push OpenAI token/voice rates into agent + chat token module rows."""
+    oai = pricing.openai
+    customer_per_token = oai.customer_usd_per_token()
+    billing_snapshot = oai.openai_billing_snapshot()
+    synced: list[str] = []
+
+    rows = db.query(FeatureModuleProperty).all()
+    for row in rows:
+        fk = row.feature_key or ""
+        if fk.startswith(_AGENT_PREFIX):
+            extra: dict[str, Any] = dict(row.extra_metadata) if isinstance(row.extra_metadata, dict) else {}
+            extra["openai_billing"] = billing_snapshot
+            _set_billing_option_price(extra, "per_unit", customer_per_token)
+            row.base_price_usd = customer_per_token
+            row.individual_price_usd = customer_per_token
+            row.extra_metadata = extra
+            synced.append(fk)
+        elif fk == _CHAT_TOKENS_KEY:
+            extra = dict(row.extra_metadata) if isinstance(row.extra_metadata, dict) else {}
+            extra["openai_billing"] = billing_snapshot
+            extra["cache_token_cost"] = oai.cache_token_cost
+            row.individual_price_usd = customer_per_token
+            row.extra_metadata = extra
+            synced.append(fk)
+
+    return synced
 
 
 def _markup_from_rates(twilio_per_min: float, customer_per_min: float) -> float:
@@ -209,7 +256,8 @@ def sync_modules_from_provider_pricing(
     db: Session,
     pricing: ProviderPricingConfig,
 ) -> list[str]:
-    """Sync voice + SendGrid module rows after Config save."""
+    """Sync voice + SendGrid + OpenAI module rows after Config save."""
     synced = sync_voice_modules_from_provider_pricing(db, pricing)
     synced.extend(sync_sendgrid_module_from_provider_pricing(db, pricing))
+    synced.extend(sync_openai_modules_from_provider_pricing(db, pricing))
     return synced

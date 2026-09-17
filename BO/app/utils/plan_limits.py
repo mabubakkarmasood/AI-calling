@@ -48,7 +48,7 @@ def merge_feature_limits_from_builder(
     Stale `feature_limits` values (e.g. 500) must not override edited line limits (467).
 
     When the package builder has at least one line, only features listed there exist on the
-    package — stray keys in `feature_limits` are ignored so unassigned modules do not grant limits.
+    package - stray keys in `feature_limits` are ignored so unassigned modules do not grant limits.
     """
     bl = builder_line_items or []
     fl = feature_limits or {}
@@ -117,7 +117,7 @@ def get_builder_line_for_feature(plan_data: dict, feature_key: str) -> Optional[
 
 
 def feature_limit_unit(plan_data: dict, feature_key: str) -> str:
-    """Unit for enforcing/displaying a feature cap (calls, minutes, …)."""
+    """Unit for enforcing/displaying a feature cap (calls, minutes, ...)."""
     item = get_builder_line_for_feature(plan_data, feature_key)
     if item:
         return _limit_unit_for_builder_line(item, feature_key)

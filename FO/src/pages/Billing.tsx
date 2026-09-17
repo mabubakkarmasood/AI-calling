@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { billingApi } from '../services/api';
 import { tenantApi } from '../services/api';
-import { fetchBillingPlansCached } from '../utils/billingPlansCache';
+import { fetchBillingPlansCached, clearBillingPlansCache } from '../utils/billingPlansCache';
 import toast from 'react-hot-toast';
 import { handleApiError } from '../utils/limitReached';
 import type { Tenant } from '../types';
@@ -67,11 +67,30 @@ interface AppealChatMsg {
   created_at: string | null;
 }
 
+function planHasBillablePrice(plan: PlanDisplay): boolean {
+  if (plan.price_monthly > 0) return true;
+  if ((plan.regular_price_monthly ?? 0) > 0) return true;
+  const pp = plan.period_prices;
+  if (pp && typeof pp === 'object') {
+    return Object.values(pp).some((v) => Number(v) > 0);
+  }
+  return false;
+}
+
 export default function Billing() {
   const [tenant, setTenant] = useState<Tenant | null>(null);
   const [plans, setPlans] = useState<PlanDisplay[]>([]);
   const [orders, setOrders] = useState<TenantBillingOrderRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [tokenAddons, setTokenAddons] = useState<Array<{
+    slug: string;
+    name: string;
+    description: string | null;
+    quantity: number;
+    price: number;
+    unit: string;
+  }>>([]);
+  const [buyingAddon, setBuyingAddon] = useState<string | null>(null);
   const [viewOrderId, setViewOrderId] = useState<string | null>(null);
   const [orderDetail, setOrderDetail] = useState<TenantOrderDetail | null>(null);
   const [loadingOrderDetail, setLoadingOrderDetail] = useState(false);
@@ -90,11 +109,12 @@ export default function Billing() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [tenantRes, ordersRes, plansRes, appealRes] = await Promise.all([
+      const [tenantRes, ordersRes, plansRes, appealRes, addonsRes] = await Promise.all([
         tenantApi.getCurrent(),
         billingApi.getOrders().catch(() => ({ data: { rows: [], total: 0 } })),
-        fetchBillingPlansCached().catch(() => ({ data: { plans: {} } })),
+        fetchBillingPlansCached(true).catch(() => ({ data: { plans: {} } })),
         billingApi.getCancelAppeal().catch(() => ({ data: { appeal: null } })),
+        billingApi.getAddons().catch(() => ({ data: [] })),
       ]);
       setTenant(tenantRes.data);
       setOrders(ordersRes.data?.rows || []);
@@ -117,9 +137,14 @@ export default function Billing() {
         feature_limits: p.feature_limits || {},
         promotions: Array.isArray(p.promotions) ? p.promotions : [],
       }));
-      const paidOnly = list.filter((p) => p.price_monthly > 0);
-      setPlans(paidOnly.sort((a, b) => a.price_monthly - b.price_monthly));
+      const visible = list.filter(planHasBillablePrice);
+      setPlans(visible.sort((a, b) => a.price_monthly - b.price_monthly));
       setCancelAppeal((appealRes.data?.appeal as CancelAppealState | null) ?? null);
+      const chatAddons = (addonsRes.data || []).filter(
+        (a: { feature_key?: string; unit?: string }) =>
+          a.feature_key === 'embed_chat_widget' || (a.unit || '').toLowerCase().includes('token'),
+      );
+      setTokenAddons(chatAddons);
     } catch {
       toast.error('Failed to load billing data');
     } finally {
@@ -136,11 +161,26 @@ export default function Billing() {
     const cancelled = searchParams.get('cancelled');
     if (success === '1') {
       toast.success('Subscription updated successfully!');
+      clearBillingPlansCache();
       void loadData().finally(() => {
         setSearchParams({});
       });
     } else if (cancelled === '1') {
       toast('Checkout cancelled');
+      setSearchParams({});
+    }
+    const addonSuccess = searchParams.get('addon_success');
+    const addonSession = searchParams.get('session_id');
+    if (addonSuccess === '1' && addonSession) {
+      billingApi
+        .verifyAddonCheckout(addonSession)
+        .then(({ data }) => {
+          toast.success(`Added ${(data.token_amount || 0).toLocaleString()} chat tokens to your account!`);
+          setSearchParams({});
+        })
+        .catch(() => toast.error('Could not verify token purchase — contact support if you were charged.'));
+    } else if (searchParams.get('addon_cancelled') === '1') {
+      toast('Token purchase cancelled');
       setSearchParams({});
     }
   }, [searchParams, setSearchParams, loadData]);
@@ -153,6 +193,19 @@ export default function Billing() {
 
   const handleUpgrade = (planId: string) => {
     navigate(`/checkout?plan=${encodeURIComponent(planId)}`);
+  };
+
+  const handleBuyAddon = async (slug: string) => {
+    setBuyingAddon(slug);
+    try {
+      const { data } = await billingApi.createAddonCheckout(slug, 1);
+      if (data.checkout_url) window.location.href = data.checkout_url;
+      else toast.error('Could not start checkout');
+    } catch (err: unknown) {
+      handleApiError(err, 'Failed to start token purchase');
+    } finally {
+      setBuyingAddon(null);
+    }
   };
 
   const openOrderView = async (orderId: string) => {
@@ -169,6 +222,16 @@ export default function Billing() {
       setLoadingOrderDetail(false);
     }
   };
+
+  useEffect(() => {
+    const orderId = searchParams.get('order');
+    if (!orderId || loading) return;
+    void openOrderView(orderId).finally(() => {
+      const next = new URLSearchParams(searchParams);
+      next.delete('order');
+      setSearchParams(next, { replace: true });
+    });
+  }, [searchParams, loading]);
 
   const submitCancellationAppeal = async () => {
     const reason = appealReasonDraft.trim();
@@ -401,6 +464,40 @@ export default function Billing() {
         )}
       </div>
 
+      {tokenAddons.length > 0 && (
+        <div className="card">
+          <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-1">Chat token add-ons</h3>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+            Purchased tokens never expire. Allocate them to chat projects from{' '}
+            <button type="button" className="text-primary-600 hover:underline" onClick={() => navigate('/chat')}>
+              Chat Projects
+            </button>
+            . Subscription tokens reset each billing period.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {tokenAddons.map((addon) => (
+              <div key={addon.slug} className="border border-gray-200 dark:border-gray-600 rounded-xl p-4 flex flex-col">
+                <h4 className="font-semibold text-gray-900 dark:text-white">{addon.name}</h4>
+                {addon.description && (
+                  <p className="text-xs text-gray-500 mt-1 flex-1">{addon.description}</p>
+                )}
+                <p className="text-sm font-mono mt-2 text-primary-600 dark:text-primary-400">
+                  {(addon.quantity || 0).toLocaleString()} tokens · ${Number(addon.price || 0).toFixed(2)}
+                </p>
+                <button
+                  type="button"
+                  className="btn-primary mt-3 text-sm"
+                  disabled={buyingAddon === addon.slug}
+                  onClick={() => void handleBuyAddon(addon.slug)}
+                >
+                  {buyingAddon === addon.slug ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : 'Buy tokens'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Package selection */}
       <div className="card">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
@@ -422,6 +519,16 @@ export default function Billing() {
             plans.length >= 4 ? 'lg:grid-cols-4' : plans.length === 3 ? 'lg:grid-cols-3' : 'lg:grid-cols-2'
           }`}
         >
+          {plans.length === 0 && !loading && (
+            <div className="col-span-full rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/80 dark:bg-amber-950/20 px-4 py-6 text-sm text-amber-900 dark:text-amber-100">
+              <p className="font-semibold">No packages available to purchase right now.</p>
+              <p className="mt-2 text-amber-800/90 dark:text-amber-200/90 leading-relaxed">
+                In Admin → Packages, confirm the package is <strong>Active</strong>, has a{' '}
+                <strong>sale price greater than $0</strong>, and at least one billing period enabled.
+                After saving, refresh this page.
+              </p>
+            </div>
+          )}
           {plans.map((plan) => {
             const isCurrent = planSlugsEqual(currentPlan, plan.id);
             const bpm = plan.billing_period_months ?? 1;

@@ -167,7 +167,7 @@ def sync_tenant_plan_from_stripe(
         plan_row = db.query(Plan).filter(Plan.slug == plan_slug).first()
         if not plan_row:
             logger.warning(
-                "Stripe subscription %s references unknown plan slug %r — add Plan row or fix Stripe metadata",
+                "Stripe subscription %s references unknown plan slug %r - add Plan row or fix Stripe metadata",
                 sub_id,
                 plan_slug,
             )
@@ -265,7 +265,7 @@ def sync_tenant_plan_from_stripe(
         tenant.stripe_subscription_id = sub_id
         db.commit()
         logger.info(
-            "Synced tenant %s from Stripe subscription %s → plan %s",
+            "Synced tenant %s from Stripe subscription %s -> plan %s",
             tenant.id,
             sub_id,
             plan_slug,

@@ -1,6 +1,19 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
+export function storeDomainHost(storeDomain: string | null | undefined): string {
+  const raw = (storeDomain || '').trim();
+  if (!raw) return '';
+  try {
+    if (/^https?:\/\//i.test(raw)) {
+      return new URL(raw).hostname.replace(/^www\./i, '').toLowerCase();
+    }
+  } catch {
+    // fall through
+  }
+  return raw.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0].toLowerCase();
+}
+
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }

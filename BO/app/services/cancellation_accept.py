@@ -198,7 +198,7 @@ def accept_appeal_continue_to_settlement(
     admin: AdminUser,
 ) -> Dict[str, Any]:
     """
-    Step 1: move pending → settlement, assign admin, store remaining-funds snapshot. No refund, no access change.
+    Step 1: move pending -> settlement, assign admin, store remaining-funds snapshot. No refund, no access change.
     Does not commit.
     """
     if appeal.status != "pending":
@@ -305,7 +305,7 @@ def release_appeal_funds(
 
     charge_id = snap.get("stripe_charge_id")
     if not isinstance(charge_id, str) or not charge_id.startswith("ch_"):
-        # No charge to refund — still require explicit release step to mark Section 2 done
+        # No charge to refund - still require explicit release step to mark Section 2 done
         appeal.funds_released_at = datetime.utcnow()
         appeal.refund_amount_cents = 0
         appeal.stripe_charge_id = None
@@ -379,7 +379,7 @@ def downgrade_tenant_after_subscription_cancel(db: Session, tenant: Tenant) -> N
 def revoke_appeal_access(db: Session, appeal: CancellationAppeal) -> Dict[str, Any]:
     """
     Step 3: cancel Stripe subscription (if still present) and downgrade tenant; mark appeal accepted.
-    Refund (section 2) is optional — admins may revoke access without issuing a refund through this flow.
+    Refund (section 2) is optional - admins may revoke access without issuing a refund through this flow.
     Does not commit. Idempotent if already revoked.
     """
     if appeal.status == "accepted":
@@ -410,9 +410,9 @@ def revoke_appeal_access(db: Session, appeal: CancellationAppeal) -> Dict[str, A
             stripe.Subscription.delete(sub_id)
             cancelled_sub = sub_id
         except StripeError as ex:
-            logger.warning("Stripe Subscription.delete %s: %s — still downgrading tenant", sub_id, ex)
+            logger.warning("Stripe Subscription.delete %s: %s - still downgrading tenant", sub_id, ex)
         except Exception as ex:
-            logger.warning("Stripe Subscription.delete %s: %s — still downgrading tenant", sub_id, ex)
+            logger.warning("Stripe Subscription.delete %s: %s - still downgrading tenant", sub_id, ex)
 
     downgrade_tenant_after_subscription_cancel(db, tenant)
 

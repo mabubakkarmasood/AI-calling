@@ -32,7 +32,7 @@ def _merge_package_promo_from_previous_snapshot(
     new_snap: Dict[str, Any],
     previous: Optional[Dict[str, Any]],
 ) -> None:
-    """Stripe resync on same subscription — preserve package promotion metadata only."""
+    """Stripe resync on same subscription - preserve package promotion metadata only."""
     if not previous or not isinstance(previous, dict):
         return
     for k in _PACKAGE_PROMO_SNAPSHOT_KEYS:
@@ -85,7 +85,7 @@ def build_plan_snapshot_dict(
     Freeze plan definition + purchase pricing onto a tenant.
 
     ``price_monthly`` in the snapshot is the Stripe recurring **unit amount** (per invoice period),
-    i.e. what the customer was charged after promos — not necessarily the catalog ``Plan.price_monthly``.
+    i.e. what the customer was charged after promos - not necessarily the catalog ``Plan.price_monthly``.
     ``list_price_monthly`` is the list price for that billing period before discounts, when known.
     """
     plan = db.query(Plan).filter(Plan.slug == plan_slug).first()
@@ -199,3 +199,12 @@ def apply_subscription_snapshot(
     from app.services.feature_usage_registry import FeatureUsageRegistry
 
     FeatureUsageRegistry(db).ensure_entitlement_usage_on_purchase(tenant, snap)
+    try:
+        from app.services.chat_token_service import ChatTokenService
+
+        if new_entitlement:
+            ChatTokenService(db).reset_for_new_entitlement(tenant.id)
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("chat token expiry on plan apply failed: %s", exc)

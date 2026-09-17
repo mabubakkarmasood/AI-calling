@@ -59,6 +59,7 @@ interface PackagePromo {
   promo_price_monthly: number | null;
   promo_price_annually: number | null;
   max_redemptions: number | null;
+  used_count: number;
   redemptions_used: number;
   redemptions_remaining: number | null;
   computed_sale_monthly?: number | null;
@@ -1080,7 +1081,7 @@ function PackagePromotionsTab() {
                   </div>
                   <p className="text-[10px] text-gray-500">Leave a row empty to charge full list price for that billing length. At least one row must have a value.</p>
                   <div className="sm:col-span-2">
-                    <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Max redemptions</label>
+                    <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Max uses</label>
                     <input
                       type="number"
                       min={1}
@@ -1167,10 +1168,10 @@ function PackagePromotionsTab() {
                     </div>
                   )}
                   <p className="text-xs text-gray-500 mt-1">
-                    Redemptions: {r.redemptions_used ?? 0}
-                    {r.max_redemptions != null ? ` / ${r.max_redemptions}` : ' (unlimited)'}
-                    {r.redemptions_remaining != null && r.max_redemptions != null && (
-                      <span className="text-amber-600 dark:text-amber-400 ml-1">({r.redemptions_remaining} left)</span>
+                    Used {(r.used_count ?? r.redemptions_used ?? 0)}
+                    {r.max_redemptions != null ? `/${r.max_redemptions}` : ''} times
+                    {r.redemptions_remaining != null && r.max_redemptions != null && r.redemptions_remaining <= 0 && (
+                      <span className="text-amber-600 dark:text-amber-400 ml-1">(used up)</span>
                     )}
                   </p>
                   <p className="text-xs text-gray-400 mt-2">{formatRange(r.starts_at, r.ends_at)}</p>

@@ -12,6 +12,7 @@ import {
   type FeatureModuleRateSnap,
 } from './adminPlanUsageHelpers';
 import { UsageLogFeatureSpreadsheet } from './UsageLogFeatureSpreadsheet';
+import { UsageLogAddonSection, type AddonUsagePanel } from './UsageLogAddonSection';
 
 interface PlanPayload {
   slug: string;
@@ -55,6 +56,7 @@ interface UsageLogDetailResponse {
     pool_cents: number;
     by_feature: Record<string, { used_cents: number | null; remaining_cents: number | null }>;
   } | null;
+  addon_usage?: AddonUsagePanel | null;
 }
 
 export default function AdminUsageLogDetail() {
@@ -200,6 +202,8 @@ export default function AdminUsageLogDetail() {
         <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-mono">{plan.slug}</p>
         {order.plan_id ? <p className="text-[11px] text-gray-400 mt-1 font-mono">Package id {order.plan_id}</p> : null}
       </div>
+
+      <UsageLogAddonSection addonUsage={data.addon_usage} />
 
       {showUsageSpreadsheet && (
         <UsageLogFeatureSpreadsheet

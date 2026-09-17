@@ -22,16 +22,24 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 @router.get("", response_model=DocumentListResponse)
 def list_documents(
     knowledge_base_type: str | None = None,
+    chat_project_id: UUID | None = None,
+    product_project_id: UUID | None = None,
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
-    """List documents. Optionally filter by knowledge_base_type (calling | chat_support)."""
+    """List documents. Filter by knowledge_base_type and project scope."""
     from sqlalchemy import or_
     q = db.query(Document).filter(Document.tenant_id == tenant_id)
     if knowledge_base_type == "calling":
         q = q.filter(or_(Document.knowledge_base_type == "calling", Document.knowledge_base_type.is_(None)))
     elif knowledge_base_type == "chat_support":
         q = q.filter(Document.knowledge_base_type == "chat_support")
+        if chat_project_id:
+            q = q.filter(Document.chat_project_id == chat_project_id)
+    elif knowledge_base_type == "ecommerce":
+        q = q.filter(Document.knowledge_base_type == "ecommerce")
+        if product_project_id:
+            q = q.filter(Document.product_project_id == product_project_id)
     docs = q.order_by(Document.created_at.desc()).all()
     return DocumentListResponse(
         documents=[DocumentResponse.model_validate(d) for d in docs],
@@ -42,16 +50,56 @@ def list_documents(
 @router.post("/upload", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
 async def upload_document(
     file: UploadFile = File(...),
-    knowledge_base_type: str = Form("calling"),  # calling | chat_support
+    knowledge_base_type: str = Form("calling"),  # calling | chat_support | ecommerce
+    chat_project_id: str | None = Form(None),
+    product_project_id: str | None = Form(None),
     tenant_id: UUID = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
     """Upload a document for the knowledge base."""
     kb_type = (knowledge_base_type or "calling").strip().lower()
-    if kb_type not in ("calling", "chat_support"):
-        raise HTTPException(status_code=400, detail="knowledge_base_type must be calling or chat_support")
+    if kb_type not in ("calling", "chat_support", "ecommerce"):
+        raise HTTPException(status_code=400, detail="knowledge_base_type must be calling, chat_support, or ecommerce")
 
-    feature_key = "knowledge_base_calling" if kb_type == "calling" else "knowledge_base_chat"
+    project_uuid = None
+    catalog_uuid = None
+    if kb_type == "chat_support":
+        if not chat_project_id:
+            raise HTTPException(status_code=400, detail="chat_project_id is required for chat support documents")
+        try:
+            project_uuid = UUID(chat_project_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid chat_project_id")
+        from app.models.chat_project import ChatProject
+        project = (
+            db.query(ChatProject)
+            .filter(ChatProject.id == project_uuid, ChatProject.tenant_id == tenant_id)
+            .first()
+        )
+        if not project:
+            raise HTTPException(status_code=404, detail="Chat project not found")
+    elif kb_type == "ecommerce":
+        if not product_project_id:
+            raise HTTPException(status_code=400, detail="product_project_id is required for ecommerce documents")
+        try:
+            catalog_uuid = UUID(product_project_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid product_project_id")
+        from app.models.product_project import ProductProject
+        catalog = (
+            db.query(ProductProject)
+            .filter(ProductProject.id == catalog_uuid, ProductProject.tenant_id == tenant_id)
+            .first()
+        )
+        if not catalog:
+            raise HTTPException(status_code=404, detail="Product catalog not found")
+
+    if kb_type == "calling":
+        feature_key = "knowledge_base_calling"
+    elif kb_type == "ecommerce":
+        feature_key = "knowledge_base_ecommerce"
+    else:
+        feature_key = "knowledge_base_chat"
     from app.services.feature_usage_registry import FeatureUsageRegistry
 
     reg = FeatureUsageRegistry(db)
@@ -107,23 +155,44 @@ async def upload_document(
         file_size=len(content),
         status="uploaded",
         knowledge_base_type=kb_type,
+        chat_project_id=project_uuid,
+        product_project_id=catalog_uuid,
     )
     db.add(doc)
     db.commit()
     db.refresh(doc)
 
-    # Process the document synchronously (counted via ORM rows per knowledge_base_type)
-    from app.services.document_service import DocumentService
+    # Parsing + embedding a large file takes minutes, so hand it to Celery and
+    # let the client poll the document status. Inline is the no-broker fallback.
+    queued = False
     try:
-        svc = DocumentService()
-        svc.process_document(str(doc.id), str(tenant_id), db)
-        db.refresh(doc)
-    except Exception as e:
-        logger.error(f"Document processing failed for {doc.id}: {e}")
-        doc.status = "failed"
-        doc.error_message = "Document processing failed. Please try again later."
+        from app.workers.doc_worker import process_document_task
+
+        process_document_task.delay(str(doc.id), str(tenant_id))
+        queued = True
+        doc.status = "processing"
         db.commit()
         db.refresh(doc)
+    except Exception as e:
+        logger.warning(f"Could not queue document processing for {doc.id}: {e}")
+
+    if not queued:
+        from app.services.document_service import DocumentService
+        try:
+            svc = DocumentService()
+            svc.process_document(str(doc.id), str(tenant_id), db)
+            db.refresh(doc)
+        except Exception as e:
+            logger.error(f"Document processing failed for {doc.id}: {e}")
+            doc.status = "failed"
+            doc.error_message = "Document processing failed. Please try again later."
+            db.commit()
+            db.refresh(doc)
+
+    if doc.status == "ready" and kb_type == "chat_support" and project_uuid:
+        from app.workers.faq_worker import _queue_document_faqs
+
+        _queue_document_faqs(str(doc.id), str(tenant_id))
 
     return DocumentResponse.model_validate(doc)
 
@@ -144,7 +213,15 @@ def delete_document(
     try:
         kb = KnowledgeBaseService()
         kb_type = getattr(doc, "knowledge_base_type", None) or "calling"
-        kb.delete_document_embeddings(str(tenant_id), str(document_id), knowledge_base_type=kb_type)
+        chat_pid = str(doc.chat_project_id) if getattr(doc, "chat_project_id", None) else None
+        product_pid = str(doc.product_project_id) if getattr(doc, "product_project_id", None) else None
+        kb.delete_document_embeddings(
+            str(tenant_id),
+            str(document_id),
+            knowledge_base_type=kb_type,
+            chat_project_id=chat_pid if kb_type == "chat_support" else None,
+            product_project_id=product_pid if kb_type == "ecommerce" else None,
+        )
     except Exception:
         pass
 
@@ -168,7 +245,16 @@ def query_knowledge_base(
     try:
         kb = KnowledgeBaseService()
         kb_type = getattr(query_data, "knowledge_base_type", "calling") or "calling"
-        results = kb.query(str(tenant_id), query_data.query, query_data.top_k, knowledge_base_type=kb_type)
+        chat_pid = str(query_data.chat_project_id) if query_data.chat_project_id else None
+        product_pid = str(query_data.product_project_id) if query_data.product_project_id else None
+        results = kb.query(
+            str(tenant_id),
+            query_data.query,
+            query_data.top_k,
+            knowledge_base_type=kb_type,
+            chat_project_id=chat_pid if kb_type == "chat_support" else None,
+            product_project_id=product_pid if kb_type == "ecommerce" else None,
+        )
         return results
     except ValueError:
         raise HTTPException(status_code=503, detail="Knowledge base is not available. Please try again later.")

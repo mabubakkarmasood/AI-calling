@@ -11,6 +11,7 @@ class CampaignCreate(BaseModel):
     lead_filter: Optional[Dict[str, Any]] = None
     schedule_config: Optional[Dict[str, Any]] = None
     agent_prompt_override: Optional[str] = None
+    agent_voice_preset: Optional[str] = None
     max_calls_per_day: int = 100
     max_retries: int = 3
     calls_per_minute: int = 2
@@ -40,6 +41,7 @@ class CampaignResponse(BaseModel):
     lead_filter: Optional[Dict[str, Any]] = None
     schedule_config: Optional[Dict[str, Any]] = None
     agent_prompt_override: Optional[str] = None
+    agent_voice_preset: Optional[str] = None
     max_calls_per_day: int
     max_retries: int
     calls_per_minute: int

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, Building2, ToggleLeft, ToggleRight, UserCheck, Filter, ShoppingCart } from 'lucide-react';
+import { Search, Building2, ToggleLeft, ToggleRight, Filter, ShoppingCart } from 'lucide-react';
 import { adminApi } from '../../services/api';
 import StatusBadge from '../../components/admin/StatusBadge';
 import DataTable, { type Column } from '../../components/admin/DataTable';
+import AdminPagination from '../../components/admin/AdminPagination';
 import toast from 'react-hot-toast';
 import { useAdminPlanNames } from '../../hooks/useAdminPlanNames';
 
@@ -39,6 +40,7 @@ export default function AdminTenants() {
   const { plans: adminPlans, getPlanName } = useAdminPlanNames();
   const navigate = useNavigate();
   const pageSize = 50;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   const fetchTenants = (p = page, q = search) => {
     setLoading(true);
@@ -81,16 +83,6 @@ export default function AdminTenants() {
       .catch(() => toast.error(`Failed to ${action}`));
   };
 
-  const handleImpersonate = (tenant: TenantRow) => {
-    if (!confirm(`Impersonate "${tenant.name}"? This will open the app as their admin user.`)) return;
-    adminApi.impersonateTenant(tenant.id)
-      .then(({ data }) => {
-        localStorage.setItem('access_token', data.token);
-        window.open('/', '_blank');
-      })
-      .catch((e) => toast.error(e.response?.data?.detail || 'Failed to impersonate'));
-  };
-
   const columns: Column<TenantRow>[] = [
     { key: 'first_name', header: 'First name', sortKey: 'first_name', render: (r) => (
       <div>
@@ -109,10 +101,6 @@ export default function AdminTenants() {
         <button onClick={(e) => { e.stopPropagation(); handleToggleActive(r); }}
           className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800" title={r.is_active ? 'Deactivate' : 'Activate'}>
           {r.is_active ? <ToggleRight className="w-4 h-4 text-emerald-500" /> : <ToggleLeft className="w-4 h-4 text-gray-400" />}
-        </button>
-        <button onClick={(e) => { e.stopPropagation(); handleImpersonate(r); }}
-          className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800" title="Impersonate">
-          <UserCheck className="w-4 h-4 text-blue-500" />
         </button>
       </div>
     )},
@@ -176,10 +164,21 @@ export default function AdminTenants() {
       </div>
 
       <div className="bg-white dark:bg-gray-800/80 rounded-2xl border border-gray-200/60 dark:border-gray-700/60 shadow-sm">
+        {!loading && total > 0 && (
+          <div className="px-4 pt-4">
+            <AdminPagination
+              page={page}
+              totalPages={totalPages}
+              total={total}
+              pageSize={pageSize}
+              onPageChange={(p) => { setPage(p); fetchTenants(p); }}
+              loading={loading}
+            />
+          </div>
+        )}
         <DataTable
           columns={columns} data={tenants} loading={loading}
-          page={page} totalPages={Math.ceil(total / pageSize)}
-          onPageChange={(p) => { setPage(p); fetchTenants(p); }}
+          paginationAt="none"
           onRowClick={(r) => navigate(`/admin/tenants/${r.id}`)}
           emptyMessage="No clients found"
           sortBy={sortBy}

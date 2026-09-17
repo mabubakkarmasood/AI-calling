@@ -73,6 +73,12 @@ def _finalize_system_prompt(
     return prompt
 
 
+def _apply_profile_prompt_override(prompt: str, profile_prompt_override: str | None) -> str:
+    if profile_prompt_override and str(profile_prompt_override).strip():
+        prompt += "\n\n## AGENT PROFILE OVERRIDE\n" + str(profile_prompt_override).strip()
+    return prompt
+
+
 def _get_system_prompt(
     tenant: Tenant,
     call_type: str = "cold_call",
@@ -80,10 +86,14 @@ def _get_system_prompt(
     db: Session = None,
     preset_id: str = "",
     campaign_prompt_override: str | None = None,
+    profile_prompt_override: str | None = None,
 ) -> str:
     """Build the system prompt for the AI agent, including preset style instructions."""
-    preset = get_preset(tenant.agent_voice_preset or "") or get_default_preset()
-    preset_id = preset_id or preset.get("id", "")
+    if preset_id:
+        preset = get_preset(preset_id) or get_default_preset()
+    else:
+        preset = get_preset(tenant.agent_voice_preset or "") or get_default_preset()
+    preset_id = preset.get("id", "")
 
     if call_type and call_type.startswith("inbound"):
         custom_prompt = getattr(tenant, "inbound_prompt", None)
@@ -101,7 +111,10 @@ def _get_system_prompt(
                 company_description=tenant.company_description or "A professional services company.",
                 knowledge_context="Use the get_company_info function to search the knowledge base for ANY question.",
             )
-        return _finalize_system_prompt(base, preset, campaign_prompt_override)
+        return _apply_profile_prompt_override(
+            _finalize_system_prompt(base, preset, campaign_prompt_override),
+            profile_prompt_override,
+        )
 
     if preset_id == "customer_support":
         base = CUSTOMER_SUPPORT_PROMPT.format(
@@ -150,7 +163,10 @@ def _get_system_prompt(
             knowledge_context="Use the get_company_info function to look up specific company details when asked.",
         )
 
-    return _finalize_system_prompt(base, preset, campaign_prompt_override)
+    return _apply_profile_prompt_override(
+        _finalize_system_prompt(base, preset, campaign_prompt_override),
+        profile_prompt_override,
+    )
 
 
 def _get_tools(call_type: str = "cold_call", preset_id: str = "") -> list:
@@ -342,7 +358,7 @@ def _get_tools(call_type: str = "cold_call", preset_id: str = "") -> list:
         {
             "type": "function",
             "name": "end_call",
-            "description": "End the call when the lead says goodbye or wants to hang up. Call this IMMEDIATELY after saying a brief goodbye when you hear: 'bye', 'ok bye', 'goodbye', 'thanks bye', 'gotta go', 'talk later', 'have a good one', 'take care', 'I have to go', etc. Do NOT keep talking—call this right away.",
+            "description": "End the call when the lead says goodbye or wants to hang up. Call this IMMEDIATELY after saying a brief goodbye when you hear: 'bye', 'ok bye', 'goodbye', 'thanks bye', 'gotta go', 'talk later', 'have a good one', 'take care', 'I have to go', etc. Do NOT keep talking-call this right away.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -417,6 +433,18 @@ def _get_tools(call_type: str = "cold_call", preset_id: str = "") -> list:
     return tools
 
 
+_STREAMABLE_CALL_STATUSES = frozenset({"initiated", "ringing", "in_progress", "answered"})
+
+
+def _stream_is_authorized(call, tenant_id: str) -> bool:
+    """Media stream is only for a live call owned by the tenant in the URL."""
+    if call is None:
+        return False
+    if str(call.tenant_id) != str(tenant_id):
+        return False
+    return (call.status or "initiated") in _STREAMABLE_CALL_STATUSES
+
+
 async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
     """
     Main handler for a Twilio Media Stream WebSocket connection.
@@ -460,6 +488,20 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
             logger.error(f"Tenant {tenant_id} not found")
             return
 
+        # The stream URL is public, so prove this call really belongs to this
+        # tenant and is still live before spending the tenant's realtime minutes.
+        if not _stream_is_authorized(call, tenant_id):
+            logger.warning(
+                "Rejecting media stream: call %s is not an active call for tenant %s",
+                call_id,
+                tenant_id,
+            )
+            try:
+                await websocket.close(code=1008, reason="unauthorized_stream")
+            except Exception:
+                pass
+            return
+
         ok_cap, cap_reason = try_acquire_live_slot(tenant_id)
         if not ok_cap:
             logger.warning(
@@ -488,15 +530,53 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
             logger.error(f"OpenAI Realtime API connection failed for call {call_id}: {e}. Check OPENAI_API_KEY and Realtime API access.")
             raise
 
-        preset = get_preset(tenant.agent_voice_preset or "") or get_default_preset()
-        preset_id = preset.get("id", "")
-
+        campaign = None
         campaign_prompt_override = None
         if call and call.campaign_id:
             from app.models.campaign import Campaign
+            from app.services.chat_orchestrator.voice_orchestrator import (
+                log_voice_routing,
+                resolve_voice_agent,
+            )
+
             campaign = db.query(Campaign).filter(Campaign.id == call.campaign_id).first()
             if campaign and campaign.agent_prompt_override:
                 campaign_prompt_override = campaign.agent_prompt_override
+
+        direction = (call.direction if call and call.direction else "outbound") or "outbound"
+        voice_resolution = resolve_voice_agent(
+            db,
+            tenant=tenant,
+            campaign=campaign,
+            call_type=call_type,
+            direction=direction,
+        )
+        preset = voice_resolution.preset
+        preset_id = voice_resolution.preset_id
+        profile_prompt_override = (
+            voice_resolution.profile.system_prompt_override
+            if voice_resolution.profile
+            else None
+        )
+
+        log_voice_routing(
+            db,
+            tenant_id=tenant.id,
+            resolution=voice_resolution,
+            call_id=call.id if call else None,
+            campaign_id=campaign.id if campaign else None,
+            lead_id=lead.id if lead else None,
+            call_type=call_type,
+        )
+
+        logger.info(
+            "VOICE_ROUTE preset=%s channel=%s reason=%s call=%s campaign=%s",
+            preset_id,
+            voice_resolution.channel,
+            voice_resolution.reason,
+            call_id,
+            campaign.id if campaign else None,
+        )
 
         session_dict = {
             "modalities": ["text", "audio"],
@@ -507,6 +587,7 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
                 db=db,
                 preset_id=preset_id,
                 campaign_prompt_override=campaign_prompt_override,
+                profile_prompt_override=profile_prompt_override,
             ),
             "voice": preset["voice"],
             "input_audio_format": "g711_ulaw",
@@ -545,7 +626,7 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
                 greeting_instruction = (
                     f"[System: Inbound call connected. Someone is calling {company}. You are {agent_name}, the receptionist. "
                     f"Start with: 'Thanks for calling {company}, this is {agent_name}. How can I help you today?' "
-                    f"Then LISTEN to what the caller needs. Don't pitch anything — wait for them to speak. "
+                    f"Then LISTEN to what the caller needs. Don't pitch anything - wait for them to speak. "
                     f"You ARE {company}. Be warm, patient, and helpful.]"
                 )
         elif preset_id == "ecommerce_order_taker":
@@ -564,7 +645,7 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
         elif call_type == "follow_up" and lead:
             meeting_hint = ""
             if lead.status == "meeting_scheduled" and lead.meeting_time:
-                meeting_hint = f" You have a meeting with them on {lead.meeting_time.strftime('%A, %B %d at %I:%M %p')}. This is a reminder call — confirm they're still available."
+                meeting_hint = f" You have a meeting with them on {lead.meeting_time.strftime('%A, %B %d at %I:%M %p')}. This is a reminder call - confirm they're still available."
             elif lead.status == "interested":
                 meeting_hint = " They showed interest last time but didn't book. Follow up warmly and try to close a meeting."
             elif lead.status == "not_interested":
@@ -572,14 +653,14 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
             else:
                 meeting_hint = " You spoke before. Re-engage naturally and see if they're interested."
             greeting_instruction = (
-                f"[System: Follow-up call connected. You're calling {lead_name} from {company} — you've spoken before. "
+                f"[System: Follow-up call connected. You're calling {lead_name} from {company} - you've spoken before. "
                 f"Greet them warmly: 'Hey {lead_name}! It's {agent_name} from {company}, how's it going?'{meeting_hint} "
                 f"Be warm, familiar, and get to the point fast. You ARE {company}.]"
             )
         else:
             greeting_instruction = (
                 f"[System: Call connected. You're calling {lead_name} from {company}. "
-                f"Start IMMEDIATELY with a fast, friendly greeting — 'Hey {lead_name}! This is {agent_name} from {company}, quick question for you...' "
+                f"Start IMMEDIATELY with a fast, friendly greeting - 'Hey {lead_name}! This is {agent_name} from {company}, quick question for you...' "
                 f"Keep it punchy. Get to the point in under 10 seconds. Do NOT use placeholders. You ARE {company}.]"
             )
 
@@ -610,7 +691,7 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
             "start_time": datetime.utcnow(),
             "greeting_played": False,
             "grace_period_active": True,
-            # OpenAI often emits greeting audio before Twilio sends streamSid — buffer until then.
+            # OpenAI often emits greeting audio before Twilio sends streamSid - buffer until then.
             "pending_twilio_audio": deque(maxlen=600),
         }
 
@@ -749,7 +830,7 @@ async def _listen_openai(openai_ws, twilio_ws, call_id: str, tenant_id: str, db:
                 logger.debug(f"[{call_id}] OpenAI event: {response_type}")
 
             if response_type == "input_audio_buffer.speech_started":
-                # User started speaking—clear Twilio's audio buffer so agent stops immediately.
+                # User started speaking-clear Twilio's audio buffer so agent stops immediately.
                 # BUT: Skip during greeting grace period. Line noise can trigger speech_started
                 # before the agent speaks, which would clear/cancel the greeting. Let greeting play first.
                 if call_id in active_sessions:
@@ -768,7 +849,7 @@ async def _listen_openai(openai_ws, twilio_ws, call_id: str, tenant_id: str, db:
                                 pass
 
             elif response_type in ("response.audio.interrupted", "response.canceled", "response.output_item.canceled"):
-                # OpenAI confirmed response was interrupted—clear any buffered audio
+                # OpenAI confirmed response was interrupted-clear any buffered audio
                 if call_id in active_sessions:
                     stream_sid = active_sessions[call_id].get("stream_sid")
                     if stream_sid:
@@ -966,7 +1047,7 @@ async def _handle_tool_call(response: dict, openai_ws, call_id: str, tenant_id: 
             call = db.query(Call).filter(Call.id == call_id).first()
             lead = db.query(Lead).filter(Lead.id == call.lead_id).first() if call else None
             if lead and lead.email:
-                result = f"We have the lead's email on file: {lead.email}. Confirm this with the lead — say something like 'I have your email as {lead.email}, is that correct?' If they say no or want to change it, ask for the correct email and call update_lead_email."
+                result = f"We have the lead's email on file: {lead.email}. Confirm this with the lead - say something like 'I have your email as {lead.email}, is that correct?' If they say no or want to change it, ask for the correct email and call update_lead_email."
             else:
                 result = "No email on file for this lead. You need to ask them for their email address."
         except Exception as e:
@@ -1005,7 +1086,7 @@ async def _handle_tool_call(response: dict, openai_ws, call_id: str, tenant_id: 
                 result = f"No available slots on {date_str}. Suggest the lead try a different day."
         except Exception as e:
             logger.error(f"check_availability error: {e}")
-            result = f"Could not check calendar. Go ahead and propose times — we'll confirm availability later."
+            result = f"Could not check calendar. Go ahead and propose times - we'll confirm availability later."
 
     elif func_name == "schedule_meeting":
         date_str = arguments.get("date", "")
@@ -1040,7 +1121,7 @@ async def _handle_tool_call(response: dict, openai_ws, call_id: str, tenant_id: 
             if call:
                 old_time = call.meeting_time
                 call.meeting_time = new_meeting_dt
-                call.meeting_notes = f"Rescheduled from {old_time} — {reason}"
+                call.meeting_notes = f"Rescheduled from {old_time} - {reason}"
                 db.commit()
 
             if lead:
@@ -1078,7 +1159,7 @@ async def _handle_tool_call(response: dict, openai_ws, call_id: str, tenant_id: 
         try:
             call = db.query(Call).filter(Call.id == call_id).first()
             if not call:
-                result = "Could not save order — call not found."
+                result = "Could not save order - call not found."
             else:
                 from app.services.google_sheets import GoogleSheetsService
                 sheets_svc = GoogleSheetsService()
@@ -1100,7 +1181,7 @@ async def _handle_tool_call(response: dict, openai_ws, call_id: str, tenant_id: 
                 result = f"Order saved: {product_name} x{quantity} for {customer_name}. Status: {status}. It will appear in your Orders sheet."
         except Exception as e:
             logger.error(f"save_order error: {e}", exc_info=True)
-            result = f"Could not save order — {str(e)}. Try again or ask the customer to call back."
+            result = f"Could not save order - {str(e)}. Try again or ask the customer to call back."
 
     elif func_name == "end_call":
         reason = arguments.get("reason", "lead said goodbye")
@@ -1191,7 +1272,7 @@ async def _finalize_call(call_id: str, tenant_id: str):
 
         db.commit()
 
-        # Build transcript text — use in-memory lines, or fallback to DB transcript
+        # Build transcript text - use in-memory lines, or fallback to DB transcript
         transcript_text = "\n".join(transcript_lines) if transcript_lines else (call.transcript or "")
 
         # If still no transcript, build a minimal one from call metadata
@@ -1207,8 +1288,8 @@ async def _finalize_call(call_id: str, tenant_id: str):
         # Generate summary + structured AI notes using OpenAI
         if transcript_text.strip():
             try:
-                from openai import OpenAI
-                client = OpenAI(api_key=settings.OPENAI_API_KEY)
+                from app.utils.openai_client import openai_client
+                client = openai_client()
 
                 logger.info(f"Generating summary + AI notes for call {call_id} ({len(transcript_text)} chars)")
 

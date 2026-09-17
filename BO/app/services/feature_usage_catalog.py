@@ -41,6 +41,7 @@ FEATURE_LIMIT_UNITS: Dict[str, str] = {
     "lead_followup_page": "leads",
     "knowledge_base_calling": "documents",
     "knowledge_base_chat": "documents",
+    "knowledge_base_ecommerce": "documents",
     "google_sheets": "syncs",
     "google_calendar": "bookings",
     "gmail": "emails",
@@ -53,8 +54,9 @@ FEATURE_LIMIT_UNITS: Dict[str, str] = {
     "bulk_email": "emails",
     "products_catalog": "products",
     "ecommerce_orders": "orders",
-    "embed_chat_widget": "sessions",
-    "customer_support_mode": "calls",
+    "chat_projects": "projects",
+    "product_projects": "catalogs",
+    "embed_chat_widget": "tokens",
     "dedicated_phone_number": "numbers",
     "custom_voice_preset": "presets",
     "white_label": "brands",
@@ -113,7 +115,7 @@ def _specs() -> Tuple[FeatureUsageSpec, ...]:
         FeatureUsageSpec("lead_followup_page", "Leads & Lists", MeasureType.NOT_TRACKED, u["lead_followup_page"]),
         # Knowledge Base
         FeatureUsageSpec("knowledge_base_calling", "Knowledge Base", MeasureType.DOCUMENTS, "documents"),
-        FeatureUsageSpec("knowledge_base_chat", "Knowledge Base", MeasureType.DOCUMENTS, "documents"),
+        FeatureUsageSpec("knowledge_base_ecommerce", "Knowledge Base", MeasureType.DOCUMENTS, "documents"),
         # Google
         FeatureUsageSpec("google_sheets", "Google Integrations", MeasureType.INTEGRATION_EVENTS, u["google_sheets"], integration_provider="google_sheets"),
         FeatureUsageSpec("google_calendar", "Google Integrations", MeasureType.INTEGRATION_EVENTS, u["google_calendar"], integration_provider="google_calendar"),
@@ -124,15 +126,14 @@ def _specs() -> Tuple[FeatureUsageSpec, ...]:
         FeatureUsageSpec("crm_hubspot", "CRM Integrations", MeasureType.INTEGRATION_EVENTS, u["crm_hubspot"], integration_provider="hubspot"),
         FeatureUsageSpec("crm_brevo", "CRM Integrations", MeasureType.INTEGRATION_EVENTS, u["crm_brevo"], integration_provider="brevo"),
         FeatureUsageSpec("crm_apollo", "CRM Integrations", MeasureType.INTEGRATION_EVENTS, u["crm_apollo"], integration_provider="apollo"),
-        # Messaging
-        FeatureUsageSpec("whatsapp", "Messaging", MeasureType.JSON_COUNTER, u["whatsapp"]),
-        FeatureUsageSpec("bulk_email", "Messaging", MeasureType.JSON_COUNTER, u["bulk_email"]),
-        # E-commerce
-        FeatureUsageSpec("products_catalog", "E-commerce", MeasureType.PRODUCT_COUNT, u["products_catalog"], orm_table="products"),
-        FeatureUsageSpec("ecommerce_orders", "E-commerce", MeasureType.JSON_COUNTER, u["ecommerce_orders"]),
-        # Support
-        FeatureUsageSpec("embed_chat_widget", "Customer Support", MeasureType.TOKENS, u["embed_chat_widget"]),
-        FeatureUsageSpec("customer_support_mode", "Customer Support", MeasureType.BOOLEAN, u["customer_support_mode"]),
+        # Email
+        FeatureUsageSpec("bulk_email", "Email", MeasureType.JSON_COUNTER, u["bulk_email"]),
+        # Chat
+        FeatureUsageSpec("chat_projects", "Chat", MeasureType.ORM_CREATE_COUNT, u["chat_projects"], orm_table="chat_projects"),
+        FeatureUsageSpec("embed_chat_widget", "Chat", MeasureType.TOKENS, u["embed_chat_widget"]),
+        FeatureUsageSpec("knowledge_base_chat", "Chat", MeasureType.DOCUMENTS, u["knowledge_base_chat"]),
+        FeatureUsageSpec("product_projects", "Chat", MeasureType.ORM_CREATE_COUNT, u["product_projects"], orm_table="product_projects"),
+        FeatureUsageSpec("products_catalog", "Chat", MeasureType.PRODUCT_COUNT, u["products_catalog"], orm_table="products"),
         # Phone & Advanced
         FeatureUsageSpec("dedicated_phone_number", "Phone", MeasureType.BOOLEAN, u["dedicated_phone_number"]),
         FeatureUsageSpec("custom_voice_preset", "Advanced", MeasureType.NOT_TRACKED, u["custom_voice_preset"]),

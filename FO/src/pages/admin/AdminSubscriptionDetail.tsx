@@ -27,6 +27,7 @@ import {
   sortFeatureCategories,
 } from './AdminPackages';
 import { getCountryDisplayName } from '../../utils/countryOptions';
+import AdminAddonOrderPanel from './AdminAddonOrderPanel';
 
 /** Same set as admin Payment list / AdminPaymentLogs filters. */
 const ORDER_PAYMENT_STATUS_OPTIONS = [
@@ -1245,6 +1246,7 @@ export default function AdminSubscriptionDetail() {
   const [searchParams] = useSearchParams();
   const historicalOrderId = searchParams.get('order') ?? undefined;
   const stripeInvoiceId = searchParams.get('invoice') ?? undefined;
+  const addonOrderId = searchParams.get('addon_order') ?? undefined;
   const listPath = location.pathname.startsWith('/admin/orders') ? '/admin/orders' : '/admin/subscriptions';
   const isOrdersRoute = location.pathname.startsWith('/admin/orders');
   const [data, setData] = useState<SubDetail | null>(null);
@@ -1282,8 +1284,9 @@ export default function AdminSubscriptionDetail() {
   }, [id, historicalOrderId, stripeInvoiceId]);
 
   useEffect(() => {
+    if (addonOrderId) return;
     void fetchSubscriptionDetail();
-  }, [fetchSubscriptionDetail]);
+  }, [fetchSubscriptionDetail, addonOrderId]);
 
   const purchasedLinesMerged = useMemo(() => {
     if (!data) return [];
@@ -1351,6 +1354,10 @@ export default function AdminSubscriptionDetail() {
     }
     return [];
   }, [data]);
+
+  if (addonOrderId) {
+    return <AdminAddonOrderPanel tenantId={id} addonOrderId={addonOrderId} listPath={listPath} />;
+  }
 
   if (loading) {
     return (
@@ -1494,7 +1501,7 @@ export default function AdminSubscriptionDetail() {
         {tabBtn('discount', 'Discounts')}
         {tabBtn('totals', 'Totals')}
         {tabBtn('logs', 'Log/history')}
-      </div>
+            </div>
 
       {mainTab === 'discount' && (
         <div className="rounded-2xl border border-gray-200/80 dark:border-gray-700/80 bg-white dark:bg-gray-800/50 shadow-md overflow-hidden">
@@ -1510,7 +1517,7 @@ export default function AdminSubscriptionDetail() {
           {!purchase_discounts ? (
             <div className="p-6">
               <p className="text-sm text-gray-500">No discount metadata from the server.</p>
-            </div>
+                </div>
           ) : (
             <SimpleOrderDiscountsSummary pd={purchase_discounts} totals={totals} />
           )}
@@ -1662,9 +1669,9 @@ export default function AdminSubscriptionDetail() {
                         </li>
                       ))}
                     </ul>
-                  </div>
-                )}
-              </div>
+            </div>
+          )}
+        </div>
             )}
           </div>
         </div>
@@ -1822,7 +1829,7 @@ export default function AdminSubscriptionDetail() {
                         <td className="py-2 px-2 whitespace-nowrap">
                           <span className="inline-flex rounded-full bg-gray-100 dark:bg-gray-700/80 px-2 py-0.5 text-[10px] font-semibold text-gray-700 dark:text-gray-200">
                             {r.status}
-                          </span>
+              </span>
                         </td>
                         <td className="py-2 px-2 whitespace-nowrap text-gray-600 dark:text-gray-400">{r.dateLabel}</td>
                         <td className="py-2 px-2 font-mono text-[10px] text-gray-600 dark:text-gray-400 max-w-[10rem] break-all" title={r.requestFull}>
@@ -1838,8 +1845,8 @@ export default function AdminSubscriptionDetail() {
                 </table>
               )}
             </div>
-          </div>
-        </div>
+            </div>
+            </div>
       )}
 
       {mainTab === 'order' && (
@@ -1847,7 +1854,7 @@ export default function AdminSubscriptionDetail() {
           <div className="border-b border-gray-100 dark:border-gray-700/80 px-6 py-4 bg-slate-50/50 dark:bg-gray-900/30">
             <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Order line items</h2>
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Limits and pricing by module category (subscription snapshot + plan)</p>
-          </div>
+              </div>
           {sortedCategories.length === 0 ? (
             <p className="px-6 py-10 text-center text-sm text-gray-500">No features or line items on this order yet.</p>
           ) : (
@@ -1896,23 +1903,23 @@ export default function AdminSubscriptionDetail() {
                           {li.price_unit && (
                             <span className="ml-2 text-xs text-gray-500 font-mono">({li.price_unit})</span>
                           )}
-                        </div>
+              </div>
                         <div className="flex flex-wrap items-center gap-3 sm:gap-6 text-sm">
                           <div>
                             <p className="text-[10px] uppercase tracking-wide text-gray-400">Limit</p>
                             <p className="font-mono tabular-nums text-gray-800 dark:text-gray-200">{limit}</p>
-                          </div>
+            </div>
                           {!isOrdersRoute && (
                             <div>
                               <p className="text-[10px] uppercase tracking-wide text-gray-400">Used</p>
                               <p className="font-mono tabular-nums text-gray-800 dark:text-gray-200">{used}</p>
-                            </div>
+          </div>
                           )}
                           <div>
                             <p className="text-[10px] uppercase tracking-wide text-gray-400">Price</p>
                             <p className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">${sell.toFixed(2)}</p>
-                          </div>
-                        </div>
+        </div>
+      </div>
                       </li>
                     );
                   })}
@@ -2246,60 +2253,60 @@ export default function AdminSubscriptionDetail() {
 
       {!isOrdersRoute && (
         <>
-          <div className="bg-white dark:bg-gray-800/80 rounded-2xl border border-gray-200/60 dark:border-gray-700/60 p-6 shadow-sm">
-            <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-1">Current Month Usage</h3>
-            <p className="text-xs text-gray-400 mb-4">{current_usage.month}</p>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <UsageBar used={current_usage.calls_used} limit={current_usage.calls_limit} label="Calls" color="bg-gradient-to-r from-blue-500 to-indigo-500" />
-              <UsageBar used={current_usage.documents_used} limit={current_usage.documents_limit} label="Documents" color="bg-gradient-to-r from-emerald-500 to-teal-500" />
-              <div>
-                <div className="flex justify-between text-sm mb-1">
-                  <span className="font-medium text-gray-700 dark:text-gray-300">AI Tokens</span>
-                  <span className="font-mono text-xs text-gray-500">{current_usage.tokens_used.toLocaleString()}</span>
-                </div>
-                <div className="w-full h-2.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-                  <div className="h-full rounded-full bg-gradient-to-r from-amber-500 to-orange-500" style={{ width: '100%' }} />
-                </div>
-                <p className="text-[10px] text-gray-400 mt-0.5">No hard limit on tokens</p>
-              </div>
+      <div className="bg-white dark:bg-gray-800/80 rounded-2xl border border-gray-200/60 dark:border-gray-700/60 p-6 shadow-sm">
+        <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-1">Current Month Usage</h3>
+        <p className="text-xs text-gray-400 mb-4">{current_usage.month}</p>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <UsageBar used={current_usage.calls_used} limit={current_usage.calls_limit} label="Calls" color="bg-gradient-to-r from-blue-500 to-indigo-500" />
+          <UsageBar used={current_usage.documents_used} limit={current_usage.documents_limit} label="Documents" color="bg-gradient-to-r from-emerald-500 to-teal-500" />
+          <div>
+            <div className="flex justify-between text-sm mb-1">
+              <span className="font-medium text-gray-700 dark:text-gray-300">AI Tokens</span>
+              <span className="font-mono text-xs text-gray-500">{current_usage.tokens_used.toLocaleString()}</span>
             </div>
-            <div className="grid grid-cols-3 gap-4 mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
-              <div className="text-center">
-                <p className="text-2xl font-bold text-blue-600">{current_usage.calls_remaining.toLocaleString()}</p>
-                <p className="text-xs text-gray-400">Calls Remaining</p>
-              </div>
-              <div className="text-center">
-                <p className="text-2xl font-bold text-emerald-600">{current_usage.documents_remaining.toLocaleString()}</p>
-                <p className="text-xs text-gray-400">Docs Remaining</p>
-              </div>
-              <div className="text-center">
-                <p className="text-2xl font-bold text-amber-600">{current_usage.tokens_used.toLocaleString()}</p>
-                <p className="text-xs text-gray-400">Tokens Used</p>
-              </div>
+            <div className="w-full h-2.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+              <div className="h-full rounded-full bg-gradient-to-r from-amber-500 to-orange-500" style={{ width: '100%' }} />
             </div>
+            <p className="text-[10px] text-gray-400 mt-0.5">No hard limit on tokens</p>
           </div>
-
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <StatCard label="Total Calls" value={lifetime_stats.total_calls} icon={Phone} color="from-blue-500 to-indigo-500" />
-            <StatCard label="Completed" value={lifetime_stats.completed_calls} icon={CheckCircle} color="from-emerald-500 to-teal-500" />
-            <StatCard label="Inbound" value={lifetime_stats.inbound_calls} icon={PhoneIncoming} color="from-violet-500 to-purple-500" />
-            <StatCard label="Users" value={lifetime_stats.user_count} icon={Users} color="from-amber-500 to-orange-500" />
+        </div>
+        <div className="grid grid-cols-3 gap-4 mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
+          <div className="text-center">
+            <p className="text-2xl font-bold text-blue-600">{current_usage.calls_remaining.toLocaleString()}</p>
+            <p className="text-xs text-gray-400">Calls Remaining</p>
           </div>
+          <div className="text-center">
+            <p className="text-2xl font-bold text-emerald-600">{current_usage.documents_remaining.toLocaleString()}</p>
+            <p className="text-xs text-gray-400">Docs Remaining</p>
+          </div>
+          <div className="text-center">
+            <p className="text-2xl font-bold text-amber-600">{current_usage.tokens_used.toLocaleString()}</p>
+            <p className="text-xs text-gray-400">Tokens Used</p>
+          </div>
+        </div>
+      </div>
 
-          {usage_history.length > 0 && (
-            <ChartCard title="Monthly Usage History" subtitle="Last 12 months">
-              <ResponsiveContainer width="100%" height={280}>
-                <BarChart data={[...usage_history].reverse()}>
-                  <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
-                  <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 11 }} />
-                  <Tooltip contentStyle={{ borderRadius: '12px', border: 'none' }} />
-                  <Legend />
-                  <Bar dataKey="calls" fill="#3b82f6" name="Calls" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="documents" fill="#10b981" name="Documents" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <StatCard label="Total Calls" value={lifetime_stats.total_calls} icon={Phone} color="from-blue-500 to-indigo-500" />
+        <StatCard label="Completed" value={lifetime_stats.completed_calls} icon={CheckCircle} color="from-emerald-500 to-teal-500" />
+        <StatCard label="Inbound" value={lifetime_stats.inbound_calls} icon={PhoneIncoming} color="from-violet-500 to-purple-500" />
+        <StatCard label="Users" value={lifetime_stats.user_count} icon={Users} color="from-amber-500 to-orange-500" />
+      </div>
+
+      {usage_history.length > 0 && (
+        <ChartCard title="Monthly Usage History" subtitle="Last 12 months">
+          <ResponsiveContainer width="100%" height={280}>
+            <BarChart data={[...usage_history].reverse()}>
+              <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
+              <XAxis dataKey="month" tick={{ fontSize: 11 }} />
+              <YAxis tick={{ fontSize: 11 }} />
+              <Tooltip contentStyle={{ borderRadius: '12px', border: 'none' }} />
+              <Legend />
+              <Bar dataKey="calls" fill="#3b82f6" name="Calls" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="documents" fill="#10b981" name="Documents" radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </ChartCard>
           )}
         </>
       )}

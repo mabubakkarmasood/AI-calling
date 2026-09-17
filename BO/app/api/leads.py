@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, 
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import func
-from openai import OpenAI
+from app.utils.openai_client import openai_client
 
 from app.config import get_settings
 from app.database import get_db
@@ -96,22 +96,22 @@ RULES:
 - Map each spreadsheet column to exactly ONE target field or "skip" if it doesn't match any field.
 - Use the column name AND the actual data values to determine the correct mapping.
 - SKIP metadata fields: IDs, URLs, LinkedIn/Facebook/Twitter links, status fields, dates, owner fields, counts, scores, verification fields, etc.
-- Phone numbers: Mobile/cell/personal/direct numbers → "phone". Office/work/company/corporate numbers → "company_phone".
+- Phone numbers: Mobile/cell/personal/direct numbers -> "phone". Office/work/company/corporate numbers -> "company_phone".
 - Names: If "First Name" and "Last Name" are separate columns, map BOTH to "name" (they will be combined). Full name columns also map to "name".
 - IMPORTANT: If you see "First Name" and "Last Name" columns, map BOTH to "name". Example: {{"First Name": "name", "Last Name": "name"}}
 - Email: Only map columns that contain actual email addresses. Skip "Company Name for Emails", "Email Status", "Email Source", etc.
 - Company: Map company/organization/business name columns to "company". Skip company addresses, phone numbers (those map separately).
-- Title: Job title, position, designation, role → "title".
-- Industry: Industry, sector, vertical, category → "industry".
-- Address: Physical address, location, city, state, country → "address". Prefer "Company Address" over just "City".
+- Title: Job title, position, designation, role -> "title".
+- Industry: Industry, sector, vertical, category -> "industry".
+- Address: Physical address, location, city, state, country -> "address". Prefer "Company Address" over just "City".
 
 EXAMPLES OF WHAT TO SKIP:
-- "Contact Owner", "Account Owner" → skip (metadata)
-- "Last Contacted", "Email Sent" → skip (dates/status)
-- "Person Linkedin Url", "Company Linkedin Url" → skip (URLs)
-- "Apollo Contact Id", "Apollo Account Id" → skip (IDs)
-- "Email Status", "Email Source", "Email Confidence" → skip (metadata)
-- "Qualify Contact", "Stage", "Lists" → skip (metadata)
+- "Contact Owner", "Account Owner" -> skip (metadata)
+- "Last Contacted", "Email Sent" -> skip (dates/status)
+- "Person Linkedin Url", "Company Linkedin Url" -> skip (URLs)
+- "Apollo Contact Id", "Apollo Account Id" -> skip (IDs)
+- "Email Status", "Email Source", "Email Confidence" -> skip (metadata)
+- "Qualify Contact", "Stage", "Lists" -> skip (metadata)
 
 Return ONLY a valid JSON object. Keys are the exact original column names, values are the target field names or "skip".
 Example: {{"First Name": "name", "Last Name": "name", "Email": "email", "Mobile Phone": "phone", "Company Phone": "company_phone", "Company Name": "company", "Title": "title", "Industry": "industry", "Company Address": "address", "Contact Owner": "skip", "Email Status": "skip"}}
@@ -119,7 +119,7 @@ Example: {{"First Name": "name", "Last Name": "name", "Email": "email", "Mobile 
 JSON:"""
 
     try:
-        client = OpenAI(api_key=settings.OPENAI_API_KEY)
+        client = openai_client(timeout=60.0)
         # Increase max_tokens for files with many columns (70+ columns need ~2000 tokens)
         response = client.chat.completions.create(
             model="gpt-4o-mini",
@@ -700,7 +700,7 @@ async def upload_leads_file(
 
     # Build a human-readable mapping summary
     mapping_summary = ", ".join(
-        f'"{col}" → {field}' for col, field in mapping.items() if field != "skip"
+        f'"{col}" -> {field}' for col, field in mapping.items() if field != "skip"
     )
     msg = f"Imported {created} leads from {file.filename}"
     if skipped_duplicate:
@@ -761,7 +761,7 @@ def assign_leads_to_campaign(
     ).update({"campaign_id": request.campaign_id, "status": "queued"}, synchronize_session=False)
     db.commit()
 
-    # Update campaign total_leads count — only count leads assigned to THIS campaign
+    # Update campaign total_leads count - only count leads assigned to THIS campaign
     campaign.total_leads = db.query(func.count(Lead.id)).filter(
         Lead.campaign_id == campaign.id,
     ).scalar() or 0

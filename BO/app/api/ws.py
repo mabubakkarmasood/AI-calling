@@ -93,3 +93,11 @@ async def notify_campaign_update(tenant_id: str, campaign_data: dict):
         "type": "campaign_update",
         "data": campaign_data,
     })
+
+
+async def notify_chat_message(tenant_id: str, payload: dict):
+    """Notify dashboard about new chat messages or conversation updates."""
+    await manager.broadcast_to_tenant(tenant_id, {
+        "type": "chat_update",
+        "data": payload,
+    })

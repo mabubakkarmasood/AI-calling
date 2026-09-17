@@ -7,10 +7,24 @@ import { usePlanFeatures } from '../../hooks/usePlanFeatures';
 import { useAuthStore } from '../../store/authStore';
 import { MAIN_NAV, filterVisibleMainNav, type MainNavItem } from './mainNavConfig';
 
-function NavItemComponent({ item, index }: { item: MainNavItem; index: number }) {
+/** Shown while plan features load so the sidebar is never empty. */
+const FALLBACK_LINKS: { name: string; href: string }[] = [
+  { name: 'Dashboard', href: '/app' },
+  { name: 'Chat', href: '/app/chat' },
+  { name: 'Billing', href: '/app/billing' },
+  { name: 'Settings', href: '/app/settings' },
+];
+
+function navItemActive(href: string, pathname: string): boolean {
+  if (href === '/') return pathname === '/';
+  if (href === '/chat') return pathname === '/chat' || pathname.startsWith('/chat/');
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+function NavItemComponent({ item }: { item: MainNavItem; index: number }) {
   const location = useLocation();
-  const isParentActive = location.pathname === item.href;
-  const isChildActive = item.children?.some((c) => location.pathname === c.href) ?? false;
+  const isParentActive = navItemActive(item.href, location.pathname);
+  const isChildActive = item.children?.some((c) => navItemActive(c.href, location.pathname)) ?? false;
   const [expanded, setExpanded] = useState(isParentActive || isChildActive);
 
   useEffect(() => {
@@ -19,14 +33,10 @@ function NavItemComponent({ item, index }: { item: MainNavItem; index: number })
 
   if (!item.children) {
     return (
-      <motion.div
-        initial={{ opacity: 0, x: -12 }}
-        animate={{ opacity: 1, x: 0 }}
-        transition={{ delay: index * 0.04, duration: 0.3 }}
-      >
+      <div>
         <NavLink
           to={item.href}
-          end={item.href === '/'}
+          end={item.href === '/' || item.href === '/chat'}
           className={({ isActive }) =>
             cn(
               'group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 relative',
@@ -53,16 +63,12 @@ function NavItemComponent({ item, index }: { item: MainNavItem; index: number })
             </>
           )}
         </NavLink>
-      </motion.div>
+      </div>
     );
   }
 
   return (
-    <motion.div
-      initial={{ opacity: 0, x: -12 }}
-      animate={{ opacity: 1, x: 0 }}
-      transition={{ delay: index * 0.04, duration: 0.3 }}
-    >
+    <div>
       <div className="flex items-center">
         <NavLink
           to={item.href}
@@ -122,6 +128,7 @@ function NavItemComponent({ item, index }: { item: MainNavItem; index: number })
                 <NavLink
                   key={child.name}
                   to={child.href}
+                  end
                   className={({ isActive }) =>
                     cn(
                       'group flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium transition-all duration-200',
@@ -139,7 +146,7 @@ function NavItemComponent({ item, index }: { item: MainNavItem; index: number })
           </motion.div>
         )}
       </AnimatePresence>
-    </motion.div>
+    </div>
   );
 }
 
@@ -168,10 +175,34 @@ export default function Sidebar() {
 
       {/* Navigation */}
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {loading && visibleNavigation.length === 0 ? (
-          <div className="px-3 py-2 space-y-2">
-            {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-9 rounded-xl bg-gray-100/80 dark:bg-gray-800/60 animate-pulse" />
+        {loading || visibleNavigation.length === 0 ? (
+          <div className="space-y-1">
+            {loading && (
+              <div className="px-3 pb-2 space-y-2">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="h-9 rounded-xl bg-gray-100/80 dark:bg-gray-800/60 animate-pulse" />
+                ))}
+              </div>
+            )}
+            {!loading && visibleNavigation.length === 0 && (
+              <p className="px-3 pb-2 text-[11px] font-medium uppercase tracking-wide text-gray-400">Quick links</p>
+            )}
+            {FALLBACK_LINKS.map((l) => (
+              <NavLink
+                key={l.href}
+                to={l.href}
+                end={l.href === '/' || l.href === '/chat'}
+                className={({ isActive }) =>
+                  cn(
+                    'block rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-200',
+                    isActive
+                      ? 'bg-gradient-to-r from-primary-500/10 to-primary-600/5 text-primary-700 dark:text-primary-300'
+                      : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100/80 dark:hover:bg-white/5 hover:text-gray-900 dark:hover:text-gray-100',
+                  )
+                }
+              >
+                {l.name}
+              </NavLink>
             ))}
           </div>
         ) : (

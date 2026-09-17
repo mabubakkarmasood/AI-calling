@@ -12,7 +12,12 @@ import {
   billingOptionsSummary,
   getAllowedPriceUnitsForPersist,
 } from '../../utils/billingOptions';
-import { MAX_PROPERTY_DATA_LIMIT_ABS } from '../../utils/propertyLimits';
+import { billingGridShowPrice, filterBillingOptionsNoFlat, formatBillingGridTotal } from '../../utils/billingGridHelpers';
+import {
+  getDefaultMaxDataLimitForRow,
+  getMaxDataLimitAbsoluteForRow,
+  getMaxDataLimitCap,
+} from '../../utils/propertyLimits';
 import {
   DEFAULT_VOICE_MIN_BILLABLE_SEC,
   DEFAULT_VOICE_BILLING_BLOCK_SEC,
@@ -21,9 +26,13 @@ import {
 } from '../../utils/voiceBillingRules';
 import {
   customerRateForFeatureKey,
-  estimateTwilioMinutesMargin,
+  estimateMinutesCost,
   formatProviderUsd,
   formatProviderUsdExact,
+  formatUnitPriceUsd,
+  isOpenAiSyncedModule,
+  openaiCustomerUsdPerToken,
+  openaiWholesaleUsdPerMinute,
   roundUsd,
   markupFromSellPerMinute,
   parseProviderPricing,
@@ -80,8 +89,8 @@ export default function AdminModules() {
   const [pricingModal, setPricingModal] = useState<ModuleProp | null>(null);
   const [pricingDraft, setPricingDraft] = useState<{ options: BillingOptionRow[]; defaultUnit: string } | null>(null);
   const [savingPricing, setSavingPricing] = useState(false);
-  /** Caps per-line limits in Package Builder for this property (1…5000). */
-  const [packageLimitCapInput, setPackageLimitCapInput] = useState(MAX_PROPERTY_DATA_LIMIT_ABS);
+  /** Caps per-line limits in Package Builder for this property. */
+  const [packageLimitCapInput, setPackageLimitCapInput] = useState(5000);
   const [calcMinutes, setCalcMinutes] = useState(30);
   const [providerPricing, setProviderPricing] = useState<ProviderPricingConfig>(() =>
     parseProviderPricing(null),
@@ -110,14 +119,24 @@ export default function AdminModules() {
 
   const minutesEstimate = useMemo(() => {
     if (!voiceContext) {
-      return { minutes: 0, twilio_cost_usd: 0, sell_revenue_usd: 0, margin_usd: 0, margin_percent: 0 };
+      return {
+        minutes: 0,
+        twilio_cost_usd: 0,
+        openai_cost_usd: 0,
+        combined_cost_usd: 0,
+        sell_revenue_usd: 0,
+        margin_usd: 0,
+        margin_percent: 0,
+      };
     }
-    return estimateTwilioMinutesMargin(
+    const openaiPerMin = openaiWholesaleUsdPerMinute(providerPricing.openai);
+    return estimateMinutesCost(
       calcMinutes,
       voiceContext.twilioPerMin,
+      openaiPerMin,
       voiceContext.customerPerMin,
     );
-  }, [calcMinutes, voiceContext]);
+  }, [calcMinutes, voiceContext, providerPricing.openai]);
 
   const skipPerMinSyncRef = useRef(false);
 
@@ -235,19 +254,13 @@ export default function AdminModules() {
 
   const openPricing = (row: ModuleProp) => {
     if (!tab) return;
-    const options = buildBillingOptionsFromRow(row, tab);
+    const options = filterBillingOptionsNoFlat(buildBillingOptionsFromRow(row, tab));
     setPricingModal(row);
     setPricingDraft({
       options,
       defaultUnit: getDefaultBillingUnit(row, tab),
     });
-    const raw =
-      row.extra_metadata && typeof row.extra_metadata === 'object' && 'max_data_limit' in row.extra_metadata
-        ? Number((row.extra_metadata as { max_data_limit?: number }).max_data_limit)
-        : NaN;
-    setPackageLimitCapInput(
-      Number.isFinite(raw) && raw > 0 ? Math.min(MAX_PROPERTY_DATA_LIMIT_ABS, Math.max(1, Math.floor(raw))) : MAX_PROPERTY_DATA_LIMIT_ABS,
-    );
+    setPackageLimitCapInput(getMaxDataLimitCap(row));
   };
 
   const saveRow = async (row: ModuleProp) => {
@@ -307,10 +320,12 @@ export default function AdminModules() {
         };
       }
       const merged = applyBillingDraftToRow(pricingModal, tab, draftForSave) as ModuleProp;
-      const cap = Math.min(
-        MAX_PROPERTY_DATA_LIMIT_ABS,
-        Math.max(1, Math.floor(Number(packageLimitCapInput) || MAX_PROPERTY_DATA_LIMIT_ABS)),
-      );
+      const absMax = getMaxDataLimitAbsoluteForRow(merged);
+      const requested = Math.floor(Number(packageLimitCapInput) || getDefaultMaxDataLimitForRow(merged));
+      const cap = Math.min(absMax, Math.max(1, requested));
+      if (requested > absMax) {
+        toast(`Max limit capped at ${absMax.toLocaleString()} for this property`, { icon: 'ℹ️' });
+      }
       const extraBase: Record<string, unknown> = { ...(merged.extra_metadata || {}), max_data_limit: cap };
       if (isVoiceBillingFeatureKey(pricingModal.feature_key) && voiceContext) {
         const twilioPerMin = voiceContext.twilioPerMin;
@@ -381,12 +396,16 @@ export default function AdminModules() {
       if (!d) return d;
       let nextPatch = { ...patch };
       if ('data_limit' in patch && patch.data_limit != null && patch.data_limit !== undefined) {
+        const howManyCap = Math.max(1, Math.floor(Number(packageLimitCapInput) || 1));
         nextPatch = {
           ...nextPatch,
-          data_limit: Math.min(
-            MAX_PROPERTY_DATA_LIMIT_ABS,
-            Math.max(0, Math.floor(Number(patch.data_limit))),
-          ),
+          data_limit: Math.min(howManyCap, Math.max(0, Math.floor(Number(patch.data_limit)))),
+        };
+      }
+      if ('price_for' in patch && patch.price_for != null && patch.price_for !== undefined) {
+        nextPatch = {
+          ...nextPatch,
+          price_for: Math.max(1, Math.floor(Number(patch.price_for) || 1)),
         };
       }
       return {
@@ -622,6 +641,14 @@ export default function AdminModules() {
                       <td className="px-3 py-3 align-top">
                         <p className="font-medium text-gray-900 dark:text-white leading-tight">{row.label}</p>
                         <p className="text-[10px] font-mono text-gray-400 mt-0.5">{row.feature_key}</p>
+                        {isOpenAiSyncedModule(row.feature_key) && (
+                          <p className="text-[10px] text-violet-600 dark:text-violet-400 mt-0.5">
+                            OpenAI config →{' '}
+                            {row.feature_key === 'embed_chat_widget'
+                              ? `${formatUnitPriceUsd(openaiCustomerUsdPerToken(providerPricing.openai))}/token (add-ons)`
+                              : `${formatUnitPriceUsd(row.base_price_usd)}/token`}
+                          </p>
+                        )}
                         {row.description && (
                           <p className="text-[10px] text-gray-500 mt-1 line-clamp-2" title={row.description || ''}>
                             {row.description}
@@ -664,7 +691,7 @@ export default function AdminModules() {
               </table>
             </div>
             <p className="text-[10px] text-gray-400 px-3 py-2 border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900/50 shrink-0">
-              Row click or &quot;Edit grid&quot; opens property-level pricing. The radio marks the default mode; Package Builder lists every mode with its price and limit.
+              Edit grid: Price for N units × (How many ÷ Price for) = Show price. Changing Price, Price for, or How many updates Show price.
             </p>
             </>
             )}
@@ -693,9 +720,11 @@ export default function AdminModules() {
                 <thead>
                   <tr className="text-left text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
                     <th className="py-2 pr-2 w-12 text-center">Default</th>
-                    <th className="py-2 pr-2 min-w-[140px]">Mode</th>
-                    <th className="py-2 pr-2 w-28 text-right">Price ($)</th>
-                    <th className="py-2 w-28 text-right">Limit</th>
+                    <th className="py-2 pr-2 min-w-[100px]">Mode</th>
+                    <th className="py-2 pr-2 w-24 text-right">Price ($)</th>
+                    <th className="py-2 pr-2 w-24 text-right">Price for</th>
+                    <th className="py-2 pr-2 w-24 text-right">How many</th>
+                    <th className="py-2 w-28 text-right">Show price ($)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-gray-700/80">
@@ -731,6 +760,20 @@ export default function AdminModules() {
                           />
                         )}
                       </td>
+                      <td className="py-2 pr-2 align-middle">
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          className="input-field w-full text-xs py-1 text-right"
+                          value={opt.price_for ?? 1}
+                          onChange={(e) =>
+                            updateDraftOption(opt.unit, {
+                              price_for: e.target.value === '' ? 1 : +e.target.value,
+                            })
+                          }
+                        />
+                      </td>
                       <td className="py-2 align-middle">
                         <input
                           type="number"
@@ -744,6 +787,11 @@ export default function AdminModules() {
                             })
                           }
                         />
+                      </td>
+                      <td className="py-2 align-middle text-right tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
+                        {formatBillingGridTotal(
+                          billingGridShowPrice(opt.price_usd, opt.price_for ?? 1, opt.data_limit),
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -797,7 +845,17 @@ export default function AdminModules() {
 
                   <div className="rounded-xl border border-violet-200/60 dark:border-violet-900/50 bg-violet-50/40 dark:bg-violet-950/20 p-4 space-y-3">
                     <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">
-                      Minute calculator (Twilio vs customer)
+                      Minute calculator (Twilio + OpenAI vs customer)
+                    </p>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                      OpenAI wholesale from{' '}
+                      <Link
+                        to="/admin/config/openai"
+                        className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center gap-0.5"
+                      >
+                        Config → OpenAI <ExternalLink className="w-3 h-3" />
+                      </Link>
+                      : {formatProviderUsdExact(openaiWholesaleUsdPerMinute(providerPricing.openai))}/min
                     </p>
                     <div className="w-28">
                       <label className="block text-[11px] font-medium text-gray-600 dark:text-gray-400 mb-1">
@@ -819,6 +877,21 @@ export default function AdminModules() {
                         </dt>
                         <dd className="font-medium tabular-nums">
                           {formatProviderUsd(minutesEstimate.twilio_cost_usd)}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-gray-500">
+                          OpenAI charges us ({calcMinutes} ×{' '}
+                          {formatProviderUsdExact(openaiWholesaleUsdPerMinute(providerPricing.openai))})
+                        </dt>
+                        <dd className="font-medium tabular-nums">
+                          {formatProviderUsd(minutesEstimate.openai_cost_usd)}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-gray-500">Combined wholesale</dt>
+                        <dd className="font-medium tabular-nums">
+                          {formatProviderUsd(minutesEstimate.combined_cost_usd)}
                         </dd>
                       </div>
                       <div className="flex justify-between gap-2">
@@ -848,13 +921,24 @@ export default function AdminModules() {
                   <input
                     type="number"
                     min={1}
-                    max={MAX_PROPERTY_DATA_LIMIT_ABS}
+                    max={pricingModal ? getMaxDataLimitAbsoluteForRow(pricingModal) : 5000}
                     className="input-field w-28 text-sm py-1.5"
                     value={packageLimitCapInput}
                     onChange={(e) => setPackageLimitCapInput(+e.target.value)}
+                    onBlur={() => {
+                      const absMax = pricingModal ? getMaxDataLimitAbsoluteForRow(pricingModal) : 5000;
+                      const n = Math.floor(Number(packageLimitCapInput));
+                      if (!Number.isFinite(n) || n < 1) {
+                        setPackageLimitCapInput(pricingModal ? getDefaultMaxDataLimitForRow(pricingModal) : 5000);
+                        return;
+                      }
+                      setPackageLimitCapInput(Math.min(absMax, Math.max(1, n)));
+                    }}
                   />
                   <span className="text-[11px] text-gray-500 dark:text-gray-400">
-                    Package Builder line limits cannot exceed this (1–{MAX_PROPERTY_DATA_LIMIT_ABS}).
+                    Package Builder line limits cannot exceed this (1–
+                    {(pricingModal ? getMaxDataLimitAbsoluteForRow(pricingModal) : 5000).toLocaleString()}
+                    ). Saved when you click <strong>Save pricing</strong>.
                   </span>
                 </div>
               </div>

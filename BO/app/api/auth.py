@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -10,7 +11,8 @@ from app.models.tenant import Tenant
 from app.models.user import User
 from app.schemas.auth import (
     RegisterRequest, LoginRequest, TokenResponse, UserResponse,
-    SendVerificationCodeRequest, VerifyCodeRequest, CompleteRegistrationRequest
+    SendVerificationCodeRequest, VerifyCodeRequest, CompleteRegistrationRequest,
+    ResetPasswordRequest,
 )
 from app.utils.auth_utils import (
     hash_password, verify_password, create_access_token, create_refresh_token,
@@ -23,6 +25,27 @@ from app.services.email_service import EmailService
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+PASSWORD_RESET_VERIFIED_WINDOW = timedelta(minutes=30)
+MIN_PASSWORD_LENGTH = 8
+
+
+def _email_delivery_failed_detail() -> str:
+    return (
+        "Could not send verification email. "
+        "Please try again in a few minutes or contact support if the problem continues."
+    )
+
+
+def _send_verification_or_raise(email_service: EmailService, email_norm: str) -> datetime:
+    """Send verification code; raise 503 when no provider could deliver the email."""
+    _code, expires_at, email_sent = email_service.send_verification_code(email_norm)
+    if not email_sent:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_email_delivery_failed_detail(),
+        )
+    return expires_at
+
 
 def _normalize_email(email: str | None) -> str:
     """Single canonical form for auth + verification (Pydantic EmailStr is usually lower; DB must match)."""
@@ -34,7 +57,7 @@ def send_verification_code(request: SendVerificationCodeRequest, db: Session = D
     """Send verification code to email (for registration or login)."""
     email_service = EmailService(db)
     em = _normalize_email(request.email)
-    code, expires_at = email_service.send_verification_code(em)
+    expires_at = _send_verification_or_raise(email_service, em)
 
     return {
         "message": "Verification code sent to your email",
@@ -67,6 +90,88 @@ def verify_code(request: VerifyCodeRequest, db: Session = Depends(get_db)):
     }
 
 
+def _recent_verified_email(db: Session, email_norm: str):
+    from app.models.email_verification import EmailVerification
+
+    return (
+        db.query(EmailVerification)
+        .filter(
+            func.lower(EmailVerification.email) == email_norm,
+            EmailVerification.verified == True,
+            EmailVerification.verified_at.isnot(None),
+        )
+        .order_by(EmailVerification.verified_at.desc())
+        .first()
+    )
+
+
+@router.post("/forgot-password/send-code")
+def forgot_password_send_code(request: SendVerificationCodeRequest, db: Session = Depends(get_db)):
+    """Send verification code for password reset (registered users only)."""
+    em = _normalize_email(request.email)
+    user = db.query(User).filter(func.lower(User.email) == em).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No account found with this email",
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is deactivated",
+        )
+
+    email_service = EmailService(db)
+    expires_at = _send_verification_or_raise(email_service, em)
+    return {
+        "message": "Verification code sent to your email",
+        "expires_at": expires_at.isoformat(),
+    }
+
+
+@router.post("/reset-password")
+def reset_password(request: ResetPasswordRequest, db: Session = Depends(get_db)):
+    """Set a new password after email verification (forgot-password flow)."""
+    em = _normalize_email(request.email)
+    user = db.query(User).filter(func.lower(User.email) == em).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No account found with this email",
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is deactivated",
+        )
+
+    new_password = (request.new_password or "").strip()
+    if len(new_password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters",
+        )
+
+    verification = _recent_verified_email(db, em)
+    if not verification or not verification.verified_at:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email not verified. Please verify the code sent to your email first.",
+        )
+    if verification.verified_at < datetime.utcnow() - PASSWORD_RESET_VERIFIED_WINDOW:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verification expired. Please request a new code.",
+        )
+
+    user.password_hash = hash_password(new_password)
+    verification.verified = False
+    verification.verified_at = None
+    db.commit()
+
+    return {"message": "Password updated successfully"}
+
+
 @router.post("/register", response_model=dict, status_code=status.HTTP_201_CREATED)
 def register(request: RegisterRequest, db: Session = Depends(get_db)):
     """
@@ -84,11 +189,7 @@ def register(request: RegisterRequest, db: Session = Depends(get_db)):
 
     # Send verification code
     email_service = EmailService(db)
-    code, expires_at = email_service.send_verification_code(email_norm)
-    
-    # Store registration data temporarily (in production, use Redis or session)
-    # For now, we'll require user to verify code first, then complete registration
-    # In a real app, you might store this in Redis with a session key
+    expires_at = _send_verification_or_raise(email_service, email_norm)
     
     return {
         "message": "Verification code sent to your email. Please verify to continue.",
@@ -131,7 +232,6 @@ def complete_registration(request: CompleteRegistrationRequest, db: Session = De
         )
     
     # Check if verification was recent (within last hour)
-    from datetime import datetime, timedelta
     if verification.verified_at < datetime.utcnow() - timedelta(hours=1):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -232,7 +332,15 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
 
     if not user.email_verified:
         email_service = EmailService(db)
-        email_service.send_verification_code(email_norm)
+        try:
+            _send_verification_or_raise(email_service, email_norm)
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Email not verified and verification email could not be sent. Please try again later.",
+                ) from exc
+            raise
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Email not verified. Verification code sent to your email.",

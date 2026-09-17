@@ -44,10 +44,24 @@ def _subscription_bypass_emails() -> Set[str]:
 
 
 def email_has_subscription_bypass(email: Optional[str]) -> bool:
-    """True if this login email may activate plans without Stripe (see BILLING_BYPASS_EMAILS)."""
+    """True if this login email may activate plans without Stripe (see BILLING_BYPASS_EMAILS).
+
+    Off unless the deployment sets ALLOW_EMAIL_ACCESS_OVERRIDES, so a leaked or
+    stale env list cannot hand out paid plans in production.
+    """
     if not email or not isinstance(email, str):
         return False
-    return email.strip().lower() in _subscription_bypass_emails()
+    if email.strip().lower() not in _subscription_bypass_emails():
+        return False
+    from app.utils.full_platform import email_overrides_enabled
+
+    if not email_overrides_enabled():
+        logger.warning(
+            "Ignoring BILLING_BYPASS_EMAILS for %s: set ALLOW_EMAIL_ACCESS_OVERRIDES=true to allow it.",
+            email,
+        )
+        return False
+    return True
 
 
 def _checkout_subscription_line_item(
@@ -221,7 +235,7 @@ def _list_price_for_checkout_interval(
     db: Session,
 ) -> float:
     """
-    Pre-discount list $/mo for this billing length — must match GET /billing/plans ``period_list_prices``
+    Pre-discount list $/mo for this billing length - must match GET /billing/plans ``period_list_prices``
     and POST /billing/validate-promo. Do not use ``period_prices`` here (that row is often the *sale* price
     when a package promotion is active).
     """
@@ -367,7 +381,7 @@ def _checkout_coupon_effective_price(
     interval_count: Optional[int] = None,
 ):
     """
-    Admin → Promotions → Coupon codes (promo_codes table).
+    Admin -> Promotions -> Coupon codes (promo_codes table).
     Returns (effective_monthly_price, coupon_row) or (None, None) if not applicable.
     """
     from sqlalchemy import func
@@ -415,20 +429,11 @@ def _apply_admin_coupon_to_post_promo_cycle_total(
     post_promo_cycle_total: float,
     billing_period_months: int,
 ) -> float:
-    """
-    Apply admin coupon to the invoice total *after* package promotion (sale × months), not to list $/mo.
-    - Percent: taken off that total (same as % off the order after promo).
-    - Fixed: subtract (discount_value × billing_period_months) from that total ($/mo off the term).
-    """
-    if coupon is None or coupon.discount_value is None:
-        return float(post_promo_cycle_total)
-    dv = float(coupon.discount_value)
-    dt = (coupon.discount_type or "percent").strip().lower()
-    total = float(post_promo_cycle_total)
-    if dt in ("percent", "percentage", "pct"):
-        return float(total * (1 - max(0.0, min(100.0, dv)) / 100.0))
-    months = max(1, int(billing_period_months))
-    return float(max(0.0, total - dv * months))
+    from app.utils.checkout_coupon import apply_admin_coupon_to_post_promo_cycle_total
+
+    return apply_admin_coupon_to_post_promo_cycle_total(
+        coupon, post_promo_cycle_total, billing_period_months
+    )
 
 
 def _effective_monthly_after_admin_coupon_on_promo_total(
@@ -437,25 +442,14 @@ def _effective_monthly_after_admin_coupon_on_promo_total(
     sale_m: float,
     months: int,
 ) -> tuple[float, float, float]:
-    """
-    Returns (effective_monthly, coupon_savings_per_month, coupon_savings_off_cycle_total).
+    from app.utils.checkout_coupon import effective_monthly_after_admin_coupon_on_promo_total
 
-    Savings are computed only from the post–package-promotion invoice total (sale × months):
-    percent = that total × %, fixed = dv × months off that total. Does NOT use list price for display math.
-    coupon_savings_per_month = coupon_savings_off_cycle_total / months (for legacy /mo copy).
-    """
-    months_i = max(1, int(months))
-    post_promo_cycle = float(sale_m) * months_i
-    cycle_final = _apply_admin_coupon_to_post_promo_cycle_total(coupon, post_promo_cycle, months_i)
-    eff = cycle_final / float(months_i)
-    savings_cycle = float(post_promo_cycle - cycle_final)
-    per_mo = savings_cycle / float(months_i)
-    return float(eff), float(per_mo), float(savings_cycle)
+    return effective_monthly_after_admin_coupon_on_promo_total(coupon, list_m, sale_m, months)
 
 
 def _billing_periods_offered_from_bpp(bpp: dict, db: Session) -> list[int]:
     """
-    Which renewal lengths the package sells (admin Packages → billing lengths checkboxes).
+    Which renewal lengths the package sells (admin Packages -> billing lengths checkboxes).
     Stored as billing_period_pricing._meta.offered = ["3","9",...]. Default: all configured offerable months.
     """
     from app.utils.billing_periods import offerable_months_set
@@ -481,7 +475,7 @@ def _billing_periods_offered_from_bpp(bpp: dict, db: Session) -> list[int]:
 
 
 def _get_plans_dict(db: Session):
-    """Active packages from DB only. Returns {} if none — no hardcoded Starter/Pro/Enterprise."""
+    """Active packages from DB only. Returns {} if none - no hardcoded Starter/Pro/Enterprise."""
     from app.models.plan import Plan
     from app.utils.billing_period_price import compute_period_prices_snapshot
     from app.utils.billing_periods import get_snapshot_months_tuple, offerable_months_set
@@ -560,7 +554,7 @@ def _get_plans_dict(db: Session):
                 base["period_prices"] = sale_period_after_promo
             else:
                 base["period_prices"] = compute_period_prices_snapshot(eff_m, bpp, vm)
-            # List (pre-promo) per billing length — for UI: compare vs period_prices (sale)
+            # List (pre-promo) per billing length - for UI: compare vs period_prices (sale)
             base["period_list_prices"] = {str(k): float(v) for k, v in list_period.items()}
             # Hero price on cards = 1-month billing only (matches "1 month" row; not min across 3/9/12)
             base["price_monthly"] = float(base["period_prices"].get("1", eff_m))
@@ -568,7 +562,7 @@ def _get_plans_dict(db: Session):
             base["billing_periods_offered"] = _billing_periods_offered_from_bpp(bpp, db)
             result[p.slug] = base
         return result
-    # No active packages in admin — do not inject hardcoded Starter/Pro/Enterprise. Billing UI can show Free only.
+    # No active packages in admin - do not inject hardcoded Starter/Pro/Enterprise. Billing UI can show Free only.
     return {}
 
 
@@ -604,10 +598,77 @@ def get_addons(db: Session = Depends(get_db)):
     ]
 
 
+@router.post("/create-addon-checkout")
+async def create_addon_checkout_session(
+    addon_slug: str = Query(..., min_length=1),
+    qty: int = Query(1, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Stripe one-time checkout for chat token addon packs."""
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    try:
+        from app.services.chat_token_billing import create_addon_checkout_session as _create
+
+        result = _create(db, tenant, addon_slug, qty=qty, user_email=current_user.email)
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("addon checkout failed: %s", e, exc_info=True)
+        raise HTTPException(status_code=400, detail="Could not start addon checkout")
+
+
+@router.post("/verify-addon-checkout")
+async def verify_addon_checkout_session(
+    session_id: str = Query(..., min_length=4, max_length=200),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Verify a paid addon checkout and credit tokens (fallback if webhook is delayed)."""
+    if not settings.STRIPE_SECRET_KEY:
+        raise HTTPException(status_code=500, detail="Stripe not configured")
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    import stripe
+
+    stripe.api_key = settings.STRIPE_SECRET_KEY
+    sid = session_id.strip()
+    if not sid.startswith("cs_"):
+        raise HTTPException(status_code=400, detail="Invalid session id")
+
+    try:
+        session = stripe.checkout.Session.retrieve(sid)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail="Checkout session not found") from exc
+
+    sess_d = session.to_dict() if hasattr(session, "to_dict") else dict(session)
+    meta = sess_d.get("metadata") or {}
+    if meta.get("checkout_type") != "addon":
+        raise HTTPException(status_code=400, detail="Not an addon checkout session")
+    if (sess_d.get("payment_status") or "").lower() != "paid":
+        raise HTTPException(status_code=402, detail="Payment not confirmed yet")
+
+    sess_cust = sess_d.get("customer")
+    if isinstance(sess_cust, dict):
+        sess_cust = sess_cust.get("id")
+    if tenant.stripe_customer_id and sess_cust != tenant.stripe_customer_id:
+        raise HTTPException(status_code=403, detail="Session does not belong to your account")
+
+    from app.services.chat_token_billing import apply_addon_checkout_session
+
+    result = apply_addon_checkout_session(db, tenant, sess_d, meta)
+    return {"status": "ok", **result}
+
+
 @router.post("/create-checkout")
 async def create_checkout_session(
     plan: str,
-    billing_period_months: int | None = Query(None, description="1, 3, 9, or 12 — must be offered for this package"),
+    billing_period_months: int | None = Query(None, description="1, 3, 9, or 12 - must be offered for this package"),
     promo_code: str | None = Query(None, description="Admin coupon code or package promotion name (same as /subscribe)"),
     package_promotion_id: str | None = Query(
         None,
@@ -616,7 +677,7 @@ async def create_checkout_session(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Create a Stripe-hosted Checkout session (customer pays on stripe.com — no card fields on our site)."""
+    """Create a Stripe-hosted Checkout session (customer pays on stripe.com - no card fields on our site)."""
     from urllib.parse import quote
 
     plans = _get_plans_dict(db)
@@ -725,6 +786,7 @@ async def create_checkout_session(
     }
     if promo_id:
         md["promotion_id"] = promo_id
+        md["package_promotion_id"] = promo_id
     if applied_coupon:
         md["coupon_id"] = str(applied_coupon.id)
     if raw_promo:
@@ -777,7 +839,7 @@ async def create_checkout_session(
                 response_body={"stripe_error": str(msg)[:2000]},
                 http_status=400,
                 error_message=str(msg)[:8000],
-                summary="GET /billing/create-checkout — Stripe session error",
+                summary="GET /billing/create-checkout - Stripe session error",
                 audience_title="Checkout could not open on Stripe",
                 audience_description=(
                     f"We tried to start Stripe’s hosted payment page for {plan_data.get('name') or plan}, "
@@ -821,7 +883,7 @@ async def create_checkout_session(
                 "stripe_session_id": session.id,
                 "stripe_customer_id": tenant.stripe_customer_id,
                 "subscription": session.get("subscription") if isinstance(session, dict) else getattr(session, "subscription", None),
-                "checkout_url": session.url[:500] + ("…" if len(session.url) > 500 else ""),
+                "checkout_url": session.url[:500] + ("..." if len(session.url) > 500 else ""),
                 "expires_at": session.get("expires_at") if isinstance(session, dict) else getattr(session, "expires_at", None),
                 "payment_status": session.get("payment_status") if isinstance(session, dict) else getattr(session, "payment_status", None),
                 "status": session.get("status") if isinstance(session, dict) else getattr(session, "status", None),
@@ -829,7 +891,7 @@ async def create_checkout_session(
                 "currency": session.get("currency") if isinstance(session, dict) else getattr(session, "currency", None),
             },
             http_status=200,
-            summary="POST /billing/create-checkout — Stripe session created",
+            summary="POST /billing/create-checkout - Stripe session created",
             audience_title="Customer was sent to Stripe’s payment page",
             audience_description=(
                 f"A secure Stripe Checkout session was created for {plan_data.get('name') or plan} "
@@ -869,12 +931,12 @@ async def verify_checkout_session(
     5. Records a per-tenant order-log row for both success and failure cases (so admins
        can see in the order history what we received from Stripe and what we did with it).
 
-    Returns 4xx for sessions that are not paid / not yours / expired — the frontend will
+    Returns 4xx for sessions that are not paid / not yours / expired - the frontend will
     show an error rather than letting the user into the app.
     """
     from app.services.payment_activity_log import record_billing_api_activity
     from app.services.plan_snapshot import apply_subscription_snapshot
-    from app.services.checkout_promo_redemption import consume_promo_redemptions_if_first_for_session
+    from app.services.checkout_promo_redemption import consume_from_checkout_metadata
     from app.models.plan import Plan as PlanModel
     from app.models.package_promotion import PackagePromotion
     from app.models.promo_code import PromoCode
@@ -899,7 +961,7 @@ async def verify_checkout_session(
         "stripe_customer_id": tenant.stripe_customer_id,
     }
 
-    # Journey: verifying — we are about to ask Stripe for the session
+    # Journey: verifying - we are about to ask Stripe for the session
     try:
         from app.services.payment_activity_log import narrate_checkout_journey_step
         _vt, _vd = narrate_checkout_journey_step("verifying", {"stripe_session_id": sid})
@@ -910,7 +972,7 @@ async def verify_checkout_session(
             request_body={**safe_req, "step": "verifying", "stripe_api": "stripe.checkout.Session.retrieve"},
             response_body={},
             http_status=200,
-            summary="POST /billing/verify-checkout-session — verifying (contacting Stripe)",
+            summary="POST /billing/verify-checkout-session - verifying (contacting Stripe)",
             audience_title=_vt,
             audience_description=_vd,
         )
@@ -934,7 +996,7 @@ async def verify_checkout_session(
                 response_body={"stripe_error": str(exc)[:2000]},
                 http_status=404,
                 error_message=str(exc)[:2000],
-                summary="POST /billing/verify-checkout-session — Stripe lookup failed",
+                summary="POST /billing/verify-checkout-session - Stripe lookup failed",
                 audience_title="Could not verify Stripe checkout session",
                 audience_description=(
                     "We tried to confirm a Stripe Checkout session that the customer returned with on the success page, "
@@ -948,7 +1010,7 @@ async def verify_checkout_session(
 
     sess_d: Dict[str, Any] = session.to_dict() if hasattr(session, "to_dict") else dict(session)
 
-    # Journey: session_retrieved — Stripe returned data
+    # Journey: session_retrieved - Stripe returned data
     try:
         from app.services.payment_activity_log import narrate_checkout_journey_step as _njs
         _rt_payload = {
@@ -976,7 +1038,7 @@ async def verify_checkout_session(
                 "subscription": sess_d.get("subscription"),
             },
             http_status=200,
-            summary=f"POST /billing/verify-checkout-session — session retrieved (status={sess_d.get('status')}, payment_status={sess_d.get('payment_status')})",
+            summary=f"POST /billing/verify-checkout-session - session retrieved (status={sess_d.get('status')}, payment_status={sess_d.get('payment_status')})",
             audience_title=_rt,
             audience_description=_rd,
         )
@@ -1023,7 +1085,7 @@ async def verify_checkout_session(
                 response_body={**response_summary, "rejected_reason": reason},
                 http_status=http_status,
                 error_message=reason,
-                summary=f"POST /billing/verify-checkout-session — rejected ({reason})",
+                summary=f"POST /billing/verify-checkout-session - rejected ({reason})",
                 audience_title=why,
                 audience_description=(
                     f"The customer hit the success page with session id {sid}, but the verify check rejected it: "
@@ -1068,6 +1130,18 @@ async def verify_checkout_session(
         )
         raise HTTPException(status_code=402, detail="Stripe has not confirmed this payment yet.")
 
+    checkout_type = (sess_meta.get("checkout_type") or "").strip()
+    if checkout_type == "addon":
+        from app.services.chat_token_billing import apply_addon_checkout_session
+
+        result = apply_addon_checkout_session(db, tenant, sess_d, sess_meta)
+        return {
+            "status": "ok",
+            "checkout_type": "addon",
+            "verified": True,
+            **result,
+        }
+
     if meta_plan:
         if not db.query(PlanModel).filter(PlanModel.slug == meta_plan).first():
             _log_failure(400, "Plan slug from Stripe is unknown to admin", f"Unknown plan slug: {meta_plan}")
@@ -1082,8 +1156,6 @@ async def verify_checkout_session(
     )
 
     checkout_sid_for_redemption = str(sess_d.get("id") or sid).strip()
-    promotion_id_for_redemption = (sess_meta.get("promotion_id") or "").strip()
-    coupon_id_for_redemption = (sess_meta.get("coupon_id") or "").strip()
 
     if not already_applied and meta_plan:
         eff_s = sess_meta.get("price_monthly_effective")
@@ -1143,12 +1215,7 @@ async def verify_checkout_session(
             tenant.stripe_subscription_id = new_sub_id
         if isinstance(sess_cust, str) and sess_cust.startswith("cus_"):
             tenant.stripe_customer_id = sess_cust
-        consume_promo_redemptions_if_first_for_session(
-            db,
-            checkout_sid_for_redemption,
-            promotion_id_for_redemption,
-            coupon_id_for_redemption,
-        )
+        consume_from_checkout_metadata(db, checkout_sid_for_redemption, sess_meta)
         db.commit()
         db.refresh(tenant)
         try:
@@ -1193,7 +1260,7 @@ async def verify_checkout_session(
             meta_plan,
             sess_d.get("id"),
         )
-        # Journey: package_assigned — plan is now active in our DB (browser path)
+        # Journey: package_assigned - plan is now active in our DB (browser path)
         try:
             from app.services.payment_activity_log import narrate_checkout_journey_step as _njs2
             _pa_payload = {
@@ -1216,7 +1283,7 @@ async def verify_checkout_session(
                     "stripe_session_id": sess_d.get("id") or sid,
                 },
                 http_status=200,
-                summary=f"POST /billing/verify-checkout-session — package assigned (plan={meta_plan}, source=browser)",
+                summary=f"POST /billing/verify-checkout-session - package assigned (plan={meta_plan}, source=browser)",
                 audience_title=_pa_t,
                 audience_description=_pa_d,
             )
@@ -1224,12 +1291,7 @@ async def verify_checkout_session(
             pass
     else:
         # Webhook may have applied the tenant first; still record promo/coupon usage once per session.
-        consume_promo_redemptions_if_first_for_session(
-            db,
-            checkout_sid_for_redemption,
-            promotion_id_for_redemption,
-            coupon_id_for_redemption,
-        )
+        consume_from_checkout_metadata(db, checkout_sid_for_redemption, sess_meta)
         db.commit()
 
     try:
@@ -1245,7 +1307,7 @@ async def verify_checkout_session(
             },
             response_body={**response_summary, "already_applied": already_applied},
             http_status=200,
-            summary="POST /billing/verify-checkout-session — paid and verified",
+            summary="POST /billing/verify-checkout-session - paid and verified",
             audience_title="Customer payment confirmed by Stripe",
             audience_description=(
                 f"Stripe confirmed this checkout session is paid and belongs to the customer's account. "
@@ -1278,7 +1340,7 @@ def get_stripe_publishable_key():
     format_ok = bool(pk) and bool(_STRIPE_PK_RE.match(pk))
     if pk and not format_ok:
         logger.warning(
-            "STRIPE_PUBLISHABLE_KEY does not match expected pk_(test|live)_… (alphanumeric suffix). "
+            "STRIPE_PUBLISHABLE_KEY does not match expected pk_(test|live)_... (alphanumeric suffix). "
             "Check for quotes, spaces, or a truncated copy in .env."
         )
     sk_ok = bool((settings.STRIPE_SECRET_KEY or "").strip())
@@ -1444,7 +1506,7 @@ async def validate_promo_code(
                     },
                 response_body={"valid": True, "coupon_code": (coupon.code or "")[:80]},
                 http_status=200,
-                summary="POST /billing/validate-promo — admin coupon accepted",
+                summary="POST /billing/validate-promo - admin coupon accepted",
                 audience_title="Customer checked a discount code (accepted)",
                 audience_description=(
                     f"They entered admin coupon “{coupon.code}” for {plan_data.get('name') or plan_slug}. "
@@ -1515,7 +1577,7 @@ async def validate_promo_code(
                     },
                     response_body={"valid": True, "promotion_name": (pr.name or "")[:200]},
                     http_status=200,
-                    summary="POST /billing/validate-promo — package promotion matched",
+                    summary="POST /billing/validate-promo - package promotion matched",
                     audience_title="Customer matched a package promotion (accepted)",
                     audience_description=(
                         f"They typed the promotion name for “{pr.name}” on {plan_data.get('name') or plan_slug}. "
@@ -1660,7 +1722,7 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
     except (ValueError, stripe.error.SignatureVerificationError):
         raise HTTPException(status_code=400, detail="Invalid webhook")
 
-    # Tenant we already matched in this request — ensures activity logs (e.g. cancel) attach after DB changes.
+    # Tenant we already matched in this request - ensures activity logs (e.g. cancel) attach after DB changes.
     webhook_tenant_hint: Optional[UUID] = None
 
     if event["type"] == "checkout.session.completed":
@@ -1676,12 +1738,30 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
             except (ValueError, TypeError):
                 tenant_uuid = None
 
+        checkout_type = (meta.get("checkout_type") or "").strip()
+
+        if tenant_uuid and checkout_type == "addon":
+            tenant_addon = db.query(Tenant).filter(Tenant.id == tenant_uuid).first()
+            if tenant_addon:
+                webhook_tenant_hint = tenant_addon.id
+                try:
+                    from app.services.chat_token_billing import apply_addon_checkout_session
+
+                    apply_addon_checkout_session(db, tenant_addon, session, meta)
+                    logger.info(
+                        "Addon checkout credited for tenant %s session %s",
+                        tenant_addon.id,
+                        session.get("id"),
+                    )
+                except Exception as exc:
+                    logger.error("addon webhook credit failed: %s", exc, exc_info=True)
+
         if tenant_uuid and plan:
             tenant = db.query(Tenant).filter(Tenant.id == tenant_uuid).first()
             if tenant:
                 webhook_tenant_hint = tenant.id
 
-                # Journey: webhook_received — server received and matched this event to a tenant
+                # Journey: webhook_received - server received and matched this event to a tenant
                 try:
                     from app.services.payment_activity_log import record_billing_api_activity as _rba_wh, narrate_checkout_journey_step as _njs_wh
                     _wh_eid = event.get("id") or ""
@@ -1719,7 +1799,7 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
 
                 if not db.query(PlanModel).filter(PlanModel.slug == plan).first():
                     logger.error(
-                        "checkout.session.completed: unknown plan slug %r — tenant %s not updated. Add a Plan with this slug in Admin → Packages.",
+                        "checkout.session.completed: unknown plan slug %r - tenant %s not updated. Add a Plan with this slug in Admin -> Packages.",
                         plan,
                         tenant_uuid,
                     )
@@ -1789,13 +1869,12 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                         if isinstance(cid, str) and cid.startswith("cus_"):
                             if not tenant.stripe_customer_id or tenant.stripe_customer_id != cid:
                                 tenant.stripe_customer_id = cid
-                    from app.services.checkout_promo_redemption import consume_promo_redemptions_if_first_for_session
+                    from app.services.checkout_promo_redemption import consume_from_checkout_metadata
 
-                    consume_promo_redemptions_if_first_for_session(
+                    consume_from_checkout_metadata(
                         db,
                         str(session.get("id") or "").strip(),
-                        promo_id_str,
-                        coupon_id_str,
+                        meta,
                     )
                     db.flush()
                     inv_w = session.get("invoice")
@@ -1837,7 +1916,7 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                             logger.warning("usage_log_order (checkout webhook): %s", ul_ex)
                     db.commit()
 
-                    # Journey: paid + package_assigned — webhook confirmed payment and applied plan
+                    # Journey: paid + package_assigned - webhook confirmed payment and applied plan
                     try:
                         from app.services.payment_activity_log import record_billing_api_activity as _rba_wh2, narrate_checkout_journey_step as _njs_wh2
                         _wh_eid2 = event.get("id") or ""
@@ -1875,7 +1954,7 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                                 "subscription_id": _sub_id_wh,
                             },
                             http_status=200,
-                            summary=f"Stripe webhook: checkout.session.completed — paid (plan={plan})",
+                            summary=f"Stripe webhook: checkout.session.completed - paid (plan={plan})",
                             audience_title=_pd_t,
                             audience_description=_pd_d,
                         )
@@ -1902,7 +1981,7 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                                 "billing_period_months": _bpm_wh,
                             },
                             http_status=200,
-                            summary=f"Stripe webhook: package assigned — plan={plan} (source=webhook)",
+                            summary=f"Stripe webhook: package assigned - plan={plan} (source=webhook)",
                             audience_title=_pa_t2,
                             audience_description=_pa_d2,
                         )
@@ -2089,7 +2168,7 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                             snap_for_log = inv_snap
 
                         if snap_for_log is None and not isinstance(t_rec.subscription_plan_snapshot, dict):
-                            # Snapshot missing — webhook arrived before checkout completed or re-subscription.
+                            # Snapshot missing - webhook arrived before checkout completed or re-subscription.
                             # Attempt a live sync from Stripe so the usage log row can still be written.
                             try:
                                 from app.services.stripe_tenant_sync import sync_tenant_plan_from_stripe
@@ -2304,9 +2383,12 @@ def get_my_order_detail(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid order id")
 
-    from app.services.tenant_billing_views import build_tenant_order_detail
+    from app.services.tenant_billing_views import build_tenant_order_detail, build_tenant_addon_order_detail
 
     payload = build_tenant_order_detail(db, tenant, oid)
+    if payload:
+        return payload
+    payload = build_tenant_addon_order_detail(db, tenant, oid)
     if not payload:
         raise HTTPException(status_code=404, detail="Order not found")
     return payload

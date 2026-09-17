@@ -33,6 +33,11 @@ class TenantEntitlementUsage(Base):
         nullable=False,
         server_default=text("'{\"current_month_index\": 0, \"history\": []}'::jsonb"),
     )
+    addon_usage_counts = Column(
+        JSONB,
+        nullable=False,
+        server_default=text("'{}'::jsonb"),
+    )
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

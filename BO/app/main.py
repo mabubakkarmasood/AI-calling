@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Correlation-ID middleware (pure ASGI — WebSocket safe)
+# Correlation-ID middleware (pure ASGI - WebSocket safe)
 # ---------------------------------------------------------------------------
 class CorrelationIDMiddleware:
     """Attaches a unique request_id to every HTTP request for tracing."""
@@ -53,7 +53,7 @@ class CorrelationIDMiddleware:
 
 
 # ---------------------------------------------------------------------------
-# Request logging middleware (pure ASGI — WebSocket safe)
+# Request logging middleware (pure ASGI - WebSocket safe)
 # ---------------------------------------------------------------------------
 class RequestLoggingMiddleware:
     """Logs method, path, status code, and duration for every HTTP request."""
@@ -135,6 +135,18 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning("Could not seed admin: %s", e)
 
+    try:
+        from app.database import SessionLocal
+        from app.services.agent_profile_service import seed_platform_agent_templates
+
+        db = SessionLocal()
+        n = seed_platform_agent_templates(db)
+        if n:
+            logger.info("Seeded %s platform agent profile templates", n)
+        db.close()
+    except Exception as e:
+        logger.warning("Could not seed agent profiles: %s", e)
+
     webhook = (settings.WEBHOOK_BASE_URL or "").lower()
     if "trycloudflare.com" in webhook or "cloudflare" in webhook:
         logger.warning(
@@ -162,10 +174,10 @@ app = FastAPI(
         "Sensitive endpoints (login, register) have stricter limits. "
         "429 responses include a `Retry-After` header.\n\n"
         "## Monitoring\n"
-        "- `GET /health` — basic health check\n"
-        "- `GET /ping` — minimal connectivity check\n"
-        "- `GET /metrics` — Prometheus metrics (if enabled)\n"
-        "- `GET /api/health/scale` — live call capacity snapshot\n"
+        "- `GET /health` - basic health check\n"
+        "- `GET /ping` - minimal connectivity check\n"
+        "- `GET /metrics` - Prometheus metrics (if enabled)\n"
+        "- `GET /api/health/scale` - live call capacity snapshot\n"
     ),
     lifespan=lifespan,
 )

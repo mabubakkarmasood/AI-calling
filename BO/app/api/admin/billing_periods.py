@@ -1,4 +1,4 @@
-"""CRUD for configurable billing period lengths (Modules → renewals; drives packages, promos, checkout)."""
+"""CRUD for configurable billing period lengths (Modules -> renewals; drives packages, promos, checkout)."""
 from typing import List, Optional
 from uuid import UUID
 
@@ -31,7 +31,7 @@ class BillingPeriodCreate(BaseModel):
         ...,
         ge=1,
         le=60,
-        description="Stripe interval_count (months). Include 1 for an explicit monthly renewal row, or 2–60 for multi-month terms.",
+        description="Stripe interval_count (months). Include 1 for an explicit monthly renewal row, or 2-60 for multi-month terms.",
     )
     label: Optional[str] = Field(None, max_length=120)
     sort_order: int = 0

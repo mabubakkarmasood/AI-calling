@@ -27,11 +27,13 @@ def _client_display_for_tenant(db: Session, tenant: Tenant) -> str:
     )
     if primary_admin and (primary_admin.full_name or "").strip():
         return (primary_admin.full_name or "").strip()
-    return (tenant.name or "").strip() or "—"
+    return (tenant.name or "").strip() or "-"
 
 
 def list_tenant_orders(db: Session, tenant: Tenant) -> Dict[str, Any]:
-    """All usage_log_orders for one tenant (newest first)."""
+    """Subscription usage_log_orders + add-on orders for one tenant (newest first)."""
+    from app.services.addon_order_service import list_addon_orders_for_tenant, _addon_order_display_no
+
     orders = (
         db.query(UsageLogOrder)
         .filter(UsageLogOrder.tenant_id == tenant.id)
@@ -43,13 +45,14 @@ def list_tenant_orders(db: Session, tenant: Tenant) -> Dict[str, Any]:
     for o in orders:
         frozen = o.frozen_plan_snapshot if isinstance(o.frozen_plan_snapshot, dict) else {}
         plan_slug = (frozen.get("plan_slug") or frozen.get("slug") or "").strip()
-        package_name = (frozen.get("plan_name") or "").strip() or plan_slug or "—"
+        package_name = (frozen.get("plan_name") or "").strip() or plan_slug or "-"
         order_no = (o.order_label or "").strip() or (o.stripe_invoice_id or "").strip() or str(o.id)
         amount_usd = round((o.amount_cents or 0) / 100.0, 2) if o.amount_cents is not None else None
         pkg_status = resolve_package_status_for_order(o, tenant.subscription_entitlement_id)
         rows.append(
             {
                 "id": str(o.id),
+                "order_type": "subscription",
                 "order_no": order_no,
                 "client_name": client_name,
                 "payment_status": "paid",
@@ -59,7 +62,38 @@ def list_tenant_orders(db: Session, tenant: Tenant) -> Dict[str, Any]:
                 "amount_usd": amount_usd,
             }
         )
+
+    for ar in list_addon_orders_for_tenant(db, tenant):
+        oid = ar["id"]
+        rows.append(
+            {
+                "id": oid,
+                "order_type": "addon",
+                "order_no": ar.get("order_id") or _addon_order_display_no(UUID(oid)),
+                "client_name": client_name,
+                "payment_status": "paid",
+                "package_name": ar.get("plan_name") or ar.get("addon_name") or "Add-on",
+                "package_status": None,
+                "occurred_at": ar.get("created_at"),
+                "amount_usd": ar.get("price"),
+                "addon_slug": ar.get("addon_slug"),
+                "credit_amount": ar.get("credit_amount"),
+                "unit": ar.get("unit"),
+            }
+        )
+
+    rows.sort(key=lambda r: r.get("occurred_at") or "", reverse=True)
     return {"rows": rows, "total": len(rows)}
+
+
+def build_tenant_addon_order_detail(db: Session, tenant: Tenant, order_id: UUID) -> Dict[str, Any]:
+    """Add-on purchase detail for tenant-owned addon_orders row."""
+    from app.services.addon_order_service import build_addon_order_detail
+
+    payload = build_addon_order_detail(db, order_id)
+    if not payload or payload.get("tenant", {}).get("id") != str(tenant.id):
+        return {}
+    return payload
 
 
 def build_tenant_order_detail(db: Session, tenant: Tenant, order_id: UUID) -> Dict[str, Any]:
@@ -204,10 +238,17 @@ def build_tenant_current_usage(db: Session, tenant: Tenant) -> Dict[str, Any]:
     snap = tenant.subscription_plan_snapshot if isinstance(tenant.subscription_plan_snapshot, dict) else {}
     package_name = (snap or {}).get("plan_name") or pu["plan"].get("name") or tenant.subscription_plan
 
+    from app.services.addon_entitlement_usage import build_entitlement_addon_usage_panel
+
+    addon_usage = build_entitlement_addon_usage_panel(
+        db, tenant, tenant.subscription_entitlement_id
+    )
+
     return {
         "package_name": package_name,
         "plan_slug": pu["plan"].get("slug") or tenant.subscription_plan,
         "plan": pu["plan"],
         "purchased": pu["purchased"],
         "current_usage": pu["current_usage"],
+        "addon_usage": addon_usage,
     }

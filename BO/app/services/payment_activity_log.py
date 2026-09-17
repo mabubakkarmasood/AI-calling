@@ -27,7 +27,7 @@ def _json_safe(obj: Any, depth: int = 0) -> Any:
     if isinstance(obj, (int, float)):
         return obj
     if isinstance(obj, str):
-        return obj if len(obj) < 50000 else obj[:50000] + "…"
+        return obj if len(obj) < 50000 else obj[:50000] + "..."
     if isinstance(obj, dict):
         return {str(k)[:200]: _json_safe(v, depth + 1) for k, v in list(obj.items())[:500]}
     if isinstance(obj, (list, tuple)):
@@ -44,7 +44,7 @@ def _truncate_json(data: Any) -> Any:
     raw = json.dumps(data, default=str)
     if len(raw) <= _MAX_JSON_CHARS:
         return data
-    return {"_truncated": True, "preview": raw[: _MAX_JSON_CHARS - 200] + "…"}
+    return {"_truncated": True, "preview": raw[: _MAX_JSON_CHARS - 200] + "..."}
 
 
 def _stripe_amount_dollars(obj: Dict[str, Any], *keys: str) -> Optional[float]:
@@ -83,7 +83,7 @@ def _stripe_card_label(obj: Dict[str, Any]) -> Optional[str]:
 
 
 def _stripe_period_label(line: Dict[str, Any]) -> Optional[str]:
-    """`YYYY-MM-DD → YYYY-MM-DD` from a Stripe invoice line item period."""
+    """`YYYY-MM-DD -> YYYY-MM-DD` from a Stripe invoice line item period."""
     if not isinstance(line, dict):
         return None
     p = line.get("period") if isinstance(line.get("period"), dict) else None
@@ -101,7 +101,7 @@ def _stripe_period_label(line: Dict[str, Any]) -> Optional[str]:
     try:
         s = datetime.fromtimestamp(s_ts, tz=timezone.utc).strftime("%b %d, %Y")
         e = datetime.fromtimestamp(e_ts, tz=timezone.utc).strftime("%b %d, %Y")
-        return f"{s} – {e}"
+        return f"{s} - {e}"
     except Exception:
         return None
 
@@ -153,7 +153,7 @@ def build_stripe_event_audience(event: Dict[str, Any]) -> tuple[str, str]:
     bpm = meta.get("billing_period_months")
 
     if et == "checkout.session.completed":
-        title = "Customer finished paying on Stripe — money collected"
+        title = "Customer finished paying on Stripe - money collected"
         bits = [f"They completed checkout for {plan}."]
         if bpm:
             bits.append(f"Billing length: {bpm} month(s) per invoice.")
@@ -177,7 +177,7 @@ def build_stripe_event_audience(event: Dict[str, Any]) -> tuple[str, str]:
         return title, " ".join(bits)
 
     if et == "invoice.payment_succeeded":
-        title = "Money received — invoice paid"
+        title = "Money received - invoice paid"
         amt_paid = _stripe_amount_dollars(obj, "amount_paid")
         amt_due = _stripe_amount_dollars(obj, "amount_due", "total")
         cur = _stripe_currency(obj)
@@ -204,7 +204,7 @@ def build_stripe_event_audience(event: Dict[str, Any]) -> tuple[str, str]:
             bits.append(f"Hosted invoice: {hosted}")
         if receipt and receipt != hosted:
             bits.append(f"Customer receipt: {receipt}")
-        bits.append("Funds will appear in your Stripe balance and pay out on your next schedule (Stripe → Payouts).")
+        bits.append("Funds will appear in your Stripe balance and pay out on your next schedule (Stripe -> Payouts).")
         return title, " ".join(bits)
 
     if et == "invoice.payment_failed":
@@ -247,7 +247,7 @@ def build_stripe_event_audience(event: Dict[str, Any]) -> tuple[str, str]:
         return title, " ".join(bits)
 
     if et == "charge.succeeded":
-        title = "Money received — card charged"
+        title = "Money received - card charged"
         amt = _stripe_amount_dollars(obj, "amount_captured", "amount")
         cur = _stripe_currency(obj)
         card = _stripe_card_label(obj)
@@ -376,7 +376,7 @@ def build_stripe_event_audience(event: Dict[str, Any]) -> tuple[str, str]:
         return title, " ".join(bits)
 
     if et == "invoice.finalized":
-        title = "Invoice finalised — payment will be attempted"
+        title = "Invoice finalised - payment will be attempted"
         amt = _stripe_amount_dollars(obj, "amount_due", "total")
         cur = _stripe_currency(obj)
         hosted = (obj.get("hosted_invoice_url") or "").strip()
@@ -424,7 +424,7 @@ def build_stripe_event_audience(event: Dict[str, Any]) -> tuple[str, str]:
 
     if et == "customer.created":
         title = "Customer record created in Stripe"
-        return title, "Stripe created a new customer record (cus_…) for this tenant — required before any subscription or charge."
+        return title, "Stripe created a new customer record (cus_...) for this tenant - required before any subscription or charge."
 
     if et == "customer.updated":
         title = "Customer billing info updated in Stripe"
@@ -460,11 +460,11 @@ def build_stripe_event_audience(event: Dict[str, Any]) -> tuple[str, str]:
 
     if et == "review.opened":
         title = "Stripe Radar opened a review"
-        return title, "A high-risk charge was flagged for manual review. Funds may be on hold; check Stripe → Radar → Reviews."
+        return title, "A high-risk charge was flagged for manual review. Funds may be on hold; check Stripe -> Radar -> Reviews."
 
     if et == "review.closed":
         title = "Stripe Radar closed a review"
-        return title, "Stripe finished reviewing a flagged charge. Check Stripe → Radar for the outcome (approved / refunded)."
+        return title, "Stripe finished reviewing a flagged charge. Check Stripe -> Radar for the outcome (approved / refunded)."
 
     if et == "payout.paid":
         title = "Stripe paid out funds to your bank"
@@ -476,7 +476,7 @@ def build_stripe_event_audience(event: Dict[str, Any]) -> tuple[str, str]:
 
     if et == "payout.failed":
         title = "Stripe payout to bank failed"
-        return title, "Stripe could not deposit funds to your bank account. Fix the bank details in Stripe → Settings → Payouts."
+        return title, "Stripe could not deposit funds to your bank account. Fix the bank details in Stripe -> Settings -> Payouts."
 
     title = f"Stripe event: {et}"
     return title, "Technical notification from Stripe. Expand “Technical details” below if support needs the raw data."
@@ -504,7 +504,7 @@ def narrate_checkout_journey_step(step: str, payload: Dict[str, Any]) -> tuple[s
         if bp:
             body += f" Context: {bp} month(s) per invoice."
         if promo:
-            body += f' Code entered: “{promo[:40]}{"…" if len(promo) > 40 else ""}”.'
+            body += f' Code entered: “{promo[:40]}{"..." if len(promo) > 40 else ""}”.'
         if ppid:
             body += " A package promotion id was included."
         return "Customer applied a promo or coupon", body
@@ -515,7 +515,7 @@ def narrate_checkout_journey_step(step: str, payload: Dict[str, Any]) -> tuple[s
             body += f" Billing: {bp} month(s) per invoice."
         if sid_val:
             body += f" Stripe session: {sid_val}."
-        body += " Payment has NOT been taken yet — this step just means the browser opened Stripe’s page."
+        body += " Payment has NOT been taken yet - this step just means the browser opened Stripe’s page."
         return "Customer continued to Stripe to pay", body
     if step == "subscribe_started":
         body = f"They submitted card details for {plan} using the embedded form (no Stripe Checkout redirect)."
@@ -548,7 +548,7 @@ def narrate_checkout_journey_step(step: str, payload: Dict[str, Any]) -> tuple[s
         return (
             "Customer opened your success page (return URL)",
             f"They were redirected to your site’s checkout success URL for {plan}. "
-            "That only means Stripe sent them back here — it does not mean payment is confirmed yet. "
+            "That only means Stripe sent them back here - it does not mean payment is confirmed yet. "
             "The session can still be open/unpaid until Stripe finishes processing; the next verify or webhook row shows the real outcome.",
         )
     if step == "checkout_abandoned_hint":
@@ -576,13 +576,13 @@ def narrate_checkout_journey_step(step: str, payload: Dict[str, Any]) -> tuple[s
         if sid_val:
             body += f" Session: {sid_val}."
         if status or ps:
-            body += f" Session status: {status or '—'}, payment status: {ps or '—'}."
+            body += f" Session status: {status or '-'}, payment status: {ps or '-'}."
         return "Stripe session data retrieved", body
 
     if step == "package_assigned":
         src = (payload.get("source") or "browser").strip()
         label = "browser verify" if src == "browser" else ("Stripe webhook" if src == "webhook" else src)
-        body = f"The {plan} package was activated in our system for this account — applied via {label}."
+        body = f"The {plan} package was activated in our system for this account - applied via {label}."
         if bp:
             body += f" Billing: {bp} month(s) per invoice."
         sub_id = (payload.get("subscription_id") or "").strip()
@@ -595,17 +595,17 @@ def narrate_checkout_journey_step(step: str, payload: Dict[str, Any]) -> tuple[s
         eid = (payload.get("stripe_event_id") or "").strip()
         body = (
             f"Stripe sent a '{etype}' notification directly to our server "
-            "(background path — independent of the customer's browser). "
+            "(background path - independent of the customer's browser). "
             "This is our server-to-server (IPN-style) payment confirmation channel."
         )
         if eid:
             body += f" Stripe event id: {eid}."
-        return "Stripe webhook received — server background path", body
+        return "Stripe webhook received - server background path", body
 
     if step == "paid":
         src = (payload.get("source") or "webhook").strip()
         label = "browser verify" if src == "browser" else ("Stripe webhook" if src == "webhook" else src)
-        body = f"Payment for {plan} is confirmed as paid by Stripe — confirmed via {label}."
+        body = f"Payment for {plan} is confirmed as paid by Stripe - confirmed via {label}."
         if bp:
             body += f" Billing: {bp} month(s) per invoice."
         amt = payload.get("amount_total_usd")
@@ -614,7 +614,7 @@ def narrate_checkout_journey_step(step: str, payload: Dict[str, Any]) -> tuple[s
                 body += f" Amount: USD ${float(amt):.2f}."
             except (TypeError, ValueError):
                 pass
-        return "Payment confirmed — paid", body
+        return "Payment confirmed - paid", body
 
     if step == "redirecting_to_success":
         body = (
@@ -633,7 +633,7 @@ def classify_stripe_log_kind(event_type: str, stripe_object: Optional[Dict[str, 
         ps = (stripe_object.get("payment_status") or "").strip().lower()
         if ps in ("paid", "no_payment_required"):
             return "payment_success"
-        # unpaid / async still collecting — do not label as successful payment
+        # unpaid / async still collecting - do not label as successful payment
         return "payment_gateway"
     if et in (
         "invoice.payment_succeeded",
@@ -682,7 +682,7 @@ def _stripe_customer_id_from_object(obj: Dict[str, Any]) -> Optional[str]:
     """Stripe may send customer as cus_xxx string or as an expanded {id: cus_xxx} object.
 
     For `customer.*` events the object itself IS the customer, so its `id`
-    is the cus_… we want.
+    is the cus_... we want.
     """
     c = obj.get("customer")
     if isinstance(c, str) and c.startswith("cus_"):
@@ -758,7 +758,7 @@ def record_stripe_webhook_event(
         if not tenant_id and tenant_id_hint:
             tenant_id = tenant_id_hint
         if not tenant_id:
-            # Still store unattributed gateway events (admin cannot filter by tenant — skip or use null tenant)
+            # Still store unattributed gateway events (admin cannot filter by tenant - skip or use null tenant)
             # We skip rows without tenant to avoid orphan noise; alternatively store tenant_id nullable.
             logger.debug("Stripe event %s not mapped to tenant; skipping DB log", et)
             return

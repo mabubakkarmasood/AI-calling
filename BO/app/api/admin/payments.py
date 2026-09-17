@@ -83,7 +83,7 @@ def _is_stripe_missing_customer_error(exc: Exception) -> bool:
 # Tenant lookup helpers
 # ---------------------------------------------------------------------------
 def _build_tenant_index(db: Session) -> Dict[str, Dict[str, Any]]:
-    """Map ``stripe_customer_id`` → tenant info for joining Stripe rows."""
+    """Map ``stripe_customer_id`` -> tenant info for joining Stripe rows."""
     tenants = db.query(Tenant).filter(Tenant.stripe_customer_id.isnot(None)).all()
     if not tenants:
         return {}
@@ -106,7 +106,7 @@ def _build_tenant_index(db: Session) -> Dict[str, Dict[str, Any]]:
         out[t.stripe_customer_id] = {
             "tenant_id": str(t.id),
             "stripe_subscription_id": t.stripe_subscription_id,
-            "name": raw_name or "—",
+            "name": raw_name or "-",
             "first_name": first,
             "last_name": last,
             "subscription_plan": t.subscription_plan,
@@ -179,7 +179,7 @@ def _normalise_invoice_status(
     """Map Stripe invoice status (+ optional refund state on charge) to UI labels.
 
     When ``include_charge_refund_in_status`` is False (e.g. subscription order Transactions tab),
-    the invoice row reflects **invoice payment** only (Paid / UnPaid / …); refund rows carry
+    the invoice row reflects **invoice payment** only (Paid / UnPaid / ...); refund rows carry
     Partial Refund / Refunded separately.
     """
     raw = (inv.get("status") or "").lower()
@@ -218,7 +218,7 @@ def _normalise_invoice_status(
     if raw == "draft":
         return "UnPaid"
     if raw == "open":
-        # Awaiting customer funds (ACH, wallet) or finalization — distinct from a simple open draft.
+        # Awaiting customer funds (ACH, wallet) or finalization - distinct from a simple open draft.
         if amount_paid <= 0 < amount_remaining and (inv.get("status_transitions") or {}).get("finalized_at"):
             return "Pending"
         if auto_advance is False and amount_remaining > 0:
@@ -514,7 +514,7 @@ def list_refunds(
             tenant = {
                 "tenant_id": None,
                 "stripe_subscription_id": None,
-                "name": "—",
+                "name": "-",
                 "first_name": "",
                 "last_name": "",
                 "subscription_plan": None,
@@ -572,13 +572,13 @@ def list_refunds(
 
 
 # ---------------------------------------------------------------------------
-# Transactions — online gateway timeline (Stripe-first, reference UI)
+# Transactions - online gateway timeline (Stripe-first, reference UI)
 # ---------------------------------------------------------------------------
 TRANSACTION_STATUS_OPTIONS = ["Success", "Failed", "Pending"]
 
 
 def _display_order_num(tenant_id: Any) -> str:
-    """Stable 3-digit style id per tenant (matches reference: 211, 210, …)."""
+    """Stable 3-digit style id per tenant (matches reference: 211, 210, ...)."""
     h = hashlib.sha256(str(tenant_id).encode("utf-8")).hexdigest()
     return str(100 + int(h[:8], 16) % 899)
 
@@ -597,9 +597,9 @@ def _journey_step(row: TenantPaymentActivityLog) -> str:
 def _classify_transaction(row: TenantPaymentActivityLog) -> Tuple[str, str]:
     """(payment_status, transaction_label) for the transaction history table.
 
-    Same tenant can produce many rows during one purchase — each row maps to a
+    Same tenant can produce many rows during one purchase - each row maps to a
     distinct lifecycle phase so the table reads like the reference design
-    (Created → Authorized → Paid / Cancelled / Refunded), not 10 identical rows.
+    (Created -> Authorized -> Paid / Cancelled / Refunded), not 10 identical rows.
     """
     et = (row.stripe_event_type or "").lower()
     kind = (row.log_kind or "").lower()
@@ -646,7 +646,7 @@ def _classify_transaction(row: TenantPaymentActivityLog) -> Tuple[str, str]:
         if step in ("going_to_stripe", "subscribe_started", "subscribe_requires_action"):
             return "Success", "Authorized"
         if step == "stripe_returned_success":
-            # Success URL hit only — payment may still be open/unpaid until verify or webhooks.
+            # Success URL hit only - payment may still be open/unpaid until verify or webhooks.
             return "Pending", "Authorized"
         if step == "stripe_returned_cancel":
             return "Failed", "Cancelled"
@@ -753,7 +753,7 @@ def _transactions_from_stripe(db: Session) -> Tuple[List[Dict[str, Any]], bool]:
             st = (ch.get("status") or "").lower()
             created = ch.get("created")
             iso = _to_iso_from_unix(created)
-            name = tinfo.get("name") or "—"
+            name = tinfo.get("name") or "-"
             fn, ln = split_full_name(name)
 
             if st == "failed":
@@ -874,12 +874,12 @@ def _transactions_from_stripe(db: Session) -> Tuple[List[Dict[str, Any]], bool]:
             order_display = "N/A"
             raw_order = "N/A"
             tid: Optional[str] = None
-            name = "—"
+            name = "-"
             if tinfo:
                 tid = tinfo["tenant_id"]
                 order_display = _display_order_num(tid)
                 raw_order = tinfo.get("stripe_subscription_id") or tid
-                name = tinfo.get("name") or "—"
+                name = tinfo.get("name") or "-"
             fn, ln = split_full_name(name)
             ref_amt = int(ref.get("amount") or 0)
             reason = (ref.get("reason") or "").lower()
@@ -960,7 +960,7 @@ def _transaction_items_from_db(db: Session, *, include_checkout_journey: bool) -
             "order_id": order_display,
             "order_id_raw": raw_order,
             "tenant_id": tid,
-            "name": raw_name or "—",
+            "name": raw_name or "-",
             "first_name": first,
             "last_name": last,
             "payment_status": ps,
@@ -1004,14 +1004,14 @@ def subscription_order_transactions_for_tenant(
     only_stripe_invoice_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Normalised Stripe rows for admin subscription/order detail → **Transactions** tab.
+    Normalised Stripe rows for admin subscription/order detail -> **Transactions** tab.
 
     Returns invoice rows (one per billing invoice) plus refund rows (one per Refund object)
     for this Stripe customer. Invoices are filtered to ``tenant.stripe_subscription_id`` when
     set. Refunds are only included when their charge id appears on one of those listed invoices,
     so unrelated customer refunds (e.g. from a prior subscription) do not appear here.
 
-    When ``only_stripe_invoice_id`` is set (``in_…``), return only that invoice and its refunds
+    When ``only_stripe_invoice_id`` is set (``in_...``), return only that invoice and its refunds
     (admin viewing one order row).
     """
     stripe_lib = _stripe_client()
@@ -1270,7 +1270,7 @@ def list_transactions(
 
 
 # ---------------------------------------------------------------------------
-# Single-row detail (eye icon — failed rows, or Stripe charge/refund id)
+# Single-row detail (eye icon - failed rows, or Stripe charge/refund id)
 # ---------------------------------------------------------------------------
 @router.get("/transactions/{log_id}")
 def transaction_detail(

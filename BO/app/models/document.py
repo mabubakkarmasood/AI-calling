@@ -18,6 +18,8 @@ class Document(Base):
     status = Column(String(50), default="uploaded")
     # Statuses: uploaded, processing, ready, failed
     knowledge_base_type = Column(String(50), default="calling")  # calling | chat_support
+    chat_project_id = Column(UUID(as_uuid=True), ForeignKey("chat_projects.id", ondelete="CASCADE"), nullable=True, index=True)
+    product_project_id = Column(UUID(as_uuid=True), ForeignKey("product_projects.id", ondelete="CASCADE"), nullable=True, index=True)
     chunk_count = Column(Integer, default=0)
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -25,3 +27,5 @@ class Document(Base):
 
     # Relationships
     tenant = relationship("Tenant", back_populates="documents")
+    chat_project = relationship("ChatProject", back_populates="documents")
+    product_project = relationship("ProductProject", back_populates="documents")

@@ -373,7 +373,7 @@ def backfill_ai_notes(
 ):
     """Generate AI notes for all existing calls that have transcripts but no notes."""
     import json as _json
-    from openai import OpenAI
+    from app.utils.openai_client import openai_client
     from app.config import get_settings
     settings = get_settings()
 
@@ -391,7 +391,7 @@ def backfill_ai_notes(
     if not calls:
         return {"message": "No calls need backfilling", "processed": 0, "failed": 0}
 
-    client = OpenAI(api_key=settings.OPENAI_API_KEY)
+    client = openai_client()
     processed = 0
     failed = 0
 

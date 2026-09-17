@@ -92,8 +92,8 @@ def frozen_rates_from_usage_log_order_row(
     row: UsageLogOrder,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], str, Optional[Dict[str, Any]]]:
     """
-    Frozen module rates from a single ``usage_log_orders`` row — same data as
-    Admin → Usage log → **order detail** (full catalog snapshot or thin rates).
+    Frozen module rates from a single ``usage_log_orders`` row - same data as
+    Admin -> Usage log -> **order detail** (full catalog snapshot or thin rates).
     """
     oid = str(row.id)
     inv = row.stripe_invoice_id
@@ -114,7 +114,7 @@ def frozen_rates_from_usage_log_order_row(
         }
         economics_note = (
             "Module base prices are frozen from this payment’s usage_log_orders row "
-            f"(full catalog snapshot, order {oid}) — same as Admin → Usage log → order detail."
+            f"(full catalog snapshot, order {oid}) - same as Admin -> Usage log -> order detail."
         )
         return from_cat, meta, economics_note, cat_snap_ul
     snap = row.feature_rates_snapshot if isinstance(row.feature_rates_snapshot, dict) else {}
@@ -128,7 +128,7 @@ def frozen_rates_from_usage_log_order_row(
         }
         economics_note = (
             "Module base prices are frozen from this payment’s usage_log_orders row "
-            f"(feature_rates_snapshot, order {oid}) — same as Admin → Usage log → order detail."
+            f"(feature_rates_snapshot, order {oid}) - same as Admin -> Usage log -> order detail."
         )
         return dict(snap), meta, economics_note, None
     meta = {
@@ -387,7 +387,7 @@ def record_usage_log_order(
     Returns existing row if invoice already recorded.
     """
     if not isinstance(frozen_plan_snapshot, dict) or not frozen_plan_snapshot:
-        logger.debug("record_usage_log_order: skip — empty snapshot for tenant %s", tenant_id)
+        logger.debug("record_usage_log_order: skip - empty snapshot for tenant %s", tenant_id)
         return None
 
     inv = (stripe_invoice_id or "").strip() or None

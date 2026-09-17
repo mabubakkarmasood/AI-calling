@@ -43,6 +43,8 @@ from app.services.crm.apollo import ApolloCRMService
 
 settings = get_settings()
 router = APIRouter()
+# OAuth provider redirects here without a Bearer token — must not use require_main_app_access.
+oauth_callback_router = APIRouter()
 
 
 # ── Pydantic models ──────────────────────────────────────────────────
@@ -84,7 +86,7 @@ def zoho_auth_url(
     return {"auth_url": url}
 
 
-@router.get("/zoho/callback")
+@oauth_callback_router.get("/zoho/callback")
 async def zoho_callback(
     code: str = Query(...),
     state: str = Query(""),
@@ -191,7 +193,7 @@ def salesforce_auth_url(
     return {"auth_url": url}
 
 
-@router.get("/salesforce/callback")
+@oauth_callback_router.get("/salesforce/callback")
 async def salesforce_callback(
     code: str = Query(...),
     state: str = Query(""),
@@ -315,7 +317,7 @@ def hubspot_auth_url(
     return {"auth_url": url}
 
 
-@router.get("/hubspot/callback")
+@oauth_callback_router.get("/hubspot/callback")
 async def hubspot_callback(
     code: str = Query(...),
     state: str = Query(""),

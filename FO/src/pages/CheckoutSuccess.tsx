@@ -195,7 +195,7 @@ export default function CheckoutSuccess() {
                   } catch {
                     /* proceed — verify already upgraded tenant server-side */
                   }
-                  navigate('/');
+                  navigate('/app');
                 }}
                 className="flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm transition-colors shadow-lg shadow-indigo-300/30 dark:shadow-indigo-900/50"
               >

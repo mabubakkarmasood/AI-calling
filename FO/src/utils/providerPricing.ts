@@ -16,9 +16,12 @@ export type TwilioPricingConfig = {
 
 export type OpenAIPricingConfig = {
   cost_per_1k_tokens: number;
+  customer_usd_per_1k_tokens: number;
   estimated_usd_per_minute_connected: number;
+  customer_usd_per_minute_connected: number;
   realtime_audio_input_usd_per_1m_tokens: number;
   realtime_audio_output_usd_per_1m_tokens: number;
+  cache_token_cost: number;
 };
 
 export type SendGridPricingConfig = {
@@ -47,10 +50,16 @@ export const DEFAULT_TWILIO_PRICING: TwilioPricingConfig = {
 
 export const DEFAULT_OPENAI_PRICING: OpenAIPricingConfig = {
   cost_per_1k_tokens: 0.015,
+  customer_usd_per_1k_tokens: 0.03,
   estimated_usd_per_minute_connected: 0.06,
+  customer_usd_per_minute_connected: 0.12,
   realtime_audio_input_usd_per_1m_tokens: 100,
   realtime_audio_output_usd_per_1m_tokens: 200,
+  cache_token_cost: 5,
 };
+
+const OPENAI_AUDIO_INPUT_TOKENS_PER_MIN = 500;
+const OPENAI_AUDIO_OUTPUT_TOKENS_PER_MIN = 500;
 
 export const DEFAULT_SENDGRID_PRICING: SendGridPricingConfig = {
   usd_per_email: 0.001,
@@ -108,12 +117,29 @@ export function parseTwilioPricing(raw: unknown): TwilioPricingConfig {
 
 export function parseOpenAIPricing(raw: unknown): OpenAIPricingConfig {
   const d = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const wholesale1k = parseUsd(d.cost_per_1k_tokens, DEFAULT_OPENAI_PRICING.cost_per_1k_tokens);
+  let customer1k = parseUsd(
+    d.customer_usd_per_1k_tokens,
+    DEFAULT_OPENAI_PRICING.customer_usd_per_1k_tokens,
+  );
+  if (customer1k <= 0 && wholesale1k > 0) customer1k = wholesale1k * 2;
+  const wholesaleMin = parseUsd(
+    d.estimated_usd_per_minute_connected,
+    DEFAULT_OPENAI_PRICING.estimated_usd_per_minute_connected,
+  );
+  let customerMin = parseUsd(
+    d.customer_usd_per_minute_connected,
+    DEFAULT_OPENAI_PRICING.customer_usd_per_minute_connected,
+  );
+  if (customerMin <= 0 && wholesaleMin > 0) customerMin = wholesaleMin * 2;
+  let cacheCost = Number(d.cache_token_cost);
+  if (!Number.isFinite(cacheCost)) cacheCost = DEFAULT_OPENAI_PRICING.cache_token_cost;
+  cacheCost = Math.max(1, Math.min(1000, Math.floor(cacheCost)));
   return {
-    cost_per_1k_tokens: parseUsd(d.cost_per_1k_tokens, DEFAULT_OPENAI_PRICING.cost_per_1k_tokens),
-    estimated_usd_per_minute_connected: parseUsd(
-      d.estimated_usd_per_minute_connected,
-      DEFAULT_OPENAI_PRICING.estimated_usd_per_minute_connected,
-    ),
+    cost_per_1k_tokens: wholesale1k,
+    customer_usd_per_1k_tokens: customer1k,
+    estimated_usd_per_minute_connected: wholesaleMin,
+    customer_usd_per_minute_connected: customerMin,
     realtime_audio_input_usd_per_1m_tokens: parseUsd(
       d.realtime_audio_input_usd_per_1m_tokens,
       DEFAULT_OPENAI_PRICING.realtime_audio_input_usd_per_1m_tokens,
@@ -122,7 +148,34 @@ export function parseOpenAIPricing(raw: unknown): OpenAIPricingConfig {
       d.realtime_audio_output_usd_per_1m_tokens,
       DEFAULT_OPENAI_PRICING.realtime_audio_output_usd_per_1m_tokens,
     ),
+    cache_token_cost: cacheCost,
   };
+}
+
+export function openaiWholesaleUsdPerMinute(openai: OpenAIPricingConfig): number {
+  const inRate = openai.realtime_audio_input_usd_per_1m_tokens;
+  const outRate = openai.realtime_audio_output_usd_per_1m_tokens;
+  if (inRate > 0 && outRate > 0) {
+    const derived =
+      (OPENAI_AUDIO_INPUT_TOKENS_PER_MIN / 1_000_000) * inRate +
+      (OPENAI_AUDIO_OUTPUT_TOKENS_PER_MIN / 1_000_000) * outRate;
+    if (derived > 0) return Math.round(derived * 1_000_000) / 1_000_000;
+  }
+  return openai.estimated_usd_per_minute_connected;
+}
+
+export function openaiCustomerUsdPerToken(openai: OpenAIPricingConfig): number {
+  return Math.round((openai.customer_usd_per_1k_tokens / 1000) * 1_000_000) / 1_000_000;
+}
+
+export function addonPackPriceFromOpenai(quantity: number, customerUsdPer1k: number): number {
+  const qty = Math.max(0, Math.floor(Number(quantity) || 0));
+  const rate = Math.max(0, Number(customerUsdPer1k) || 0);
+  return Math.round((qty / 1000) * rate * 100) / 100;
+}
+
+export function isOpenAiSyncedModule(featureKey: string): boolean {
+  return featureKey.startsWith('agent_') || featureKey === 'embed_chat_widget';
 }
 
 export function parseSendGridPricing(raw: unknown): SendGridPricingConfig {

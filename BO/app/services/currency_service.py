@@ -1,9 +1,12 @@
-"""Display currency conversion for product catalog (USD-base static rates)."""
+"""Which currency a store in a given country prices in.
+
+Deliberately no FX conversion: quoting a customer a converted price from a rate
+table baked into the source would be wrong the day after it was written. Stores
+price in their own currency and that is what we show.
+"""
 from __future__ import annotations
 
-from typing import Optional
-
-# ISO 3166-1 alpha-2 → ISO 4217
+# ISO 3166-1 alpha-2 -> ISO 4217
 COUNTRY_CURRENCY: dict[str, str] = {
     "US": "USD",
     "GB": "GBP",
@@ -30,44 +33,9 @@ COUNTRY_LABELS: dict[str, str] = {
     "AU": "Australia",
 }
 
-# Units of foreign currency per 1 USD (approximate; refresh periodically or plug in API later)
-USD_RATES: dict[str, float] = {
-    "USD": 1.0,
-    "EUR": 0.92,
-    "GBP": 0.79,
-    "AED": 3.67,
-    "SAR": 3.75,
-    "PKR": 278.0,
-    "INR": 83.0,
-    "CAD": 1.36,
-    "AUD": 1.52,
-}
-
-
 def currency_for_country(country_code: str | None) -> str:
-    if not country_code:
-        return "USD"
-    return COUNTRY_CURRENCY.get(country_code.upper().strip(), "USD")
-
-
-def convert_amount(
-    amount: float,
-    from_currency: str,
-    to_currency: str,
-) -> Optional[float]:
-    """Convert amount between currencies using USD as pivot."""
-    if amount is None:
-        return None
-    src = (from_currency or "USD").upper().strip()
-    dst = (to_currency or "USD").upper().strip()
-    if src == dst:
-        return round(float(amount), 2)
-    rate_src = USD_RATES.get(src)
-    rate_dst = USD_RATES.get(dst)
-    if not rate_src or not rate_dst:
-        return round(float(amount), 2)
-    usd = float(amount) / rate_src
-    return round(usd * rate_dst, 2)
+    """Best guess at a store's currency from its country, or "" if unknown."""
+    return COUNTRY_CURRENCY.get(str(country_code or "").upper().strip(), "")
 
 
 def list_display_countries() -> list[dict[str, str]]:

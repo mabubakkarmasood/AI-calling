@@ -7,7 +7,7 @@ from app.database import Base
 
 
 class FeatureModuleProperty(Base):
-    """One row per feature key from the platform catalog (Calling → outbound_calling, etc.)."""
+    """One row per feature key from the platform catalog (Calling -> outbound_calling, etc.)."""
     __tablename__ = "feature_module_properties"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

@@ -130,6 +130,28 @@ function couponAppliedSummaryLine(
   return `"${result.promo_name ?? 'Code'}" applied`;
 }
 
+function packagePromotionIdForCheckout(
+  plan: PlanDisplay,
+  couponResult: PromoValidationResult | null,
+): string | undefined {
+  if (
+    couponResult?.valid &&
+    couponResult.promo_kind === 'package_promotion' &&
+    couponResult.package_promotion_id
+  ) {
+    return couponResult.package_promotion_id;
+  }
+  if (couponResult?.valid && couponResult.promo_kind === 'admin_coupon') {
+    return undefined;
+  }
+  const promos = plan.promotions;
+  if (Array.isArray(promos) && promos.length > 0) {
+    const id = promos[0]?.id;
+    if (typeof id === 'string' && id.trim()) return id.trim();
+  }
+  return undefined;
+}
+
 /** Developer / QA only — activate package without Stripe (BILLING_BYPASS_EMAILS). */
 function DevBypassCheckout({
   plan,
@@ -155,11 +177,15 @@ function DevBypassCheckout({
   const [couponResult, setCouponResult] = useState<PromoValidationResult | null>(null);
 
   const baseMonthly = monthlyForCheckoutPlan(plan, billingPeriod);
+  const listMonthly = listMonthlyForCheckoutPlan(plan, billingPeriod);
   const pricePerMonth = couponResult?.valid
     ? couponResult.effective_price ?? baseMonthly
     : baseMonthly;
   const totalDue = pricePerMonth * billingPeriod;
-  const subtotal = baseMonthly * billingPeriod;
+  const subtotalListCycle = listMonthly * billingPeriod;
+  const afterPackagePromoCycle = baseMonthly * billingPeriod;
+  const promoPerMonth = Math.max(0, listMonthly - baseMonthly);
+  const promotionCycleAmount = promoPerMonth * billingPeriod;
   const discount = couponDiscountOffTerm(couponResult, billingPeriod);
 
   useEffect(() => {
@@ -245,12 +271,7 @@ function DevBypassCheckout({
       // Match Stripe checkout path: send code whenever non-empty so backend applies without requiring "Apply" first.
       const pc = couponCode.trim();
       if (pc) payload.promo_code = pc;
-      const pkgPid =
-        couponResult?.valid &&
-        couponResult.promo_kind === 'package_promotion' &&
-        couponResult.package_promotion_id
-          ? couponResult.package_promotion_id
-          : undefined;
+      const pkgPid = packagePromotionIdForCheckout(plan, couponResult);
       if (pkgPid) (payload as { package_promotion_id?: string }).package_promotion_id = pkgPid;
       const { data: subData } = await billingApi.subscribe(payload);
       if (subData.status === 'active') {
@@ -372,7 +393,7 @@ function DevBypassCheckout({
                   <div className="mt-2 flex items-start gap-1.5 rounded-md bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200/80 dark:border-emerald-700/50 px-2 py-1.5">
                     <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
                     <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-300 leading-snug">
-                      &quot;{couponResult.promo_name}&quot; — {couponAppliedSummaryLine(couponResult, billingPeriod, subtotal)}
+                      &quot;{couponResult.promo_name}&quot; — {couponAppliedSummaryLine(couponResult, billingPeriod, afterPackagePromoCycle)}
                     </span>
                   </div>
                 )}
@@ -384,13 +405,25 @@ function DevBypassCheckout({
 
             <div className="rounded-xl border border-indigo-200/50 dark:border-indigo-800/40 bg-gradient-to-br from-indigo-50/50 to-white dark:from-indigo-950/40 dark:to-gray-800 shadow-sm p-3.5 space-y-1.5 ring-1 ring-indigo-100/60 dark:ring-indigo-900/30">
               <div className="flex justify-between text-xs text-gray-600 dark:text-gray-300">
-                <span className="min-w-0 pr-2">Subtotal ({billingPeriod} mo × ${baseMonthly.toFixed(2)})</span>
-                <span className="font-medium shrink-0">${subtotal.toFixed(2)}</span>
+                <span className="min-w-0 pr-2">List subtotal ({billingPeriod} mo × ${listMonthly.toFixed(2)})</span>
+                <span className="font-medium shrink-0">${subtotalListCycle.toFixed(2)}</span>
               </div>
-              {discount > 0 && (
+              {promotionCycleAmount > 0.005 && (
                 <div className="flex justify-between text-xs text-emerald-600 dark:text-emerald-400">
+                  <span>Package promotion</span>
+                  <span className="font-medium">−${promotionCycleAmount.toFixed(2)}</span>
+                </div>
+              )}
+              {promotionCycleAmount > 0.005 && (
+                <div className="flex justify-between text-xs text-gray-600 dark:text-gray-300">
+                  <span>After package promo</span>
+                  <span className="font-medium shrink-0">${afterPackagePromoCycle.toFixed(2)}</span>
+                </div>
+              )}
+              {discount > 0 && (
+                <div className="flex justify-between text-xs text-rose-600 dark:text-rose-400">
                   <span>Coupon discount</span>
-                  <span className="font-medium">-${discount.toFixed(2)}</span>
+                  <span className="font-medium">−${discount.toFixed(2)}</span>
                 </div>
               )}
               <div className="border-t border-gray-200/90 dark:border-gray-700 pt-2 flex justify-between items-baseline gap-2">
@@ -521,8 +554,6 @@ function HostedStripeCheckout({
     billingPeriod != null && couponResult?.valid
       ? couponDiscountOffTerm(couponResult, billingPeriod)
       : 0;
-  const couponPerMonthOff =
-    billingPeriod != null && couponCycleAmount > 0 ? couponCycleAmount / billingPeriod : 0;
   const showCouponInTotals = billingPeriod != null && couponResult?.valid;
 
   useEffect(() => {
@@ -600,12 +631,7 @@ function HostedStripeCheckout({
     }
     setRedirecting(true);
     try {
-      const pkgPid =
-        couponResult?.valid &&
-        couponResult.promo_kind === 'package_promotion' &&
-        couponResult.package_promotion_id
-          ? couponResult.package_promotion_id
-          : undefined;
+      const pkgPid = packagePromotionIdForCheckout(plan, couponResult);
       const { data } = await billingApi.createCheckout(
         plan.id,
         billingPeriod,
@@ -627,11 +653,7 @@ function HostedStripeCheckout({
         billing_period_months: billingPeriod,
         promo_code_preview: couponCode.trim() || undefined,
         stripe_session_id: stripeSessionId || undefined,
-        ...(couponResult?.valid &&
-        couponResult.promo_kind === 'package_promotion' &&
-        couponResult.package_promotion_id
-          ? { package_promotion_id: couponResult.package_promotion_id }
-          : {}),
+        ...(pkgPid ? { package_promotion_id: pkgPid } : {}),
       });
       window.location.href = url;
     } catch (err: unknown) {
@@ -808,9 +830,7 @@ function HostedStripeCheckout({
                             {afterPackagePromoCycle.toFixed(2)})
                           </>
                         ) : couponCycleAmount > 0.005 ? (
-                          <>
-                            −${couponPerMonthOff.toFixed(2)}/mo × {billingPeriod} mo beyond the package rate
-                          </>
+                          <>${couponCycleAmount.toFixed(2)} off this order total (after package promotions)</>
                         ) : (
                           <>No extra discount vs the package rate for this term; code is still sent to Stripe.</>
                         )}

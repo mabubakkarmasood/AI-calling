@@ -38,12 +38,16 @@ class DocumentService:
             # Store in knowledge base
             kb = KnowledgeBaseService()
             kb_type = getattr(doc, "knowledge_base_type", None) or "calling"
+            chat_project_id = str(doc.chat_project_id) if getattr(doc, "chat_project_id", None) else None
+            product_project_id = str(doc.product_project_id) if getattr(doc, "product_project_id", None) else None
             kb.store_document_chunks(
                 tenant_id=tenant_id,
                 document_id=document_id,
                 chunks=chunks,
                 source=doc.original_filename,
                 knowledge_base_type=kb_type,
+                chat_project_id=chat_project_id if kb_type == "chat_support" else None,
+                product_project_id=product_project_id if kb_type == "ecommerce" else None,
             )
 
             # Update document status

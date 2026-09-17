@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ClipboardList, Eye, Search } from 'lucide-react';
 import { adminApi } from '../../services/api';
+import AdminPagination from '../../components/admin/AdminPagination';
 import toast from 'react-hot-toast';
 
 interface UsageLogRow {
@@ -111,7 +112,7 @@ export default function AdminUsageLog() {
           </p>
         </div>
         <span className="text-sm text-gray-500 shrink-0">
-          {total === 0 ? '0' : `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)}`} of {total}
+          {total.toLocaleString()} order{total === 1 ? '' : 's'}
         </span>
       </div>
 
@@ -127,6 +128,18 @@ export default function AdminUsageLog() {
       </div>
 
       <div className="bg-white dark:bg-gray-800/80 rounded-2xl border border-gray-200/60 dark:border-gray-700/60 shadow-sm overflow-x-auto">
+        {!loading && total > 0 && (
+          <div className="px-4 pt-4">
+            <AdminPagination
+              page={page}
+              totalPages={totalPages}
+              total={total}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              loading={loading}
+            />
+          </div>
+        )}
         {loading ? (
           <div className="flex items-center justify-center h-48">
             <div className="w-6 h-6 border-2 border-amber-500/30 border-t-amber-500 rounded-full animate-spin" />
@@ -193,30 +206,6 @@ export default function AdminUsageLog() {
           <p className="text-center text-gray-500 py-12 text-sm">No rows match this search.</p>
         )}
       </div>
-
-      {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-3 text-sm">
-          <button
-            type="button"
-            disabled={page <= 1}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            className="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-600 disabled:opacity-40"
-          >
-            Previous
-          </button>
-          <span className="text-gray-600 dark:text-gray-400">
-            Page {page} / {totalPages}
-          </span>
-          <button
-            type="button"
-            disabled={page >= totalPages}
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            className="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-600 disabled:opacity-40"
-          >
-            Next
-          </button>
-        </div>
-      )}
     </div>
   );
 }

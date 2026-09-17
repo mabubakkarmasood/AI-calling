@@ -58,6 +58,12 @@ class Settings(BaseSettings):
 
     # Database
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/ai_calling"
+    # Per-process pool. Total connections = (uvicorn workers + celery workers)
+    # x (DB_POOL_SIZE + DB_MAX_OVERFLOW); keep it under Postgres max_connections.
+    DB_POOL_SIZE: int = 10
+    DB_MAX_OVERFLOW: int = 20
+    DB_POOL_TIMEOUT: int = 30
+    DB_STATEMENT_TIMEOUT: str = "30s"
 
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
@@ -73,7 +79,7 @@ class Settings(BaseSettings):
     OPENAI_RATE_LIMIT_PER_MINUTE: int = 50  # Adjust based on your OpenAI tier
     OPENAI_RATE_LIMIT_PER_DAY: int = 10000  # Adjust based on your OpenAI tier
 
-    # Live call capacity (Part 1 — backpressure). Counts concurrent AI-bridged media streams.
+    # Live call capacity (Part 1 - backpressure). Counts concurrent AI-bridged media streams.
     # 0 = unlimited for that dimension. Requires Redis for accurate counts across multiple workers.
     MAX_CONCURRENT_LIVE_CALLS_GLOBAL: int = 0
     MAX_CONCURRENT_LIVE_CALLS_PER_TENANT: int = 0
@@ -84,10 +90,22 @@ class Settings(BaseSettings):
 
     # OpenAI
     OPENAI_API_KEY: str = ""
+    CHAT_ANALYZE_MODEL: str = "gpt-4.1"
+    CHAT_REPLY_MODEL: str = "gpt-4.1"
+    # Never let a hung OpenAI call hold a request thread open indefinitely.
+    OPENAI_TIMEOUT_SECONDS: float = 30.0
+    OPENAI_MAX_RETRIES: int = 2
+
+    # Store defaults - overridable per deployment, never assume one market
+    DEFAULT_STORE_TIMEZONE: str = "UTC"
+    DEFAULT_STORE_CURRENCY: str = "USD"
+    DEFAULT_STORE_LANGUAGE: str = ""  # "" = reply in the customer's language
 
     # Twilio
     TWILIO_ACCOUNT_SID: str = ""
     TWILIO_AUTH_TOKEN: str = ""
+    # Local development only: accept provider webhooks that carry no signature.
+    ALLOW_UNSIGNED_WEBHOOKS: bool = False
 
     # Google OAuth2
     GOOGLE_CLIENT_ID: str = ""
@@ -128,13 +146,17 @@ class Settings(BaseSettings):
         return s
     # Comma-separated login emails that may assign any package without Stripe (dev / QA only).
     BILLING_BYPASS_EMAILS: str = ""
+    # Email-list overrides (BILLING_BYPASS_EMAILS, FULL_PLATFORM_ACCESS_EMAILS) are
+    # ignored unless this is explicitly enabled. Grant real access through the
+    # admin panel or users.full_platform_access instead.
+    ALLOW_EMAIL_ACCESS_OVERRIDES: bool = False
 
     # Frontend
     FRONTEND_URL: str = "http://localhost:5173"
     CORS_EXTRA_ORIGINS: str = ""  # Comma-separated extra origins (deprecated: use CORS_ALLOWED_ORIGINS)
     # CORS: comma-separated list. If set, used as the full list. If empty, uses FRONTEND_URL + common dev origins + CORS_EXTRA_ORIGINS
     CORS_ALLOWED_ORIGINS: str = ""
-    # Optional regex (e.g. https://.+[.]trycloudflare[.]com — use [.] not \\. in .env for Docker) for quick-tunnel frontends.
+    # Optional regex (e.g. https://.+[.]trycloudflare[.]com - use [.] not \\. in .env for Docker) for quick-tunnel frontends.
     CORS_ALLOW_ORIGIN_REGEX: str = ""
 
     # Encryption key for storing Google tokens
@@ -142,6 +164,14 @@ class Settings(BaseSettings):
 
     # Webhook
     WEBHOOK_BASE_URL: str = "http://localhost:8000"
+    # Meta WhatsApp webhook verify token (hub.verify_token). Set in Meta Developer -> WhatsApp -> Configuration.
+    WHATSAPP_WEBHOOK_VERIFY_TOKEN: str = ""
+    # Meta App Secret used to verify X-Hub-Signature-256 on inbound webhooks.
+    # Strongly recommended: without it anyone can POST fake inbound messages.
+    WHATSAPP_APP_SECRET: str = ""
+    # Approved Meta template for embed website "Start on WhatsApp" (business-initiated first message).
+    WHATSAPP_EMBED_WELCOME_TEMPLATE: str = ""
+    WHATSAPP_EMBED_WELCOME_TEMPLATE_LANGUAGE: str = "en"
 
     @model_validator(mode="after")
     def _validate_settings(self):
@@ -162,9 +192,9 @@ class Settings(BaseSettings):
         }
         if not self.DEBUG:
             if self.SECRET_KEY in _insecure_defaults:
-                _boot_logger.critical("SECRET_KEY is using an insecure default — rotate it immediately.")
+                _boot_logger.critical("SECRET_KEY is using an insecure default - rotate it immediately.")
             if self.ENCRYPTION_KEY in _insecure_defaults:
-                _boot_logger.critical("ENCRYPTION_KEY is using an insecure default — rotate it immediately.")
+                _boot_logger.critical("ENCRYPTION_KEY is using an insecure default - rotate it immediately.")
 
         required_at_boot = {
             "DATABASE_URL": self.DATABASE_URL,
@@ -189,7 +219,7 @@ class Settings(BaseSettings):
                 _boot_logger.error(
                     "STRIPE_PUBLISHABLE_KEY and STRIPE_SECRET_KEY do not look like a matching pair "
                     "(same Stripe account, same mode test/live). "
-                    "Copy both from Developers → API keys in one dashboard; Stripe.js will return 401 on confirm until fixed."
+                    "Copy both from Developers -> API keys in one dashboard; Stripe.js will return 401 on confirm until fixed."
                 )
 
         return self
@@ -208,7 +238,7 @@ class Settings(BaseSettings):
     SMTP_FROM: str = ""  # From email address (defaults to SMTP_USER if not set)
 
     # SendGrid API (uses HTTPS, avoids SMTP port blocking on cloud VMs)
-    SENDGRID_API_KEY: str = ""  # Create at sendgrid.com → Settings → API Keys
+    SENDGRID_API_KEY: str = ""  # Create at sendgrid.com -> Settings -> API Keys
     SENDGRID_FROM_EMAIL: str = ""  # Verified sender, e.g. noreply@yourdomain.com
 
     # Gmail API (uses HTTPS, avoids SMTP port blocking)

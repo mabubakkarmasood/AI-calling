@@ -1,12 +1,16 @@
 import { labelForBillingUnit, labelForBillingUnitContext } from './featureModuleUnits';
 import { getLimitUnits, getPriceUnits, getTemplateBillingUnits } from './moduleCategoryConfig';
+import { filterBillingOptionsNoFlat, unitPriceFromGridPrice } from './billingGridHelpers';
 import { roundUsd } from './providerPricing';
 
 export type BillingOptionRow = {
   id: string;
   unit: string;
   label: string;
+  /** Grid "Price" — amount for `price_for` units (not always per single unit). */
   price_usd: number;
+  /** Grid "Price for" — how many units the Price column applies to (default 1). */
+  price_for: number;
   data_limit: number | null;
   data_limit_unit: string | null;
   enabled: boolean;
@@ -86,6 +90,10 @@ function parseStoredOptions(
           ? o.label
           : labelForBillingUnitContext(unit, category, featureKey),
       price_usd: typeof o.price_usd === 'number' ? o.price_usd : Number(o.price_usd) || 0,
+      price_for:
+        o.price_for === null || o.price_for === undefined || o.price_for === ''
+          ? 1
+          : Math.max(1, Math.floor(Number(o.price_for) || 1)),
       data_limit:
         o.data_limit === null || o.data_limit === undefined || o.data_limit === ''
           ? null
@@ -125,7 +133,7 @@ export function buildBillingOptionsFromRow(row: ModuleRowBilling, category: stri
   const stored = parseStoredOptions(row.extra_metadata ?? undefined, category, row.feature_key);
   if (stored) {
     const template = getTemplateBillingUnits(category, row.feature_key);
-    const byUnit = new Map(stored.map((s) => [s.unit, s]));
+    const byUnit = new Map(filterBillingOptionsNoFlat(stored).map((s) => [s.unit, s]));
     return template.map((unit) => {
       const existing = byUnit.get(unit);
       if (existing) {
@@ -136,6 +144,7 @@ export function buildBillingOptionsFromRow(row: ModuleRowBilling, category: stri
           id: optionId(row.feature_key, unit),
           label: labelForBillingUnitContext(unit, category, row.feature_key),
           enabled: true,
+          price_for: existing.price_for > 0 ? existing.price_for : 1,
           data_limit_unit: limU,
         };
       }
@@ -144,6 +153,7 @@ export function buildBillingOptionsFromRow(row: ModuleRowBilling, category: stri
         unit,
         label: labelForBillingUnitContext(unit, category, row.feature_key),
         price_usd: 0,
+        price_for: 1,
         data_limit: null,
         data_limit_unit: null,
         enabled: true,
@@ -174,6 +184,7 @@ export function buildBillingOptionsFromRow(row: ModuleRowBilling, category: stri
       unit,
       label: labelForBillingUnitContext(unit, category, row.feature_key),
       price_usd: price,
+      price_for: 1,
       data_limit: dl,
       data_limit_unit: limU,
       enabled: true,
@@ -205,12 +216,20 @@ export function findBillingOption(
 export function getEnabledPackageOptions(
   row: ModuleRowBilling,
   category: string,
-): { value: string; label: string; price_usd: number; data_limit: number | null; data_limit_unit: string | null }[] {
+): {
+  value: string;
+  label: string;
+  price_usd: number;
+  price_for: number;
+  data_limit: number | null;
+  data_limit_unit: string | null;
+}[] {
   const opts = buildBillingOptionsFromRow(row, category);
   return opts.map((o) => ({
     value: o.unit,
     label: labelForBillingUnitContext(o.unit, category, row.feature_key),
     price_usd: o.price_usd,
+    price_for: o.price_for > 0 ? o.price_for : 1,
     data_limit: o.data_limit,
     data_limit_unit: resolvedLimitUnitForOption(o.unit, category, o.data_limit, o.data_limit_unit, row.feature_key),
   }));
@@ -229,7 +248,7 @@ export function getLinePriceAndLimitForRow(
   const opt = findBillingOption(row, unit, category);
   if (opt) {
     return {
-      line_price: roundUsd(opt.price_usd, 4),
+      line_price: unitPriceFromGridPrice(opt.price_usd, opt.price_for),
       data_limit: opt.data_limit,
       data_limit_unit: resolvedLimitUnitForOption(unit, category, opt.data_limit, opt.data_limit_unit, row.feature_key),
     };
@@ -251,11 +270,12 @@ export function applyBillingDraftToRow(
   const individualOpt = draft.options.find((o) => o.unit === 'individual');
   const enabledUnits = draft.options.map((o) => o.unit);
 
-  const billing_options = draft.options.map((o) => ({
+  const billing_options = filterBillingOptionsNoFlat(draft.options).map((o) => ({
     id: o.id || optionId(row.feature_key, o.unit),
     unit: o.unit,
     label: labelForBillingUnitContext(o.unit, category, row.feature_key),
     price_usd: o.price_usd,
+    price_for: o.price_for > 0 ? o.price_for : 1,
     data_limit: o.data_limit,
     data_limit_unit: resolvedLimitUnitForOption(o.unit, category, o.data_limit, o.data_limit_unit, row.feature_key),
     enabled: true,

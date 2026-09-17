@@ -32,7 +32,7 @@ class PackagePromotionCreate(BaseModel):
     starts_at: datetime
     ends_at: datetime
     is_active: bool = True
-    # % off the package list price (0–100). Example: list $100, 50% → sale $50.
+    # % off the package list price (0-100). Example: list $100, 50% -> sale $50.
     discount_mode: Optional[str] = None  # "percent" | "amount"
     discount_amount_monthly: Optional[float] = Field(None, ge=0)
     discount_amount_annually: Optional[float] = Field(None, ge=0)
@@ -42,7 +42,7 @@ class PackagePromotionCreate(BaseModel):
     promo_price_monthly: Optional[float] = None
     promo_price_annually: Optional[float] = None
     max_redemptions: Optional[int] = Field(None, ge=1)
-    # Keys "1","3","9","12" → {"mode":"percent"|"amount","value":float}. Overrides flat discount_* when set.
+    # Keys "1","3","9","12" -> {"mode":"percent"|"amount","value":float}. Overrides flat discount_* when set.
     period_discounts: Optional[Dict[str, Any]] = None
 
 

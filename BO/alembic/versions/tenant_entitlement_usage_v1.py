@@ -1,4 +1,4 @@
-"""tenant_entitlement_usage — usage counters per subscription entitlement (3-month blocks)."""
+"""tenant_entitlement_usage - usage counters per subscription entitlement (3-month blocks)."""
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB, UUID
