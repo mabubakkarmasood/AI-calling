@@ -24,7 +24,12 @@ def _cost_rates(db: Session):
     twilio_in = cfg.twilio.inbound_usd_per_minute
     openai_1k = cfg.openai.cost_per_1k_tokens
     openai_per_min = openai_wholesale_usd_per_minute(cfg.openai)
-    return twilio_out, twilio_in, openai_1k, openai_per_min
+    el_per_min = (
+        cfg.elevenlabs.wholesale_usd_per_minute()
+        if cfg.elevenlabs.enabled_globally
+        else 0.0
+    )
+    return twilio_out, twilio_in, openai_1k, openai_per_min, el_per_min, cfg.elevenlabs
 
 
 def _period_filter(period: str):
@@ -47,7 +52,7 @@ def cost_summary(
     db: Session = Depends(get_db),
 ):
     since = _period_filter(period)
-    twilio_out, twilio_in, openai_1k, openai_per_min = _cost_rates(db)
+    twilio_out, twilio_in, openai_1k, openai_per_min, el_per_min, el_cfg = _cost_rates(db)
     twilio_rate = (twilio_out + twilio_in) / 2.0
 
     # Twilio: sum of actual call costs + estimated from duration
@@ -76,8 +81,10 @@ def cost_summary(
     openai_llm_cost = round(float(total_tokens) / 1000 * openai_1k, 4)
     openai_stt_cost = round(float(total_duration_sec) / 60 * openai_per_min, 4)
     openai_cost = openai_llm_cost + openai_stt_cost
+    duration_min = float(total_duration_sec) / 60
+    elevenlabs_tts_cost = round(duration_min * el_per_min, 4) if el_per_min > 0 else 0.0
 
-    total_cost = round(twilio_cost + openai_cost, 4)
+    total_cost = round(twilio_cost + openai_cost + elevenlabs_tts_cost, 4)
 
     return {
         "period": period,
@@ -97,6 +104,14 @@ def cost_summary(
                 "stt_transcription": round(openai_stt_cost, 4),
                 "per_1k_tokens_rate": openai_1k,
                 "stt_per_minute_rate": openai_per_min,
+            },
+            "elevenlabs": {
+                "total": round(elevenlabs_tts_cost, 4),
+                "tts_voice": round(elevenlabs_tts_cost, 4),
+                "per_minute_rate": el_per_min,
+                "per_1k_characters_rate": el_cfg.usd_per_1k_characters,
+                "estimated_characters_per_minute": el_cfg.estimated_characters_per_minute,
+                "enabled_globally": el_cfg.enabled_globally,
             },
             "total": total_cost,
         },
@@ -118,7 +133,7 @@ def cost_by_tenant(
 ):
     since = _period_filter(period)
     month_year = since.strftime("%Y-%m")
-    twilio_out, _, openai_1k, openai_per_min = _cost_rates(db)
+    twilio_out, _, openai_1k, openai_per_min, el_per_min, _ = _cost_rates(db)
 
     tenants = db.query(Tenant).filter(Tenant.is_active == True).all()
     result = []
@@ -139,8 +154,10 @@ def cost_by_tenant(
         tokens = usage.tokens_used if usage else 0
 
         twilio = float(actual_cost) if float(actual_cost) > 0 else round(float(duration_sec) / 60 * twilio_out, 4)
-        openai = round(float(tokens) / 1000 * openai_1k + float(duration_sec) / 60 * openai_per_min, 4)
-        total = round(twilio + openai, 4)
+        dur_min = float(duration_sec) / 60
+        openai = round(float(tokens) / 1000 * openai_1k + dur_min * openai_per_min, 4)
+        elevenlabs = round(dur_min * el_per_min, 4) if el_per_min > 0 else 0.0
+        total = round(twilio + openai + elevenlabs, 4)
 
         if call_count == 0 and tokens == 0:
             continue
@@ -153,6 +170,7 @@ def cost_by_tenant(
             "tokens_used": tokens,
             "twilio_cost": twilio,
             "openai_cost": openai,
+            "elevenlabs_cost": elevenlabs,
             "total_cost": total,
         })
     result.sort(key=lambda x: x["total_cost"], reverse=True)
@@ -166,7 +184,7 @@ def cost_daily(
     db: Session = Depends(get_db),
 ):
     since = datetime.utcnow() - timedelta(days=days)
-    twilio_out, _, _, openai_per_min = _cost_rates(db)
+    twilio_out, _, _, openai_per_min, el_per_min, _ = _cost_rates(db)
     rows = db.query(
         cast(Call.created_at, Date).label("day"),
         func.count(Call.id).label("call_count"),
@@ -180,12 +198,14 @@ def cost_daily(
         actual = float(r.actual_cost or 0)
         twilio = actual if actual > 0 else round(duration_sec / 60 * twilio_out, 4)
         stt = round(duration_sec / 60 * openai_per_min, 4)
+        el = round(duration_sec / 60 * el_per_min, 4) if el_per_min > 0 else 0.0
         result.append({
             "date": r.day.isoformat() if r.day else "",
             "call_count": r.call_count,
             "duration_minutes": round(duration_sec / 60, 2),
             "twilio_cost": twilio,
             "openai_stt_cost": stt,
-            "total_cost": round(twilio + stt, 4),
+            "elevenlabs_tts_cost": el,
+            "total_cost": round(twilio + stt + el, 4),
         })
     return result

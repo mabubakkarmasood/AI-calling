@@ -17,6 +17,7 @@ class IVROption(BaseModel):
     digit: str
     label: str
     prompt_type: str = "general"
+    action: str = "ai_route"  # ai_route | live_agent
 
 
 class InboundConfigUpdate(BaseModel):
@@ -26,6 +27,9 @@ class InboundConfigUpdate(BaseModel):
     inbound_prompt: Optional[str] = None
     inbound_ivr_options: Optional[List[IVROption]] = None
     inbound_after_hours_message: Optional[str] = None
+    inbound_live_transfer_enabled: Optional[bool] = None
+    inbound_live_transfer_number: Optional[str] = None
+    inbound_live_transfer_label: Optional[str] = None
 
 
 @router.get("/config")
@@ -41,6 +45,9 @@ async def get_inbound_config(user=Depends(get_current_user), db: Session = Depen
         "inbound_prompt": getattr(tenant, "inbound_prompt", None),
         "inbound_ivr_options": getattr(tenant, "inbound_ivr_options", None),
         "inbound_after_hours_message": getattr(tenant, "inbound_after_hours_message", None),
+        "inbound_live_transfer_enabled": getattr(tenant, "inbound_live_transfer_enabled", False),
+        "inbound_live_transfer_number": getattr(tenant, "inbound_live_transfer_number", None),
+        "inbound_live_transfer_label": getattr(tenant, "inbound_live_transfer_label", None),
         "phone_number": tenant.outbound_phone_number,
     }
 
@@ -66,9 +73,41 @@ async def update_inbound_config(
     if data.inbound_prompt is not None:
         tenant.inbound_prompt = data.inbound_prompt
     if data.inbound_ivr_options is not None:
-        tenant.inbound_ivr_options = [opt.dict() for opt in data.inbound_ivr_options]
+        normalized = []
+        for opt in data.inbound_ivr_options:
+            row = opt.dict()
+            action = (row.get("action") or "ai_route").strip().lower()
+            if action not in ("ai_route", "live_agent"):
+                raise HTTPException(status_code=400, detail="IVR action must be ai_route or live_agent")
+            row["action"] = action
+            if action == "live_agent":
+                row["prompt_type"] = row.get("prompt_type") or "general"
+            normalized.append(row)
+        tenant.inbound_ivr_options = normalized
     if data.inbound_after_hours_message is not None:
         tenant.inbound_after_hours_message = data.inbound_after_hours_message
+    if data.inbound_live_transfer_enabled is not None:
+        tenant.inbound_live_transfer_enabled = data.inbound_live_transfer_enabled
+    if data.inbound_live_transfer_number is not None:
+        raw = (data.inbound_live_transfer_number or "").strip()
+        if raw:
+            from app.utils.phone import normalize_phone_e164
+
+            norm = normalize_phone_e164(raw)
+            if not norm:
+                raise HTTPException(status_code=400, detail="Invalid live transfer phone number")
+            tenant.inbound_live_transfer_number = norm
+        else:
+            tenant.inbound_live_transfer_number = None
+    if data.inbound_live_transfer_label is not None:
+        label = (data.inbound_live_transfer_label or "").strip()
+        tenant.inbound_live_transfer_label = label or None
+
+    if tenant.inbound_live_transfer_enabled and not (tenant.inbound_live_transfer_number or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Live transfer number is required when hot transfer is enabled",
+        )
 
     db.commit()
     db.refresh(tenant)

@@ -65,6 +65,7 @@ class PlanUpdate(BaseModel):
     feature_limits: Optional[Dict[str, Any]] = None
     builder_line_items: Optional[List[Dict[str, Any]]] = None
     is_active: Optional[bool] = None
+    show_on_website: Optional[bool] = None
     sort_order: Optional[int] = None
 
 
@@ -90,6 +91,7 @@ def _plan_dict(p: Plan, db: Session) -> dict:
             "feature_limits": p.feature_limits or {},
             "builder_line_items": p.builder_line_items or [],
             "is_active": p.is_active,
+            "show_on_website": bool(getattr(p, "show_on_website", False)),
             "sort_order": p.sort_order,
         }
     )
@@ -192,9 +194,10 @@ def update_plan(
     plan.max_calls_per_month = mc
     plan.max_documents = md
     db.commit()
+    db.refresh(plan)
     log_admin_action(db, admin.id, admin.email, "plan.update", "plan", str(plan_id),
                      changes, request.client.host if request.client else None)
-    return {"status": "ok"}
+    return _plan_dict(plan, db)
 
 
 @router.delete("/{plan_id}")

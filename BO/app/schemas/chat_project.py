@@ -33,6 +33,7 @@ class ChatProjectUpdate(BaseModel):
     whatsapp_image_enabled: Optional[bool] = None
     whatsapp_voice_in_enabled: Optional[bool] = None
     company_domain: Optional[str] = Field(None, min_length=4, max_length=512)
+    live_agent_available: Optional[bool] = None
 
 
 class ChatProjectResponse(BaseModel):
@@ -56,6 +57,7 @@ class ChatProjectResponse(BaseModel):
     whatsapp_configured: bool = False
     whatsapp_image_enabled: bool = True
     whatsapp_voice_in_enabled: bool = True
+    live_agent_available: bool = True
     document_count: int = 0
     staff_unread_count: int = 0
     pending_handoffs: int = 0

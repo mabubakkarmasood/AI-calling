@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.models.tenant import Tenant
 from app.models.call import Call
 from app.models.lead import Lead
-from app.utils.encryption import decrypt_data
+from app.services.google_oauth_credentials import get_google_credentials_by_tenant_id
 from app.utils.prompts import MEETING_CONFIRMATION_EMAIL
 
 logger = logging.getLogger(__name__)
@@ -24,19 +24,7 @@ logger = logging.getLogger(__name__)
 class GmailService:
     def _get_credentials(self, tenant_id: str, db: Session) -> Optional[Credentials]:
         """Get Google credentials from the tenant's connected account (Integrations)."""
-        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
-        if not tenant or not tenant.google_credentials_encrypted:
-            return None
-
-        creds_data = decrypt_data(tenant.google_credentials_encrypted)
-        return Credentials(
-            token=creds_data.get("token"),
-            refresh_token=creds_data.get("refresh_token"),
-            token_uri=creds_data.get("token_uri", "https://oauth2.googleapis.com/token"),
-            client_id=creds_data.get("client_id"),
-            client_secret=creds_data.get("client_secret"),
-            scopes=creds_data.get("scopes"),
-        )
+        return get_google_credentials_by_tenant_id(tenant_id, db)
 
     def _get_service(self, tenant_id: str, db: Session):
         """Get Gmail API service."""
@@ -68,22 +56,31 @@ class GmailService:
             meeting_notes=call.meeting_notes or "Details to be discussed",
         )
 
-        # Create email message
+        service = self._get_service(str(call.tenant_id), db)
+        sender = None
+        try:
+            sender = service.users().getProfile(userId="me").execute().get("emailAddress")
+        except Exception as profile_err:
+            logger.debug("Could not read Gmail profile for From header: %s", profile_err)
+
         message = MIMEMultipart()
+        if sender:
+            message["from"] = sender
         message["to"] = lead.email
         message["subject"] = f"Meeting Confirmation - {tenant.name}"
         message.attach(MIMEText(email_body, "plain"))
-
-        # Encode message
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
 
-        service = self._get_service(str(call.tenant_id), db)
         sent = service.users().messages().send(
             userId="me",
             body={"raw": raw},
         ).execute()
 
-        logger.info(f"Sent meeting confirmation email to {lead.email} (message id: {sent.get('id')})")
+        logger.info(
+            "Sent meeting confirmation email to %s (message id: %s)",
+            lead.email,
+            sent.get("id"),
+        )
         return sent
 
     async def send_custom_email(

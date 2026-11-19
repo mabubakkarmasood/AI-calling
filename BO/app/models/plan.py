@@ -1,13 +1,14 @@
 """Billing plans - admin-managed, replaces hardcoded PLANS."""
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, DateTime, Integer, Float, Boolean
+from sqlalchemy import Column, String, DateTime, Integer, Float, Boolean, Index
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from app.database import Base
 
 
 class Plan(Base):
     __tablename__ = "plans"
+    __table_args__ = (Index("ix_plans_show_on_website", "show_on_website"),)
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     slug = Column(String(50), unique=True, nullable=False, index=True)
@@ -26,6 +27,7 @@ class Plan(Base):
     # Per billing period (1,3,9,12): optional price/discount - see admin plan API
     billing_period_pricing = Column(JSONB, nullable=True)
     is_active = Column(Boolean, default=True)
+    show_on_website = Column(Boolean, default=False, nullable=False)
     sort_order = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

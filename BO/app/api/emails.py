@@ -15,6 +15,7 @@ from app.models.call import Call
 from app.models.lead import Lead
 from app.models.tenant import Tenant
 from app.models.list import List as ListModel
+from app.models.user import User
 from app.utils.auth_utils import get_current_user
 from app.utils.tenant_context import get_current_tenant_id
 
@@ -92,6 +93,56 @@ class EmailResponse(BaseModel):
 class GeneratedEmail(BaseModel):
     subject: str
     body: str
+
+
+class TestEmailSettingsRequest(BaseModel):
+    to_email: Optional[str] = None
+
+
+class TestEmailSettingsResponse(BaseModel):
+    ok: bool
+    sent_to: str
+
+
+@router.post("/test-settings", response_model=TestEmailSettingsResponse)
+async def test_email_settings(
+    req: TestEmailSettingsRequest,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Send a test message using Bulk Email provider settings (SMTP, SendGrid, etc.)."""
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    from app.services.tenant_email_service import send_tenant_email, is_email_configured
+    if not is_email_configured(tenant):
+        raise HTTPException(
+            status_code=400,
+            detail="Configure email in Bulk Email: choose provider and set Send from address.",
+        )
+
+    to = (req.to_email or tenant.sending_email or current_user.email or "").strip()
+    if not to or "@" not in to:
+        raise HTTPException(status_code=400, detail="Provide a valid test recipient email.")
+
+    body = (
+        f"This is a test email from {tenant.name} via Advancall Bulk Email settings.\n"
+        "If you received this, outbound mail is configured correctly."
+    )
+    try:
+        await send_tenant_email(
+            tenant,
+            to,
+            f"Advancall test email - {tenant.name}",
+            body,
+            db,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    return TestEmailSettingsResponse(ok=True, sent_to=to)
 
 
 @router.post("/send", response_model=EmailResponse)
@@ -206,14 +257,12 @@ async def bulk_send_email(
     tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
-    if not tenant.google_credentials_encrypted:
+    from app.services.tenant_email_service import send_tenant_email, is_email_configured
+    if not is_email_configured(tenant):
         raise HTTPException(
             status_code=400,
-            detail="Gmail not connected. Go to Integrations and connect Google first.",
+            detail="Configure email in Bulk Email: choose provider (Gmail, SMTP, SendGrid, Brevo) and set Send from address.",
         )
-
-    from app.services.gmail_service import GmailService
-    gmail = GmailService()
 
     # Build lead query
     query = db.query(Lead).filter(

@@ -383,9 +383,9 @@ async def process_inbound_message(
         return
 
     try:
-        from app.services.chat_inbound_handler import process_inbound_chat
+        from app.services.chat_inbound_handler import process_inbound_chat_async
 
-        reply, conv, _handoff = process_inbound_chat(
+        reply, conv, _handoff = await process_inbound_chat_async(
             db,
             tenant,
             project,
@@ -405,6 +405,7 @@ async def process_inbound_message(
         )
         return
     except Exception:
+        logger.exception("WhatsApp inbound chat processing failed sender=%s project=%s", sender, project.id)
         await wa.send_text_message(
             sender,
             "Something went wrong on our side. Please try again or contact us directly.",

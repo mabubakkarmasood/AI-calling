@@ -12,6 +12,7 @@ from app.models.document import Document
 from app.schemas.document import DocumentResponse, DocumentListResponse, KnowledgeBaseQuery, KnowledgeBaseResult
 from app.utils.auth_utils import get_current_user
 from app.utils.tenant_context import get_current_tenant_id
+from app.services.chat_project_kb_profile_service import queue_rebuild_chat_project_kb_profile
 
 router = APIRouter()
 
@@ -230,8 +231,20 @@ def delete_document(
     if os.path.exists(filepath):
         os.remove(filepath)
 
+    chat_pid = doc.chat_project_id
+    kb_type = getattr(doc, "knowledge_base_type", None) or "calling"
     db.delete(doc)
     db.commit()
+
+    if kb_type == "chat_support" and chat_pid:
+        try:
+            queue_rebuild_chat_project_kb_profile(str(chat_pid), str(tenant_id))
+        except Exception as e:
+            logger.warning(
+                "KB profile rebuild queue failed after document delete project=%s: %s",
+                chat_pid,
+                e,
+            )
 
 
 @router.post("/query", response_model=list[KnowledgeBaseResult])

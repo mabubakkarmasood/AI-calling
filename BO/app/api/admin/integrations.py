@@ -248,6 +248,10 @@ def integration_health(
     checks = {
         "twilio": {"configured": bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN), "status": "unknown"},
         "openai": {"configured": bool(settings.OPENAI_API_KEY), "status": "unknown"},
+        "elevenlabs": {
+            "configured": bool((settings.ELEVENLABS_API_KEY or "").strip()),
+            "status": "unknown",
+        },
         "stripe": {"configured": bool(settings.STRIPE_SECRET_KEY), "status": "unknown"},
     }
     for key in checks:

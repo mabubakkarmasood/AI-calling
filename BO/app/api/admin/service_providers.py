@@ -55,6 +55,17 @@ SERVICE_PROVIDER_DEFAULTS: List[Tuple[str, str, str, str, List[str]]] = [
         ],
     ),
     (
+        "elevenlabs",
+        "ElevenLabs",
+        "Text-to-speech voices for AI phone calls (when VOICE_TTS_PROVIDER=elevenlabs)",
+        "https://elevenlabs.io",
+        [
+            "elevenlabs_tts",
+            "outbound_calling",
+            "inbound_calling",
+        ],
+    ),
+    (
         "stripe",
         "Stripe",
         "Payments and subscription billing",
@@ -276,13 +287,31 @@ def seed_missing_providers(
     admin: AdminUser = Depends(require_permission("tenants")),
     db: Session = Depends(get_db),
 ):
-    """Insert any provider row from SERVICE_PROVIDER_DEFAULTS whose slug is not yet in the DB."""
-    existing = {p.slug for p in db.query(ServiceProvider).all()}
+    """Insert missing provider rows and refresh metadata/features for known slugs (e.g. ElevenLabs)."""
+    by_slug = {p.slug: p for p in db.query(ServiceProvider).all()}
     max_sort = db.query(func.max(ServiceProvider.sort_order)).scalar()
     next_order = (max_sort + 1) if max_sort is not None else 0
     added = 0
+    updated = 0
     for slug, name, desc, url, feats in SERVICE_PROVIDER_DEFAULTS:
-        if slug in existing:
+        existing = by_slug.get(slug)
+        if existing:
+            changed = False
+            if (existing.name or "") != name:
+                existing.name = name
+                changed = True
+            if desc and (existing.description or "") != desc:
+                existing.description = desc
+                changed = True
+            if url and (existing.website_url or "") != url:
+                existing.website_url = url
+                changed = True
+            merged = list(dict.fromkeys(list(existing.features_served or []) + list(feats or [])))
+            if merged != list(existing.features_served or []):
+                existing.features_served = merged
+                changed = True
+            if changed:
+                updated += 1
             continue
         db.add(
             ServiceProvider(
@@ -297,4 +326,4 @@ def seed_missing_providers(
         next_order += 1
         added += 1
     db.commit()
-    return {"added": added, "total_defaults": len(SERVICE_PROVIDER_DEFAULTS)}
+    return {"added": added, "updated": updated, "total_defaults": len(SERVICE_PROVIDER_DEFAULTS)}

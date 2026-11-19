@@ -154,7 +154,7 @@ def list_tool_schemas() -> list[dict[str, Any]]:
 def _summarize(value: Any, max_len: int = 200) -> str:
     text = str(value) if value is not None else ""
     text = text.replace("\n", " ").strip()
-    return text[:max_len] + ("…" if len(text) > max_len else "")
+    return text[:max_len] + ("..." if len(text) > max_len else "")
 
 
 def _audit_log(
@@ -297,14 +297,45 @@ def _run_client_config(db: Session, arguments: dict[str, Any], ctx: ToolContext)
 
 def _run_handoff(db: Session, arguments: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     from app.models.chat_conversation import ChatConversation
-    from app.services.chat_conversation_service import request_handoff
+    from app.models.chat_project import ChatProject
+    from app.services.chat_live_agent_service import begin_live_agent_contact_flow, live_agent_available
 
     conv_id = uuid.UUID(str(arguments["conversation_id"]))
     conv = db.query(ChatConversation).filter(ChatConversation.id == conv_id).first()
     if not conv or conv.tenant_id != ctx.tenant_id:
         raise ValueError("Conversation not found")
-    request_handoff(db, conv, str(arguments.get("trigger_message") or ""))
-    return {"status": "handoff_pending", "conversation_id": str(conv_id)}
+
+    project_id = ctx.chat_project_id or conv.chat_project_id
+    project = (
+        db.query(ChatProject).filter(ChatProject.id == project_id, ChatProject.tenant_id == ctx.tenant_id).first()
+        if project_id
+        else None
+    )
+    trigger = str(arguments.get("trigger_message") or "")
+    queue_on = bool(project and live_agent_available(project))
+    begin_live_agent_contact_flow(
+        db,
+        conv,
+        trigger_message=trigger,
+        channel=conv.channel or "embed",
+        queue_available=queue_on,
+    )
+    channel = (conv.channel or "embed").strip().lower()
+    if channel == "whatsapp":
+        customer_message = (
+            "Ask the customer to reply in chat with their email address and phone number "
+            "(both required) before handoff completes."
+        )
+    else:
+        customer_message = (
+            "Ask the customer to submit their email and phone in the live agent contact form "
+            "(both fields are required) before handoff completes."
+        )
+    return {
+        "status": "live_agent_contact_pending",
+        "conversation_id": str(conv_id),
+        "customer_message": customer_message,
+    }
 
 
 def _run_catalog_search(db: Session, arguments: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:

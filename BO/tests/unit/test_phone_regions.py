@@ -31,6 +31,13 @@ def test_whatsapp_recipient_is_country_aware():
     assert normalize_whatsapp_recipient("03001234567", "NL") == "313001234567"
 
 
+def test_whatsapp_honors_explicit_plus_not_tenant_country():
+    """+92 must not become +1 when the tenant store country is US."""
+    assert normalize_whatsapp_recipient("+923247441482", "US") == "923247441482"
+    assert normalize_whatsapp_recipient("+92 3247441482", "US") == "923247441482"
+    assert normalize_whatsapp_recipient("+92 03247441482", "US") == "923247441482"
+
+
 def test_country_from_phone_prefers_the_longest_code():
     assert country_code_from_phone("971501234567") == "AE"
     assert country_code_from_phone("923001234567") == "PK"

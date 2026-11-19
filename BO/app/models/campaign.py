@@ -22,6 +22,24 @@ class Campaign(Base):
     schedule_config = Column(JSONB, nullable=True)  # Time windows, days, timezone
     agent_prompt_override = Column(Text, nullable=True)  # Override default agent prompt
     agent_voice_preset = Column(String(50), nullable=True)  # cold_caller, warm_outreach, etc.
+    knowledge_document_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    product_project_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("product_projects.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    catalog_knowledge_document_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     max_calls_per_day = Column(Integer, default=100)
     max_retries = Column(Integer, default=3)
     calls_per_minute = Column(Integer, default=2)

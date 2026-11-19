@@ -40,6 +40,18 @@ DEFAULT_SENDGRID = {
     "monthly_plan_usd": 0.0,
 }
 
+DEFAULT_ELEVENLABS = {
+    "enabled_globally": False,
+    "usd_per_1k_characters": 0.18,
+    "customer_usd_per_1k_characters": 0.36,
+    "estimated_characters_per_minute": 400.0,
+    "default_model_id": "eleven_turbo_v2_5",
+    "default_voice_id": "",
+    "output_format": "ulaw_8000",
+    "fallback_to_openai": True,
+    "preset_voice_map": {},
+}
+
 
 def _parse_nonneg_float(raw: Any, default: float) -> float:
     try:
@@ -171,16 +183,52 @@ class SendGridPricingConfig:
 
 
 @dataclass(frozen=True)
+class ElevenLabsPricingConfig:
+    enabled_globally: bool
+    usd_per_1k_characters: float
+    customer_usd_per_1k_characters: float
+    estimated_characters_per_minute: float
+    default_model_id: str
+    default_voice_id: str
+    output_format: str
+    fallback_to_openai: bool
+    preset_voice_map: dict
+
+    def to_dict(self) -> dict:
+        return {
+            "enabled_globally": self.enabled_globally,
+            "usd_per_1k_characters": self.usd_per_1k_characters,
+            "customer_usd_per_1k_characters": self.customer_usd_per_1k_characters,
+            "estimated_characters_per_minute": self.estimated_characters_per_minute,
+            "default_model_id": self.default_model_id,
+            "default_voice_id": self.default_voice_id,
+            "output_format": self.output_format,
+            "fallback_to_openai": self.fallback_to_openai,
+            "preset_voice_map": dict(self.preset_voice_map or {}),
+        }
+
+    def wholesale_usd_per_minute(self) -> float:
+        chars = max(1.0, float(self.estimated_characters_per_minute))
+        return round(chars / 1000.0 * self.usd_per_1k_characters, 6)
+
+    def customer_usd_per_minute(self) -> float:
+        chars = max(1.0, float(self.estimated_characters_per_minute))
+        return round(chars / 1000.0 * self.customer_usd_per_1k_characters, 6)
+
+
+@dataclass(frozen=True)
 class ProviderPricingConfig:
     twilio: TwilioPricingConfig
     openai: OpenAIPricingConfig
     sendgrid: SendGridPricingConfig
+    elevenlabs: ElevenLabsPricingConfig
 
     def to_dict(self) -> dict:
         return {
             "twilio": self.twilio.to_dict(),
             "openai": self.openai.to_dict(),
             "sendgrid": self.sendgrid.to_dict(),
+            "elevenlabs": self.elevenlabs.to_dict(),
         }
 
 
@@ -286,6 +334,42 @@ def get_cache_token_cost(db: Session) -> int:
     return load_provider_pricing(db).openai.cache_token_cost
 
 
+def parse_elevenlabs_pricing(raw: Any) -> ElevenLabsPricingConfig:
+    d = raw if isinstance(raw, dict) else {}
+    wholesale_1k = _parse_nonneg_float(
+        d.get("usd_per_1k_characters"), DEFAULT_ELEVENLABS["usd_per_1k_characters"]
+    )
+    customer_1k = _parse_nonneg_float(
+        d.get("customer_usd_per_1k_characters"),
+        DEFAULT_ELEVENLABS["customer_usd_per_1k_characters"],
+    )
+    if customer_1k <= 0 and wholesale_1k > 0:
+        customer_1k = wholesale_1k * 2
+    pmap = d.get("preset_voice_map")
+    preset_voice_map: dict = {}
+    if isinstance(pmap, dict):
+        preset_voice_map = {str(k): str(v or "").strip() for k, v in pmap.items()}
+    model_id = str(d.get("default_model_id") or DEFAULT_ELEVENLABS["default_model_id"]).strip()
+    voice_id = str(d.get("default_voice_id") or DEFAULT_ELEVENLABS["default_voice_id"]).strip()
+    out_fmt = str(d.get("output_format") or DEFAULT_ELEVENLABS["output_format"]).strip()
+    return ElevenLabsPricingConfig(
+        enabled_globally=_parse_bool(d.get("enabled_globally"), DEFAULT_ELEVENLABS["enabled_globally"]),
+        usd_per_1k_characters=wholesale_1k,
+        customer_usd_per_1k_characters=customer_1k,
+        estimated_characters_per_minute=_parse_nonneg_float(
+            d.get("estimated_characters_per_minute"),
+            DEFAULT_ELEVENLABS["estimated_characters_per_minute"],
+        ),
+        default_model_id=model_id or DEFAULT_ELEVENLABS["default_model_id"],
+        default_voice_id=voice_id,
+        output_format=out_fmt or "ulaw_8000",
+        fallback_to_openai=_parse_bool(
+            d.get("fallback_to_openai"), DEFAULT_ELEVENLABS["fallback_to_openai"]
+        ),
+        preset_voice_map=preset_voice_map,
+    )
+
+
 def parse_sendgrid_pricing(raw: Any) -> SendGridPricingConfig:
     d = raw if isinstance(raw, dict) else {}
     wholesale = _parse_nonneg_float(d.get("usd_per_email"), DEFAULT_SENDGRID["usd_per_email"])
@@ -309,6 +393,7 @@ def parse_provider_pricing(raw: Any) -> ProviderPricingConfig:
         twilio=parse_twilio_pricing(d.get("twilio")),
         openai=parse_openai_pricing(d.get("openai")),
         sendgrid=parse_sendgrid_pricing(d.get("sendgrid")),
+        elevenlabs=parse_elevenlabs_pricing(d.get("elevenlabs")),
     )
 
 
@@ -331,11 +416,13 @@ def estimate_minutes_cost(
     twilio_usd_per_minute: float,
     openai_usd_per_minute: float,
     sell_usd_per_minute: float,
+    elevenlabs_usd_per_minute: float = 0.0,
 ) -> Dict[str, float]:
     m = max(0.0, float(minutes))
     twilio = round(m * max(0.0, twilio_usd_per_minute), 4)
     openai = round(m * max(0.0, openai_usd_per_minute), 4)
-    combined = round(twilio + openai, 4)
+    elevenlabs = round(m * max(0.0, elevenlabs_usd_per_minute), 4)
+    combined = round(twilio + openai + elevenlabs, 4)
     sell = round(m * max(0.0, sell_usd_per_minute), 4)
     margin = round(sell - combined, 4)
     margin_pct = round((margin / sell * 100.0) if sell > 0 else 0.0, 2)
@@ -343,6 +430,7 @@ def estimate_minutes_cost(
         "minutes": m,
         "twilio_cost_usd": twilio,
         "openai_cost_usd": openai,
+        "elevenlabs_cost_usd": elevenlabs,
         "combined_cost_usd": combined,
         "sell_revenue_usd": sell,
         "margin_usd": margin,

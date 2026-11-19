@@ -361,6 +361,7 @@ _SEED: List[tuple] = [
     ("AI Agents", "agent_customer_support", "Customer Support Agent", "Patient support voice agent for chat and inbound (OpenAI voice: coral)", "per_unit"),
     ("AI Agents", "agent_ecommerce_order_taker", "Ecommerce Order Taker Agent", "Product-focused order-taking voice agent (OpenAI voice: shimmer)", "per_unit"),
     ("Advanced", "custom_voice_preset", "All AI Agents (Legacy bundle)", "Legacy: grants all voice presets - prefer individual AI Agent modules", "per_month"),
+    ("Advanced", "elevenlabs_tts", "ElevenLabs call voices", "Premium TTS on phone calls when platform ElevenLabs is enabled", "per_month"),
     ("Advanced", "white_label", "White Label / Custom Branding", "Remove platform branding and use the client's own brand identity", "per_month"),
 ]
 

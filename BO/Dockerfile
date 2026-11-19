@@ -31,7 +31,6 @@ ENTRYPOINT ["sh", "/app/docker-entrypoint.sh"]
 
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -f http://localhost:8000/ping || exit 1
+# Healthcheck is defined per service in docker-compose (API /ping vs Celery inspect).
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

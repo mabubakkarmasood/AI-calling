@@ -14,6 +14,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _tenant_to_response(tenant: Tenant) -> TenantResponse:
+    base = TenantResponse.model_validate(tenant)
+    return base.model_copy(
+        update={
+            "smtp_password_configured": bool(tenant.smtp_password_encrypted),
+            "sendgrid_api_key_configured": bool(tenant.sendgrid_api_key_encrypted),
+        }
+    )
+
+
 @router.get("/current", response_model=TenantResponse)
 def get_current_tenant(
     current_user: User = Depends(get_current_user),
@@ -23,7 +33,7 @@ def get_current_tenant(
     tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
-    return TenantResponse.model_validate(tenant)
+    return _tenant_to_response(tenant)
 
 
 @router.put("/current", response_model=TenantResponse)
@@ -88,4 +98,4 @@ def update_current_tenant(
 
     db.commit()
     db.refresh(tenant)
-    return TenantResponse.model_validate(tenant)
+    return _tenant_to_response(tenant)

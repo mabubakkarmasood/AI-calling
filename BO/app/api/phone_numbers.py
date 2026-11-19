@@ -82,13 +82,25 @@ def get_current_phone_number(
 def search_available_numbers(
     request: SearchNumbersRequest,
     current_user: User = Depends(get_current_user),
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
 ):
     """Search for available phone numbers to purchase from Twilio."""
     from app.services.calling_service import CallingService
-    svc = CallingService()
+
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    svc = CallingService(tenant)
     try:
         numbers = svc.list_available_numbers(area_code=request.area_code, country=request.country)
-        return {"numbers": numbers}
+        hint = None
+        if not numbers:
+            hint = (
+                "Twilio returned no inventory for that area code. Try another code (e.g. 512, 646), "
+                "search toll-free, or upgrade a Twilio trial account if purchases are blocked."
+            )
+        return {"numbers": numbers, "hint": hint}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to search numbers: {str(e)}")
 
@@ -131,7 +143,8 @@ def buy_phone_number(
     from app.services.calling_service import CallingService
     from twilio.base.exceptions import TwilioRestException
 
-    svc = CallingService()
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    svc = CallingService(tenant)
     try:
         result = svc.buy_phone_number(
             phone_number=request.phone_number,
@@ -162,12 +175,17 @@ def buy_phone_number(
 @router.get("/owned")
 def list_owned_numbers(
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    """List all phone numbers already in your Twilio account."""
+    """List phone numbers for this tenant's Twilio account (not other tenants on shared inventory)."""
     from app.services.calling_service import CallingService
-    svc = CallingService()
+
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    svc = CallingService(tenant)
     try:
-        numbers = svc.list_owned_numbers()
+        numbers = svc.list_owned_numbers_for_tenant(tenant, db)
         return {"numbers": numbers}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to list numbers: {str(e)}")
@@ -184,7 +202,8 @@ def set_phone_number(
         raise HTTPException(status_code=403, detail="Only admins can manage phone numbers")
 
     from app.services.calling_service import CallingService
-    svc = CallingService()
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    svc = CallingService(tenant)
     try:
         result = svc.set_phone_number(
             phone_number_sid=request.phone_number_sid,

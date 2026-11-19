@@ -27,6 +27,7 @@ from app.api.admin.payments import router as payments_router
 from app.api.admin.chat_panel import router as chat_panel_router
 from app.api.admin.chat_analysis import router as chat_analysis_admin_router
 from app.api.admin.orchestrator import router as orchestrator_admin_router
+from app.api.admin.website_contact import router as website_contact_router
 
 router = APIRouter()
 
@@ -57,3 +58,4 @@ router.include_router(payments_router, prefix="/payments", tags=["Admin Payments
 router.include_router(chat_panel_router, prefix="/panel/chat", tags=["Admin Chat Panel"])
 router.include_router(chat_analysis_admin_router, prefix="/panel/chat", tags=["Admin Chat Analysis"])
 router.include_router(orchestrator_admin_router, prefix="/orchestrator", tags=["Admin Orchestrator"])
+router.include_router(website_contact_router, prefix="/website/contact", tags=["Admin Website Contact"])

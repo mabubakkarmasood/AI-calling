@@ -20,6 +20,7 @@ from app.models.audit_log import AuditLog
 from app.models.system_config import SystemConfig
 from app.models.product import Product
 from app.models.chat_project import ChatProject
+from app.models.chat_appointment import ChatAppointment
 from app.models.product_project import ProductProject
 from app.models.faq_entry import FaqEntry
 from app.models.chat_conversation import ChatConversation, ChatMessage, ChatHandoffRequest
@@ -53,12 +54,13 @@ from app.models.mcp_tool_token import McpToolToken
 from app.models.voice_routing_log import VoiceRoutingLog
 from app.models.agent_escalation_log import AgentEscalationLog
 from app.models.agent_usage_log import AgentUsageLog
+from app.models.website_contact_submission import WebsiteContactSubmission
 
 __all__ = [
     "Tenant", "User", "Lead", "Campaign", "Call", "Document",
     "IntegrationActivity", "List", "TenantUsage", "TenantEntitlementUsage", "EmailVerification",
     "AdminUser", "Plan", "Addon", "PromoCode", "PackagePromotion", "PhoneNumber", "AuditLog", "SystemConfig",
-    "Product", "ChatProject", "ProductProject", "FaqEntry", "ChatConversation", "ChatMessage", "ChatHandoffRequest", "FeatureModuleProperty", "ServiceProvider", "BillingPeriod",
+    "Product", "ChatProject", "ChatAppointment", "ProductProject", "FaqEntry", "ChatConversation", "ChatMessage", "ChatHandoffRequest", "FeatureModuleProperty", "ServiceProvider", "BillingPeriod",
     "TenantPaymentActivityLog",
     "TenantOrderStatusHistory",
     "CheckoutPromoConsumption",
@@ -73,4 +75,5 @@ __all__ = [
     "VoiceRoutingLog",
     "AgentEscalationLog",
     "AgentUsageLog",
+    "WebsiteContactSubmission",
 ]

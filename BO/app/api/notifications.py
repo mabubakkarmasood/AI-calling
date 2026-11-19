@@ -10,7 +10,21 @@ from sqlalchemy import desc
 from app.database import get_db
 from app.models.call import Call
 from app.models.campaign import Campaign
+from app.models.lead import Lead
+from app.models.integration_activity import IntegrationActivity
 from app.utils.tenant_context import get_current_tenant_id
+
+INTEGRATION_LABELS = {
+    "google_sheets": "Google Sheets",
+    "google_calendar": "Calendar",
+    "gmail": "Gmail",
+    "zoho": "Zoho",
+    "salesforce": "Salesforce",
+    "hubspot": "HubSpot",
+    "brevo": "Brevo",
+    "apollo": "Apollo",
+    "manual": "Manual",
+}
 
 router = APIRouter()
 
@@ -53,6 +67,15 @@ def get_notifications(
     )
     for c in calls:
         lead_name = c.lead.name if c.lead else "Unknown"
+        if c.meeting_time is not None:
+            notifications.append({
+                "id": f"meeting-{c.id}",
+                "type": "meeting_booked",
+                "title": "Meeting booked",
+                "message": f"Meeting scheduled with {lead_name}",
+                "created_at": _iso_utc(c.meeting_time or c.ended_at or c.created_at),
+                "link": "/calls",
+            })
         if c.status == "completed":
             notifications.append({
                 "id": str(c.id),
@@ -80,6 +103,54 @@ def get_notifications(
                 "created_at": _iso_utc(c.ended_at or c.started_at or c.created_at),
                 "link": "/calls",
             })
+
+    # Recent leads
+    leads = (
+        db.query(Lead)
+        .filter(Lead.tenant_id == tenant_id, Lead.created_at >= since)
+        .order_by(desc(Lead.created_at))
+        .limit(8)
+        .all()
+    )
+    for lead in leads:
+        notifications.append({
+            "id": f"lead-{lead.id}",
+            "type": "lead_added",
+            "title": "New lead",
+            "message": lead.name or lead.phone or lead.email or "Lead added",
+            "created_at": _iso_utc(lead.created_at),
+            "link": "/leads",
+        })
+
+    # Integration sync activity
+    int_events = (
+        db.query(IntegrationActivity)
+        .filter(
+            IntegrationActivity.tenant_id == tenant_id,
+            IntegrationActivity.created_at >= since,
+        )
+        .order_by(desc(IntegrationActivity.created_at))
+        .limit(12)
+        .all()
+    )
+    for ev in int_events:
+        label = INTEGRATION_LABELS.get(ev.integration, ev.integration.replace("_", " ").title())
+        if ev.status == "success":
+            title = "Integration sync completed"
+            msg = f"{label}: {ev.action.replace('_', ' ')}"
+            if ev.record_count and ev.record_count > 1:
+                msg = f"{ev.record_count} records — {msg}"
+        else:
+            title = "Integration sync failed"
+            msg = ev.details or f"{label}: {ev.action.replace('_', ' ')}"
+        notifications.append({
+            "id": f"int-{ev.id}",
+            "type": "integration_sync",
+            "title": title,
+            "message": msg,
+            "created_at": _iso_utc(ev.created_at),
+            "link": "/integrations",
+        })
 
     # Recent campaign status changes
     campaigns = (

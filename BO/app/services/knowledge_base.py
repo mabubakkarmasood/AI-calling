@@ -172,6 +172,7 @@ class KnowledgeBaseService:
         knowledge_base_type: str = "calling",
         chat_project_id: str | None = None,
         product_project_id: str | None = None,
+        document_id: str | None = None,
     ) -> List[KnowledgeBaseResult]:
         """Query the knowledge base for relevant information."""
         kb_type = (knowledge_base_type or "").strip().lower()
@@ -184,13 +185,17 @@ class KnowledgeBaseService:
         # Generate query embedding
         query_embedding = self._generate_embeddings([query])[0]
 
-        # Query Pinecone
-        results = self.index.query(
-            vector=query_embedding,
-            top_k=top_k,
-            include_metadata=True,
-            namespace=namespace,
-        )
+        query_kwargs: dict = {
+            "vector": query_embedding,
+            "top_k": top_k,
+            "include_metadata": True,
+            "namespace": namespace,
+        }
+        doc_filter = (document_id or "").strip()
+        if doc_filter:
+            query_kwargs["filter"] = {"document_id": {"$eq": doc_filter}}
+
+        results = self.index.query(**query_kwargs)
 
         # Format results
         formatted = []

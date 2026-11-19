@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
 from app.database import Base
@@ -50,9 +50,19 @@ class ChatProject(Base):
     analytics_last_train_finished_at = Column(DateTime, nullable=True)
     analytics_last_train_status = Column(String(32), nullable=True)
     analytics_last_train_message = Column(Text, nullable=True)
+    kb_profile_markdown = Column(Text, nullable=True)
+    kb_profile_json = Column(JSONB, nullable=True)
+    kb_profile_updated_at = Column(DateTime, nullable=True)
+    appointment_enabled = Column(Boolean, default=False, nullable=False)
+    appointment_provider = Column(String(32), nullable=True)
+    appointment_timezone = Column(String(64), nullable=False, default="UTC")
+    appointment_duration_minutes = Column(Integer, nullable=False, default=30)
+    appointment_config_encrypted = Column(Text, nullable=True)
+    live_agent_available = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     tenant = relationship("Tenant", back_populates="chat_projects")
+    appointments = relationship("ChatAppointment", back_populates="chat_project", cascade="all, delete-orphan")
     documents = relationship("Document", back_populates="chat_project", cascade="all, delete-orphan")
     linked_product_project = relationship("ProductProject", back_populates="chat_projects")

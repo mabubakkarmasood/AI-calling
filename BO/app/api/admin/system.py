@@ -120,3 +120,71 @@ def toggle_kill_switch(
     log_admin_action(db, admin.id, admin.email, "system.kill_switch", "system_config", "global_kill_switch",
                      new_value, request.client.host if request.client else None)
     return {"status": "ok", "kill_switch_enabled": new_enabled}
+
+
+class ElevenLabsTestBody(BaseModel):
+    text: str = "This is an Advancall ElevenLabs voice test."
+    voice_id: str = ""
+    model_id: str = ""
+
+
+@router.get("/elevenlabs/status")
+def get_elevenlabs_status(
+    admin: AdminUser = Depends(require_permission("system")),
+    db: Session = Depends(get_db),
+):
+    _ = admin
+    from app.config import get_settings
+    from app.utils.elevenlabs_voice import elevenlabs_public_status
+
+    settings = get_settings()
+    status = elevenlabs_public_status(db)
+    return {
+        **status,
+        "env_voice_tts_provider": (settings.VOICE_TTS_PROVIDER or "openai").strip().lower(),
+        "api_key_configured": bool((settings.ELEVENLABS_API_KEY or "").strip()),
+    }
+
+
+@router.post("/elevenlabs/test")
+async def test_elevenlabs_tts(
+    body: ElevenLabsTestBody,
+    admin: AdminUser = Depends(require_permission("system")),
+    db: Session = Depends(get_db),
+):
+    _ = admin
+    from app.services.elevenlabs_service import is_api_configured, test_connection
+    from app.utils.provider_pricing import load_provider_pricing
+
+    if not is_api_configured():
+        raise HTTPException(status_code=400, detail="ELEVENLABS_API_KEY is not set in the environment")
+    cfg = load_provider_pricing(db).elevenlabs
+    voice_id = (body.voice_id or cfg.default_voice_id or "").strip()
+    if not voice_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Set default_voice_id in ElevenLabs config or pass voice_id in the request",
+        )
+    model_id = (body.model_id or cfg.default_model_id or "eleven_turbo_v2_5").strip()
+    try:
+        result = await test_connection(voice_id=voice_id, model_id=model_id)
+        return {"status": "ok", **result, "voice_id": voice_id, "model_id": model_id}
+    except Exception as e:
+        logger.warning("ElevenLabs test failed: %s", e)
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@router.get("/elevenlabs/voices")
+async def list_elevenlabs_voices(
+    admin: AdminUser = Depends(require_permission("system")),
+):
+    _ = admin
+    from app.services.elevenlabs_service import is_api_configured, list_voices_preview
+
+    if not is_api_configured():
+        raise HTTPException(status_code=400, detail="ELEVENLABS_API_KEY is not set")
+    try:
+        return {"voices": await list_voices_preview(limit=25)}
+    except Exception as e:
+        logger.warning("ElevenLabs list voices failed: %s", e)
+        raise HTTPException(status_code=502, detail=str(e))

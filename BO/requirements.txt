@@ -8,7 +8,7 @@ bcrypt==4.2.1
 python-multipart==0.0.18
 pydantic[email]==2.10.3
 pydantic-settings==2.7.0
-redis==5.2.1
+redis==6.1.0
 celery==5.4.0
 httpx==0.28.1
 twilio==9.4.0

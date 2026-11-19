@@ -21,6 +21,12 @@ from app.models.lead import Lead
 from app.models.tenant import Tenant
 from app.models.phone_number import PhoneNumber
 from app.config import get_settings
+from app.services.realtime_bridge import handle_twilio_stream
+from app.services.voice_transfer import (
+    build_live_transfer_twiml,
+    ivr_option_is_live_agent,
+    live_transfer_target,
+)
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -121,8 +127,6 @@ async def twiml_handler(
     status_cb_escaped = status_cb.replace("&", "&amp;")
     twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-    <Say voice="alice">Hello, connecting you now.</Say>
-    <Pause length="1"/>
     <Connect>
         <Stream url="{stream_url_escaped}" statusCallback="{status_cb_escaped}">
             <Parameter name="call_id" value="{call_id}" />
@@ -156,18 +160,12 @@ async def stream_status_callback(request: Request, call_id: str = Query("")):
     stream_sid = form.get("StreamSid", "")
     logger.info(f"Stream status: call_id={call_id}, event={stream_event}, error={stream_error}, sid={stream_sid}")
     if stream_event == "stream-error" and call_id:
-        db = SessionLocal()
-        try:
-            call = db.query(Call).filter(Call.id == call_id).first()
-            if call and call.status in ("initiated", "ringing", "in_progress"):
-                call.status = "failed"
-                call.ended_at = datetime.utcnow()
-                db.commit()
-                logger.warning(f"Call {call_id} marked failed due to stream error: {stream_error}")
-        except Exception as e:
-            logger.warning(f"Could not update call on stream error: {e}")
-        finally:
-            db.close()
+        # Log only: do not mark failed/completed here. Twilio may retry or the caller may still be on the line.
+        logger.warning(
+            "Stream error for call %s (not auto-failing): %s",
+            call_id,
+            stream_error or "unknown",
+        )
     # Twilio expects 200+text/xml or 204 No Content; JSON causes error 15003
     return Response(status_code=204)
 
@@ -456,7 +454,10 @@ async def inbound_call(request: Request):
             menu_text = tenant.inbound_greeting or f"Thank you for calling {tenant.name}."
             menu_text += " Please select from the following options: "
             for opt in ivr_options:
-                menu_text += f"Press {opt['digit']} for {opt['label']}. "
+                if ivr_option_is_live_agent(opt):
+                    menu_text += f"Press {opt['digit']} for {opt.get('label') or 'a live agent'}. "
+                else:
+                    menu_text += f"Press {opt['digit']} for {opt['label']}. "
             menu_text += "Or stay on the line to speak with our assistant."
 
             webhook_base = settings.WEBHOOK_BASE_URL.strip().rstrip("/")
@@ -510,18 +511,41 @@ async def inbound_gather(request: Request, call_id: str = Query(""), tenant_id: 
         tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first() if tenant_id else None
         call_type = "inbound"
 
+        live_transfer_twiml = None
         if tenant and tenant.inbound_ivr_options:
             for opt in tenant.inbound_ivr_options:
-                if opt.get("digit") == digits:
+                if str(opt.get("digit")) != str(digits):
+                    continue
+                if ivr_option_is_live_agent(opt):
+                    ok, to_num = live_transfer_target(tenant)
+                    if ok:
+                        label = (getattr(tenant, "inbound_live_transfer_label", None) or opt.get("label") or "your representative").strip()
+                        caller_id = (tenant.outbound_phone_number or "").strip()
+                        live_transfer_twiml = build_live_transfer_twiml(
+                            to_num,
+                            caller_id=caller_id,
+                            say_message=f"Connecting you with {label} now.",
+                        )
+                else:
                     call_type = f"inbound_{opt.get('prompt_type', 'general')}"
-                    break
+                break
 
-        # Update the call record with the selected type
         if call_id:
             call = db.query(Call).filter(Call.id == call_id).first()
             if call:
-                call.call_type = call_type
+                if live_transfer_twiml:
+                    ok, to_num = live_transfer_target(tenant) if tenant else (False, "")
+                    if ok:
+                        call.transfer_status = "completed"
+                        call.transferred_to = to_num
+                        call.ended_reason = "transferred"
+                        call.status = "in_progress"
+                else:
+                    call.call_type = call_type
                 db.commit()
+
+        if live_transfer_twiml:
+            return _xml_response(live_transfer_twiml)
 
         twiml = _build_stream_twiml(call_id, tenant_id, call_type)
         return _xml_response(twiml)
@@ -548,5 +572,4 @@ async def media_stream_websocket(
     await websocket.accept()
     logger.info("Media stream WebSocket CONNECTED (call_id=%s, tenant_id=%s)", call_id or "from stream", tenant_id or "from stream")
 
-    from app.services.realtime_bridge import handle_twilio_stream
     await handle_twilio_stream(websocket, call_id, tenant_id)

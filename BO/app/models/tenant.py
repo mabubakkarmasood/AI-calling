@@ -46,6 +46,7 @@ class Tenant(Base):
     smtp_port = Column(Integer, nullable=True)
     smtp_user = Column(String(255), nullable=True)
     smtp_password_encrypted = Column(Text, nullable=True)
+    smtp_security = Column(String(20), nullable=True, default="auto")  # auto, ssl, starttls, none
     sendgrid_api_key_encrypted = Column(Text, nullable=True)
     agent_system_prompt = Column(Text, nullable=True)
     agent_voice_preset = Column(String(50), nullable=True, default="marketing_pro")  # Preset ID from agent_voices
@@ -83,6 +84,9 @@ class Tenant(Base):
     inbound_prompt = Column(Text, nullable=True)  # Custom system prompt override for inbound AI
     inbound_ivr_options = Column(JSONB, nullable=True)  # [{"digit":"1","label":"Sales","prompt_type":"sales"},...]
     inbound_after_hours_message = Column(Text, nullable=True)
+    inbound_live_transfer_enabled = Column(Boolean, default=False)
+    inbound_live_transfer_number = Column(String(50), nullable=True)
+    inbound_live_transfer_label = Column(String(120), nullable=True)
     is_active = Column(Boolean, default=True)
     stripe_customer_id = Column(String(255), nullable=True)
     stripe_subscription_id = Column(String(255), nullable=True)
@@ -95,7 +99,16 @@ class Tenant(Base):
     feature_module_rates_snapshot = Column(JSONB, nullable=True)
     feature_module_rates_captured_at = Column(DateTime, nullable=True)
     # Auto-provisioned phone number (assigned on subscription)
-    auto_provisioned_phone_number_id = Column(UUID(as_uuid=True), ForeignKey("phone_numbers.id", ondelete="SET NULL"), nullable=True)
+    auto_provisioned_phone_number_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "phone_numbers.id",
+            name="fk_tenants_auto_provisioned_phone_number",
+            ondelete="SET NULL",
+            use_alter=True,
+        ),
+        nullable=True,
+    )
     phone_number_status = Column(String(50), nullable=True, default="pending")  # pending, active, released
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

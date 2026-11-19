@@ -56,6 +56,8 @@ def test_parse_openai_and_twilio():
     assert cfg.openai.cache_token_cost == 7
     assert abs(cfg.sendgrid.usd_per_email - 0.001) < 1e-9
     assert abs(cfg.sendgrid.customer_usd_per_email - 0.0025) < 1e-9
+    assert cfg.elevenlabs.enabled_globally is False
+    assert cfg.elevenlabs.default_model_id == "eleven_turbo_v2_5"
 
 
 def test_openai_wholesale_usd_per_minute_from_audio_rates():

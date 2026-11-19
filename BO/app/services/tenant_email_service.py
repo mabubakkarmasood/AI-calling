@@ -17,6 +17,40 @@ from app.utils.encryption import decrypt_data
 
 logger = logging.getLogger(__name__)
 
+SMTP_TIMEOUT_SEC = 20
+SMTP_SEND_TIMEOUT_SEC = 35
+
+VALID_SMTP_SECURITY = frozenset({"auto", "ssl", "starttls", "none"})
+
+
+def _resolve_smtp_security(security: Optional[str], port: int) -> str:
+    mode = (security or "auto").strip().lower()
+    if mode not in VALID_SMTP_SECURITY:
+        mode = "auto"
+    if mode == "auto":
+        if port == 465:
+            return "ssl"
+        return "starttls"
+    return mode
+
+
+def _friendly_email_error(exc: Exception) -> str:
+    msg = str(exc).strip() or exc.__class__.__name__
+    low = msg.lower()
+    if "unexpectedly closed" in low or "connection reset" in low:
+        return (
+            "SMTP connection failed (server closed the connection). "
+            "Check host and port match your provider: port 465 usually needs Security=SSL/TLS; "
+            "port 587 usually needs STARTTLS. Username and Send from should match your mailbox."
+        )
+    if "authentication" in low or "535" in msg or "534" in msg or "authenticationfailed" in low:
+        return "SMTP login failed. Check username, password, and that SMTP auth is enabled on your mail server."
+    if "timed out" in low or "timeout" in low:
+        return "SMTP timed out. Verify host, port, firewall, and that this server can reach your mail host."
+    if "starttls" in low:
+        return "STARTTLS failed. Try Security=SSL/TLS with port 465, or SSL/TLS with port 587 per your host docs."
+    return msg
+
 
 def _send_via_smtp(
     to_email: str,
@@ -27,19 +61,38 @@ def _send_via_smtp(
     port: int,
     user: str,
     password: str,
+    security: str = "auto",
 ) -> None:
-    """Send via SMTP (Microsoft 365, Exchange, custom server)."""
+    """Send via any SMTP server (cPanel, M365, Google Workspace relay, etc.)."""
     msg = MIMEMultipart()
     msg["From"] = from_email
     msg["To"] = to_email
     msg["Subject"] = subject
     msg.attach(MIMEText(body, "plain"))
 
-    with smtplib.SMTP(host, port) as server:
-        server.starttls()
-        if user and password:
-            server.login(user, password)
-        server.send_message(msg)
+    port = int(port or 587)
+    mode = _resolve_smtp_security(security, port)
+
+    try:
+        if mode == "ssl":
+            with smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT_SEC) as server:
+                server.ehlo()
+                if user and password:
+                    server.login(user, password)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=SMTP_TIMEOUT_SEC) as server:
+                server.ehlo()
+                if mode == "starttls":
+                    if not server.has_extn("STARTTLS"):
+                        raise RuntimeError("Server does not support STARTTLS on this port.")
+                    server.starttls()
+                    server.ehlo()
+                if user and password:
+                    server.login(user, password)
+                server.send_message(msg)
+    except Exception as e:
+        raise RuntimeError(_friendly_email_error(e)) from e
 
 
 def _send_via_sendgrid(
@@ -127,17 +180,27 @@ async def send_tenant_email(
         if tenant.smtp_password_encrypted:
             data = decrypt_data(tenant.smtp_password_encrypted)
             password = data.get("password", "")
-        await asyncio.to_thread(
-            _send_via_smtp,
-            to_email=to_email,
-            subject=subject,
-            body=body,
-            from_email=from_email,
-            host=tenant.smtp_host,
-            port=tenant.smtp_port or 587,
-            user=tenant.smtp_user,
-            password=password,
-        )
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(
+                    _send_via_smtp,
+                    to_email=to_email,
+                    subject=subject,
+                    body=body,
+                    from_email=from_email,
+                    host=tenant.smtp_host,
+                    port=tenant.smtp_port or 587,
+                    user=tenant.smtp_user,
+                    password=password,
+                    security=getattr(tenant, "smtp_security", None) or "auto",
+                ),
+                timeout=SMTP_SEND_TIMEOUT_SEC,
+            )
+        except asyncio.TimeoutError:
+            raise ValueError(
+                f"SMTP timed out after {SMTP_SEND_TIMEOUT_SEC}s. "
+                "Check Bulk Email host, port, and that outbound SMTP is allowed from the server."
+            ) from None
         return
 
     if provider == "sendgrid":
@@ -161,6 +224,37 @@ async def send_tenant_email(
         return
 
     raise ValueError(f"Unknown email provider: {provider}. Use gmail, smtp, sendgrid, or brevo.")
+
+
+async def send_meeting_confirmation_email(call, db: Session) -> None:
+    """Send meeting confirmation to lead (or meeting_invite_email) via tenant email provider."""
+    from app.models.lead import Lead
+    from app.utils.prompts import MEETING_CONFIRMATION_EMAIL
+
+    if not call.meeting_time:
+        return
+
+    lead = db.query(Lead).filter(Lead.id == call.lead_id).first() if call.lead_id else None
+    meta = dict(call.call_data or {})
+    invite_email = (meta.get("meeting_invite_email") or "").strip()
+    recipient = (lead.email if lead and lead.email else None) or invite_email
+    if not recipient:
+        raise ValueError("No recipient email for meeting confirmation")
+
+    tenant = db.query(Tenant).filter(Tenant.id == call.tenant_id).first()
+    if not tenant:
+        raise ValueError("Tenant not found")
+
+    lead_name = (lead.name if lead else None) or "there"
+    email_body = MEETING_CONFIRMATION_EMAIL.format(
+        company_name=tenant.name,
+        lead_name=lead_name,
+        meeting_date=call.meeting_time.strftime("%A, %B %d, %Y"),
+        meeting_time=call.meeting_time.strftime("%I:%M %p"),
+        meeting_notes=call.meeting_notes or "Details to be discussed",
+    )
+    subject = f"Meeting Confirmation - {tenant.name}"
+    await send_tenant_email(tenant, recipient, subject, email_body, db)
 
 
 def is_email_configured(tenant: Tenant) -> bool:

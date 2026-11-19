@@ -21,6 +21,65 @@ router = APIRouter()
 oauth_callback_router = APIRouter()
 
 
+def _decode_jwt_payload(id_token: str) -> dict:
+    import base64
+    import json
+
+    parts = id_token.split(".")
+    if len(parts) < 2:
+        return {}
+    payload = parts[1]
+    payload += "=" * (-len(payload) % 4)
+    return json.loads(base64.urlsafe_b64decode(payload))
+
+
+def _enrich_google_creds_identity(creds_data: dict, credentials) -> None:
+    """Store connected Google display name + email inside encrypted creds blob."""
+    email = None
+    name = None
+    id_token = getattr(credentials, "id_token", None)
+    if id_token:
+        try:
+            payload = _decode_jwt_payload(id_token)
+            email = payload.get("email")
+            name = payload.get("name")
+        except Exception as e:
+            logger.debug("Could not decode Google id_token: %s", e)
+    if not email and getattr(credentials, "token", None):
+        try:
+            import httpx
+
+            resp = httpx.get(
+                "https://www.googleapis.com/oauth2/v2/userinfo",
+                headers={"Authorization": f"Bearer {credentials.token}"},
+                timeout=10,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                email = data.get("email")
+                name = name or data.get("name")
+        except Exception as e:
+            logger.debug("Google userinfo lookup skipped: %s", e)
+    if email:
+        creds_data["connected_email"] = email
+    if name:
+        creds_data["connected_name"] = name
+
+
+def _google_connected_account(tenant: Tenant | None, db: Session) -> tuple[str | None, str | None]:
+    """Return (display_name, email) for the tenant's connected Google account."""
+    if not tenant or not tenant.google_credentials_encrypted:
+        return None, None
+
+    creds_data = decrypt_data(tenant.google_credentials_encrypted)
+    email = creds_data.get("connected_email")
+    name = creds_data.get("connected_name")
+    if email:
+        return name, email
+
+    return None, None
+
+
 @router.get("/google/auth-url")
 def get_google_auth_url(
     current_user: User = Depends(get_current_user),
@@ -45,6 +104,9 @@ def get_google_auth_url(
         )
 
     scopes = [
+        "openid",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/userinfo.profile",
         "https://www.googleapis.com/auth/spreadsheets",
         "https://www.googleapis.com/auth/calendar",
         "https://www.googleapis.com/auth/gmail.send",
@@ -103,6 +165,9 @@ def google_oauth_callback(
         )
 
     scopes = [
+        "openid",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/userinfo.profile",
         "https://www.googleapis.com/auth/spreadsheets",
         "https://www.googleapis.com/auth/calendar",
         "https://www.googleapis.com/auth/gmail.send",
@@ -134,11 +199,12 @@ def google_oauth_callback(
         "client_secret": credentials.client_secret,
         "scopes": list(credentials.scopes) if credentials.scopes else [],
     }
+    _enrich_google_creds_identity(creds_data, credentials)
     tenant.google_credentials_encrypted = encrypt_data(creds_data)
     db.commit()
 
     # Redirect to frontend with success
-    return RedirectResponse(url=f"{settings.FRONTEND_URL}/integrations?google=connected")
+    return RedirectResponse(url=f"{settings.FRONTEND_URL}/app/integrations?google=connected")
 
 
 @router.get("/google/status")
@@ -150,12 +216,15 @@ def get_google_integration_status(
     tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
     is_connected = tenant and tenant.google_credentials_encrypted is not None
     has_custom_oauth = tenant and tenant.google_client_id is not None
+    account_name, account_email = _google_connected_account(tenant, db) if is_connected else (None, None)
 
     return {
         "connected": is_connected,
         "has_custom_oauth": has_custom_oauth,
         "sheet_id": tenant.google_sheet_id if tenant else None,
         "sheet_name": tenant.google_sheet_name if tenant else None,
+        "account_name": account_name,
+        "account_email": account_email,
     }
 
 

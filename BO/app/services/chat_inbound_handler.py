@@ -1,6 +1,7 @@
 """Unified inbound chat handling for embed + WhatsApp."""
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from sqlalchemy.orm import Session
@@ -10,10 +11,8 @@ from app.models.chat_conversation import ChatConversation
 from app.models.chat_project import ChatProject
 from app.models.tenant import Tenant
 from app.services.chat_conversation_service import (
-    _HANDOFF_REPLY,
     add_message,
     get_or_create_conversation,
-    request_handoff,
     wants_handoff,
 )
 from app.services.chat_shopping_context import load_shopping_context
@@ -67,7 +66,7 @@ def _apply_hybrid_lead_flag(db: Session, project: ChatProject, conv: ChatConvers
         db.commit()
 
 
-def process_inbound_chat(
+async def process_inbound_chat_async(
     db: Session,
     tenant: Tenant,
     project: ChatProject,
@@ -126,19 +125,55 @@ def process_inbound_chat(
 
     geo = _resolve_geo(project, channel, client_ip)
 
-    if wants_handoff(text_in):
-        request_handoff(db, conv, text_in)
-        db.refresh(conv)
-        add_message(db, conv, sender_type="ai", body=_HANDOFF_REPLY)
-        from app.services.chat_analytics_service import record_analytics_handoff
+    from app.services.chat_live_agent_service import (
+        begin_live_agent_contact_flow,
+        contact_form_pending,
+        handle_live_agent_contact_pending_message,
+        live_agent_available,
+        reply_prompting_contact_form,
+    )
 
-        record_analytics_handoff(db, conv, customer_msg, channel=channel)
+    pending = await handle_live_agent_contact_pending_message(
+        db,
+        conv,
+        channel=channel,
+        tenant=tenant,
+        project=project,
+        message=text_in,
+    )
+    if pending is not None:
+        pending_reply, handoff_active = pending
+        add_message(db, conv, sender_type="ai", body=pending_reply.text)
         increment_chat_stats(str(project.id), cache_hit=True)
-        return SupportChatReply(text=_HANDOFF_REPLY), conv, True
+        return pending_reply, conv, handoff_active
+
+    if wants_handoff(text_in):
+        queue_on = live_agent_available(project)
+        begin_live_agent_contact_flow(
+            db,
+            conv,
+            trigger_message=text_in,
+            channel=channel,
+            queue_available=queue_on,
+        )
+        form_reply = reply_prompting_contact_form(conv, tenant, project, channel=channel)
+        add_message(db, conv, sender_type="ai", body=form_reply.text)
+        increment_chat_stats(str(project.id), cache_hit=True)
+        return form_reply, conv, False
 
     if conv.status == "human_active":
         increment_chat_stats(str(project.id))
         return SupportChatReply(text=_WAITING_REPLY), conv, False
+
+    from app.services.chat_appointment_service import handle_appointment_message
+
+    appt_reply = await handle_appointment_message(
+        db, tenant, project, conv, text_in, channel=channel
+    )
+    if appt_reply is not None:
+        add_message(db, conv, sender_type="ai", body=appt_reply.text)
+        increment_chat_stats(str(project.id))
+        return appt_reply, conv, False
 
     token_svc = ChatTokenService(db)
     if token_svc.project_is_stopped(project):
@@ -158,6 +193,11 @@ def process_inbound_chat(
         inbound_media_type=inbound_media_type,
         image_catalog_search=image_catalog_search,
     )
+
+    from app.services.chat_live_agent_service import contact_form_pending, reply_prompting_contact_form
+
+    if contact_form_pending(conv) and conv.status == "active":
+        reply = reply_prompting_contact_form(conv, tenant, project, channel=channel)
 
     ai_msg = add_message(
         db,
@@ -193,3 +233,39 @@ def process_inbound_chat(
         tokens_used=reply.tokens_used,
     )
     return reply, conv, False
+
+
+def process_inbound_chat(
+    db: Session,
+    tenant: Tenant,
+    project: ChatProject,
+    message: str,
+    *,
+    channel: str,
+    customer_phone: str | None = None,
+    session_id: str | None = None,
+    customer_label: str | None = None,
+    client_ip: str | None = None,
+    whatsapp_media_context: str | None = None,
+    inbound_media_type: str | None = None,
+    image_catalog_search: bool = False,
+    inbound_media_metadata: dict | None = None,
+) -> tuple[SupportChatReply, ChatConversation, bool]:
+    """Sync entry (embed/demo). WhatsApp must use process_inbound_chat_async."""
+    return asyncio.run(
+        process_inbound_chat_async(
+            db,
+            tenant,
+            project,
+            message,
+            channel=channel,
+            customer_phone=customer_phone,
+            session_id=session_id,
+            customer_label=customer_label,
+            client_ip=client_ip,
+            whatsapp_media_context=whatsapp_media_context,
+            inbound_media_type=inbound_media_type,
+            image_catalog_search=image_catalog_search,
+            inbound_media_metadata=inbound_media_metadata,
+        )
+    )

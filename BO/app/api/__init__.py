@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from app.api import auth, tenants, leads, campaigns, calls, documents, voice_webhook, integrations, crm_integrations, billing, cancel_appeal, ws, phone_numbers, lists, notifications, agent_voices, agents, emails, embed, products, whatsapp, inbound, health_scale, chat_projects, product_projects, chat_conversations, chat_tokens, catalog_api, chat_analysis, mcp_tools
+from app.api import auth, tenants, leads, campaigns, calls, documents, voice_webhook, integrations, crm_integrations, billing, cancel_appeal, ws, phone_numbers, lists, notifications, agent_voices, agents, emails, embed, demo_public, contact_public, pricing_public, products, whatsapp, inbound, health_scale, chat_projects, product_projects, chat_conversations, chat_tokens, catalog_api, chat_analysis, mcp_tools, chat_appointments, appointment_public, tenant_dashboard
 from app.utils.subscription_access import require_main_app_access
 
 api_router = APIRouter()
@@ -11,6 +11,10 @@ api_router.include_router(billing.router, prefix="/billing", tags=["Billing"])
 api_router.include_router(cancel_appeal.router, prefix="/billing", tags=["Billing"])
 api_router.include_router(tenants.router, prefix="/tenants", tags=["Tenants"], dependencies=_app_access)
 api_router.include_router(embed.router, prefix="/embed", tags=["Embed"])
+api_router.include_router(demo_public.router, prefix="/public/demo", tags=["Website Demo"])
+api_router.include_router(contact_public.router, prefix="/public/contact", tags=["Website Contact"])
+api_router.include_router(appointment_public.router, prefix="/public/appointments", tags=["Public Appointments"])
+api_router.include_router(pricing_public.router, prefix="/public/pricing", tags=["Website Pricing"])
 api_router.include_router(catalog_api.router, prefix="/catalog/v1", tags=["Catalog API"])
 api_router.include_router(voice_webhook.router, prefix="/voice", tags=["Voice Webhooks"])
 api_router.include_router(agent_voices.router, prefix="/agent-voices", tags=["Agent Voices"], dependencies=_app_access)
@@ -29,6 +33,7 @@ api_router.include_router(phone_numbers.router, prefix="/phone-numbers", tags=["
 api_router.include_router(emails.router, prefix="/emails", tags=["Emails"], dependencies=_app_access)
 api_router.include_router(products.router, prefix="/products", tags=["Products"], dependencies=_app_access)
 api_router.include_router(chat_projects.router, prefix="/chat-projects", tags=["Chat Projects"], dependencies=_app_access)
+api_router.include_router(chat_appointments.router, prefix="/chat-projects", tags=["Chat Appointments"], dependencies=_app_access)
 api_router.include_router(chat_tokens.router, prefix="/chat-tokens", tags=["Chat Tokens"], dependencies=_app_access)
 api_router.include_router(chat_conversations.router, prefix="/chat-projects", tags=["Chat Conversations"], dependencies=_app_access)
 api_router.include_router(chat_analysis.router, prefix="/chat-projects", tags=["Chat Analysis"], dependencies=_app_access)
@@ -38,3 +43,4 @@ api_router.include_router(whatsapp.router, prefix="/whatsapp", tags=["WhatsApp"]
 api_router.include_router(inbound.router, prefix="/inbound", tags=["Inbound Calls"], dependencies=_app_access)
 api_router.include_router(mcp_tools.router, prefix="/mcp", tags=["MCP Tools"], dependencies=_app_access)
 api_router.include_router(ws.router, tags=["WebSocket"], dependencies=_app_access)
+api_router.include_router(tenant_dashboard.router, prefix="/dashboard", tags=["Dashboard"], dependencies=_app_access)

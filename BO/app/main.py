@@ -135,6 +135,25 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning("Could not seed admin: %s", e)
 
+    if settings.DEMO_TENANT_ID and settings.DEMO_OWNER_EMAIL and settings.DEMO_OWNER_PASSWORD:
+        try:
+            from app.database import SessionLocal
+            from app.services.demo_owner_sync import sync_demo_owner_user
+
+            db = SessionLocal()
+            sync_demo_owner_user(db)
+            db.close()
+        except Exception as e:
+            logger.warning("Could not sync demo owner user: %s", e)
+
+    try:
+        from app.services.realtime_bridge import handle_twilio_stream  # noqa: F401
+
+        logger.info("Voice realtime bridge loaded")
+    except Exception as e:
+        logger.error("Voice realtime bridge failed to import (check UTF-8 in prompts/realtime_bridge): %s", e)
+        raise
+
     try:
         from app.database import SessionLocal
         from app.services.agent_profile_service import seed_platform_agent_templates

@@ -36,6 +36,9 @@ def generate_document_faqs_task(self, document_id: str, tenant_id: str):
             project.company_name,
         )
         logger.info("Generated %s FAQ entries for document %s", count, document_id)
+        from app.services.chat_project_kb_profile_service import queue_rebuild_chat_project_kb_profile
+
+        queue_rebuild_chat_project_kb_profile(str(doc.chat_project_id), tenant_id)
         return count
     except Exception as e:
         logger.error("FAQ generation failed for document %s: %s", document_id, e)
@@ -61,6 +64,23 @@ def generate_product_faqs_task(self, product_id: str, tenant_id: str):
     except Exception as e:
         logger.error("FAQ generation failed for product %s: %s", product_id, e)
         raise self.retry(exc=e, countdown=30)
+    finally:
+        db.close()
+
+
+@celery_app.task(name="rebuild_chat_project_kb_profile", bind=True, max_retries=2)
+def rebuild_chat_project_kb_profile_task(self, chat_project_id: str, tenant_id: str):
+    from uuid import UUID
+
+    from app.database import SessionLocal
+    from app.services.chat_project_kb_profile_service import rebuild_chat_project_kb_profile
+
+    db = SessionLocal()
+    try:
+        rebuild_chat_project_kb_profile(db, UUID(chat_project_id))
+    except Exception as e:
+        logger.error("KB profile rebuild failed project=%s: %s", chat_project_id, e)
+        raise self.retry(exc=e, countdown=90)
     finally:
         db.close()
 

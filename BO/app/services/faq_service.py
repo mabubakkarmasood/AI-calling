@@ -14,7 +14,10 @@ from app.models.product import Product
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_FAQ_COUNT = 50
+def _default_document_faq_count() -> int:
+    from app.config import get_settings
+
+    return int(get_settings().CHAT_KB_DOCUMENT_FAQ_COUNT or 50)
 PRODUCT_FAQ_TEMPLATES = [
     ("Do you have {name}?", "{name} is available{price_part}.{desc_part}"),
     ("What is the price of {name}?", "The price of {name} is {price_str}."),
@@ -37,26 +40,28 @@ def _embed_questions(questions: list[str]) -> list[list[float]]:
     return [item.embedding for item in resp.data]
 
 
-def _generate_faqs_from_text(text: str, company: str, max_pairs: int = DEFAULT_FAQ_COUNT) -> list[tuple[str, str]]:
-    """Use LLM once at ingest to build FAQ pairs from document text."""
-    from app.config import get_settings
+def _generate_faqs_from_segment(
+    text: str,
+    company: str,
+    max_pairs: int,
+    *,
+    model: str,
+) -> list[tuple[str, str]]:
     from app.utils.openai_client import openai_client
 
-    settings = get_settings()
-    client = openai_client(timeout=60.0)
-    trimmed = text[:12000]
+    client = openai_client(timeout=90.0)
     prompt = (
         f"You are building a FAQ cache for {company}. From the documentation below, "
         f"generate up to {max_pairs} question-answer pairs customers commonly ask. "
         "Return ONLY a JSON array of objects with keys question and answer. "
         "Questions should vary in wording but cover the same topics. "
+        "When listing services or categories, include EVERY item from the text; do not omit any. "
         "Answers must be factual and based only on the text - never invent details. "
-        "Format each answer for chat: short opener with one emoji, blank lines between sections, "
-        "bullet lines starting with '• ' for lists, and *single asterisks* for key terms.\n\n"
-        f"Documentation:\n{trimmed}"
+        "Format each answer for chat: short opener, bullet lines with '- ' for lists.\n\n"
+        f"Documentation:\n{text}"
     )
     resp = client.chat.completions.create(
-        model="gpt-4o-mini",
+        model=model,
         messages=[{"role": "user", "content": prompt}],
         max_tokens=4000,
         temperature=0.3,
@@ -78,6 +83,45 @@ def _generate_faqs_from_text(text: str, company: str, max_pairs: int = DEFAULT_F
         if q and a:
             pairs.append((q, a))
     return pairs[:max_pairs]
+
+
+def _generate_faqs_from_text(
+    text: str,
+    company: str,
+    max_pairs: int | None = None,
+) -> list[tuple[str, str]]:
+    """Use LLM at ingest to build FAQ pairs from document text (multi-segment for long docs)."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    if max_pairs is None:
+        max_pairs = _default_document_faq_count()
+    model = (settings.CHAT_KB_INGEST_MODEL or "").strip() or "gpt-4o-mini"
+    segment_chars = int(settings.CHAT_KB_INGEST_SEGMENT_CHARS or 12000)
+
+    segments: list[str] = []
+    t = text or ""
+    if len(t) <= segment_chars:
+        segments = [t]
+    else:
+        start = 0
+        while start < len(t):
+            segments.append(t[start : start + segment_chars])
+            start += segment_chars
+
+    per_seg = max(5, max_pairs // max(1, len(segments)))
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for seg in segments:
+        for q, a in _generate_faqs_from_segment(seg, company, per_seg, model=model):
+            key = q.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append((q, a))
+            if len(out) >= max_pairs:
+                return out
+    return out
 
 
 def clear_document_faqs(db: Session, document_id: UUID) -> None:
@@ -130,8 +174,10 @@ def generate_document_faqs(
     chat_project_id: UUID,
     text: str,
     company_name: str,
-    max_pairs: int = DEFAULT_FAQ_COUNT,
+    max_pairs: int | None = None,
 ) -> int:
+    if max_pairs is None:
+        max_pairs = _default_document_faq_count()
     clear_document_faqs(db, document_id)
     pairs = _generate_faqs_from_text(text, company_name, max_pairs=max_pairs)
     return save_faq_pairs(

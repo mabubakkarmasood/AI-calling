@@ -12,27 +12,15 @@ from sqlalchemy.orm import Session
 from app.models.tenant import Tenant
 from app.models.call import Call
 from app.models.lead import Lead
-from app.utils.encryption import decrypt_data
+from app.services.google_oauth_credentials import get_google_credentials_by_tenant_id
 
 logger = logging.getLogger(__name__)
 
 
 class GoogleCalendarService:
     def _get_credentials(self, tenant_id: str, db: Session) -> Optional[Credentials]:
-        """Get Google credentials for a tenant."""
-        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
-        if not tenant or not tenant.google_credentials_encrypted:
-            return None
-
-        creds_data = decrypt_data(tenant.google_credentials_encrypted)
-        return Credentials(
-            token=creds_data.get("token"),
-            refresh_token=creds_data.get("refresh_token"),
-            token_uri=creds_data.get("token_uri", "https://oauth2.googleapis.com/token"),
-            client_id=creds_data.get("client_id"),
-            client_secret=creds_data.get("client_secret"),
-            scopes=creds_data.get("scopes"),
-        )
+        """Get Google credentials for a tenant (refreshes and saves access token when expired)."""
+        return get_google_credentials_by_tenant_id(tenant_id, db)
 
     def _get_service(self, tenant_id: str, db: Session):
         """Get Google Calendar API service."""

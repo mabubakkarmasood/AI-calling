@@ -22,6 +22,47 @@ CAMPAIGN_CHUNK_SIZE = 10
 REQUEUE_COUNTDOWN_SEC = 15
 
 
+def sync_campaign_leads_from_list(db: Session, campaign: Campaign) -> int:
+    """
+    When a campaign is linked to a list, ensure those leads have campaign_id set
+    so start/run logic can find them (list assignment only updated total_leads before).
+    """
+    if not campaign.list_id:
+        return 0
+    from app.models.list import List as ListModel
+
+    lst = (
+        db.query(ListModel)
+        .filter(ListModel.id == campaign.list_id, ListModel.tenant_id == campaign.tenant_id)
+        .first()
+    )
+    if not lst:
+        return 0
+
+    attached = 0
+    for lead in lst.leads:
+        if lead.tenant_id != campaign.tenant_id:
+            continue
+        lead.campaign_id = campaign.id
+        if lead.status in ("new", "no_answer"):
+            lead.status = "queued"
+        attached += 1
+
+    if attached:
+        from sqlalchemy import func as sa_func
+
+        campaign.total_leads = (
+            db.query(sa_func.count(Lead.id))
+            .filter(
+                Lead.campaign_id == campaign.id,
+                Lead.status.in_(["new", "queued", "no_answer"]),
+            )
+            .scalar()
+            or 0
+        )
+    return attached
+
+
 class CampaignEngine:
     def __init__(self, db: Session):
         self.db = db
@@ -143,6 +184,14 @@ class CampaignEngine:
             if today_calls >= (campaign.max_calls_per_day or 999999):
                 break
             chunk.append(lead)
+
+        if eligible and not chunk:
+            logger.warning(
+                "Campaign %s: %s eligible lead(s) but none callable now "
+                "(calling schedule, daily cap, or 24h retry since last call)",
+                campaign_id,
+                len(eligible),
+            )
 
         for i, lead in enumerate(chunk):
             from app.utils.follow_up_call_metering import default_call_type_for_campaign

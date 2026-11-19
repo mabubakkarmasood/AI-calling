@@ -40,6 +40,9 @@ class TenantResponse(BaseModel):
     smtp_host: Optional[str] = None
     smtp_port: Optional[int] = None
     smtp_user: Optional[str] = None
+    smtp_security: Optional[str] = None  # auto, ssl, starttls, none
+    smtp_password_configured: bool = False
+    sendgrid_api_key_configured: bool = False
     outbound_phone_number: Optional[str] = None
     phone_number_status: Optional[str] = None  # pending, active, releasing, none
     created_at: datetime
@@ -93,5 +96,6 @@ class TenantUpdate(BaseModel):
     smtp_host: Optional[str] = None
     smtp_port: Optional[int] = None
     smtp_user: Optional[str] = None
+    smtp_security: Optional[str] = None
     smtp_password: Optional[str] = None
     sendgrid_api_key: Optional[str] = None

@@ -99,6 +99,30 @@ def test_smalltalk():
     assert decision.intent == ChatIntent.SMALLTALK
 
 
+def test_services_routes_support_not_shop():
+    decision = route_chat_message(
+        "Services",
+        tenant=_FakeTenant(),
+        project=_FakeProject(catalog=True),
+        db=_FakeDB(),
+    )
+    assert decision.intent == ChatIntent.SUPPORT
+    assert decision.agent_id == ChatAgentId.CUSTOMER_SUPPORT
+    assert decision.catalog_allowed is False
+    assert decision.kb_allowed is True
+
+
+def test_what_are_your_services_routes_support():
+    decision = route_chat_message(
+        "What are your service",
+        tenant=_FakeTenant(),
+        project=_FakeProject(catalog=True),
+        db=_FakeDB(),
+    )
+    assert decision.intent == ChatIntent.SUPPORT
+    assert decision.kb_allowed is True
+
+
 def test_apply_shopping_fallback_respects_support_routing():
     from app.services.support_chat_service import QueryAnalysis, _apply_shopping_fallback
 

@@ -1,6 +1,6 @@
 """Public embed API for customer support chatbot. No auth required."""
 import logging
-from typing import Any, Optional
+from typing import Optional
 from uuid import UUID as PyUUID
 
 from fastapi import APIRouter, HTTPException, Depends, Request
@@ -58,6 +58,16 @@ class EmbedChatResponse(BaseModel):
     session_id: str
     conversation_id: str
     handoff_active: bool = False
+    live_agent_form_required: bool = False
+
+
+class LiveAgentContactSubmit(BaseModel):
+    tenant_id: str
+    project_id: str
+    email: str
+    phone: str
+    session_id: Optional[str] = None
+    conversation_id: Optional[str] = None
 
 
 class EmbedMessageItem(BaseModel):
@@ -145,12 +155,17 @@ def embed_chat(
             customer_label="Website visitor",
             client_ip=client_ip,
         )
+        from app.services.chat_live_agent_service import contact_form_pending
+
         return EmbedChatResponse(
             answer=reply.text,
             products=[EmbedProductItem(**p) for p in reply.products],
             session_id=conv.session_id or "",
             conversation_id=str(conv.id),
             handoff_active=handoff or conv.status in ("handoff_pending", "human_active"),
+            live_agent_form_required=bool(
+                getattr(reply, "live_agent_form_required", False) or contact_form_pending(conv)
+            ),
         )
 
     except ValueError as e:
@@ -220,6 +235,88 @@ def embed_poll_messages(
         "messages": out,
         "handoff_active": conv.status in ("handoff_pending", "human_active"),
         "status": conv.status,
+    }
+
+
+@router.post("/live-agent-contact")
+async def embed_live_agent_contact(
+    body: LiveAgentContactSubmit,
+    db: Session = Depends(get_db),
+):
+    """Public: submit email + phone after a live agent request (embed or WhatsApp link)."""
+    from app.models.chat_conversation import ChatConversation
+    from app.services.chat_conversation_service import add_message
+    from app.services.chat_live_agent_service import submit_live_agent_contact
+
+    try:
+        tenant_id = PyUUID(body.tenant_id)
+        project_id = PyUUID(body.project_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid tenant or project ID")
+
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    project = (
+        db.query(ChatProject)
+        .filter(ChatProject.id == project_id, ChatProject.tenant_id == tenant_id)
+        .first()
+    )
+    if not project:
+        raise HTTPException(status_code=404, detail="Chat project not found")
+
+    conv = None
+    if body.conversation_id:
+        try:
+            cid = PyUUID(body.conversation_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid conversation ID")
+        conv = (
+            db.query(ChatConversation)
+            .filter(
+                ChatConversation.id == cid,
+                ChatConversation.tenant_id == tenant_id,
+                ChatConversation.chat_project_id == project_id,
+            )
+            .first()
+        )
+    if not conv and body.session_id:
+        conv = (
+            db.query(ChatConversation)
+            .filter(
+                ChatConversation.tenant_id == tenant_id,
+                ChatConversation.chat_project_id == project_id,
+                ChatConversation.session_id == body.session_id.strip(),
+            )
+            .order_by(ChatConversation.updated_at.desc())
+            .first()
+        )
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    add_message(
+        db,
+        conv,
+        sender_type="customer",
+        body=f"Live agent contact: {body.email.strip()} / {body.phone.strip()}",
+    )
+
+    reply, handoff_active = await submit_live_agent_contact(
+        db,
+        tenant,
+        project,
+        conv,
+        email=body.email,
+        phone=body.phone,
+    )
+    add_message(db, conv, sender_type="ai", body=reply.text)
+
+    return {
+        "answer": reply.text,
+        "conversation_id": str(conv.id),
+        "session_id": conv.session_id or "",
+        "handoff_active": handoff_active,
+        "live_agent_form_required": False,
     }
 
 

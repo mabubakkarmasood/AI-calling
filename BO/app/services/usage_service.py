@@ -10,7 +10,6 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from app.api.billing import _get_plans_dict
 from app.models.tenant import Tenant
 from app.models.tenant_usage import TenantUsage
 from app.utils.plan_limits import (
@@ -39,6 +38,10 @@ def _resolve_plan_data(tenant: Tenant, db: Session) -> dict:
     snap = tenant.subscription_plan_snapshot
     if snap and isinstance(snap, dict) and snap.get("plan_slug"):
         return snap
+    # Lazy import: app.api.billing loads the full API router graph and causes a cycle
+    # if imported while this module is still initializing (e.g. Celery campaign dialer).
+    from app.api.billing import _get_plans_dict
+
     plans = _get_plans_dict(db)
     slug = tenant.subscription_plan
     if slug and slug in plans:

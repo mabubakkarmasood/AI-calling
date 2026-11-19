@@ -26,6 +26,9 @@ class CallResponse(BaseModel):
     ai_notes: Optional[Dict[str, Any]] = None
     started_at: Optional[datetime] = None
     ended_at: Optional[datetime] = None
+    transfer_status: Optional[str] = None
+    transferred_to: Optional[str] = None
+    ended_reason: Optional[str] = None
     created_at: datetime
 
     @model_validator(mode="after")

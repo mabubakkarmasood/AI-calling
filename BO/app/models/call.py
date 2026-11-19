@@ -36,6 +36,9 @@ class Call(Base):
     call_data = Column(JSONB, nullable=True)  # Raw call data from Vapi
     started_at = Column(DateTime, nullable=True)
     ended_at = Column(DateTime, nullable=True)
+    transfer_status = Column(String(32), nullable=True)  # requested, completed, failed
+    transferred_to = Column(String(50), nullable=True)
+    ended_reason = Column(String(64), nullable=True)  # transferred, completed, ...
     created_at = Column(DateTime, default=datetime.utcnow)
 
     # Relationships

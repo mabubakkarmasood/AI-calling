@@ -106,7 +106,7 @@ async def zoho_callback(
     }
     tenant.zoho_credentials_encrypted = encrypt_data(creds)
     db.commit()
-    return RedirectResponse(url=f"{settings.FRONTEND_URL}/integrations?zoho=connected")
+    return RedirectResponse(url=f"{settings.FRONTEND_URL}/app/integrations?zoho=connected")
 
 
 @router.get("/zoho/status")
@@ -229,7 +229,7 @@ async def salesforce_callback(
     }
     tenant.salesforce_credentials_encrypted = encrypt_data(creds)
     db.commit()
-    return RedirectResponse(url=f"{settings.FRONTEND_URL}/integrations?salesforce=connected")
+    return RedirectResponse(url=f"{settings.FRONTEND_URL}/app/integrations?salesforce=connected")
 
 
 @router.get("/salesforce/status")
@@ -352,7 +352,7 @@ async def hubspot_callback(
     }
     tenant.hubspot_credentials_encrypted = encrypt_data(creds)
     db.commit()
-    return RedirectResponse(url=f"{settings.FRONTEND_URL}/integrations?hubspot=connected")
+    return RedirectResponse(url=f"{settings.FRONTEND_URL}/app/integrations?hubspot=connected")
 
 
 @router.get("/hubspot/status")

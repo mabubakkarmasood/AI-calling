@@ -20,6 +20,70 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+def _validate_campaign_catalog(
+    db: Session,
+    tenant_id: UUID,
+    product_project_id: UUID | None,
+    catalog_document_id: UUID | None,
+) -> None:
+    if catalog_document_id and not product_project_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Select a product catalog before choosing a catalog document",
+        )
+    if product_project_id:
+        from app.models.product_project import ProductProject
+
+        catalog = (
+            db.query(ProductProject)
+            .filter(ProductProject.id == product_project_id, ProductProject.tenant_id == tenant_id)
+            .first()
+        )
+        if not catalog:
+            raise HTTPException(status_code=400, detail="Invalid product catalog for this tenant")
+    if catalog_document_id:
+        from app.models.document import Document
+
+        doc = (
+            db.query(Document)
+            .filter(
+                Document.id == catalog_document_id,
+                Document.tenant_id == tenant_id,
+                Document.knowledge_base_type == "ecommerce",
+            )
+            .first()
+        )
+        if not doc:
+            raise HTTPException(status_code=400, detail="Invalid catalog knowledge document")
+        if product_project_id and doc.product_project_id and doc.product_project_id != product_project_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Catalog document must belong to the selected product catalog",
+            )
+
+
+def _validate_campaign_document(db: Session, tenant_id: UUID, document_id: UUID | None) -> None:
+    if not document_id:
+        return
+    from app.models.document import Document
+    from sqlalchemy import or_
+
+    doc = (
+        db.query(Document)
+        .filter(
+            Document.id == document_id,
+            Document.tenant_id == tenant_id,
+            or_(Document.knowledge_base_type == "calling", Document.knowledge_base_type.is_(None)),
+        )
+        .first()
+    )
+    if not doc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid knowledge document for calling campaigns",
+        )
+
+
 @router.get("", response_model=CampaignListResponse)
 def list_campaigns(
     status_filter: Optional[str] = Query(None, alias="status"),
@@ -61,7 +125,15 @@ def create_campaign(
             },
         )
 
-    campaign = Campaign(tenant_id=tenant_id, **campaign_data.model_dump())
+    payload = campaign_data.model_dump()
+    _validate_campaign_document(db, tenant_id, payload.get("knowledge_document_id"))
+    _validate_campaign_catalog(
+        db,
+        tenant_id,
+        payload.get("product_project_id"),
+        payload.get("catalog_knowledge_document_id"),
+    )
+    campaign = Campaign(tenant_id=tenant_id, **payload)
     preset = (campaign.agent_voice_preset or "").strip()
     if preset:
         from app.services.chat_orchestrator.channel_constants import (
@@ -112,6 +184,12 @@ def update_campaign(
         raise HTTPException(status_code=404, detail="Campaign not found")
 
     update_dict = update_data.model_dump(exclude_unset=True)
+    if "knowledge_document_id" in update_dict:
+        _validate_campaign_document(db, tenant_id, update_dict.get("knowledge_document_id"))
+    if "product_project_id" in update_dict or "catalog_knowledge_document_id" in update_dict:
+        proj = update_dict.get("product_project_id", campaign.product_project_id)
+        cat_doc = update_dict.get("catalog_knowledge_document_id", campaign.catalog_knowledge_document_id)
+        _validate_campaign_catalog(db, tenant_id, proj, cat_doc)
     preset = (update_dict.get("agent_voice_preset") or "").strip()
     if preset:
         from app.services.chat_orchestrator.channel_constants import (
@@ -168,6 +246,13 @@ async def start_campaign(
     if campaign.status not in ("draft", "paused"):
         raise HTTPException(status_code=400, detail=f"Cannot start campaign with status: {campaign.status}")
 
+    if campaign.list_id:
+        from app.services.campaign_engine import sync_campaign_leads_from_list
+
+        sync_campaign_leads_from_list(db, campaign)
+        db.commit()
+        db.refresh(campaign)
+
     # Count assigned leads
     assigned = db.query(Lead).filter(
         Lead.campaign_id == campaign_id,
@@ -183,17 +268,29 @@ async def start_campaign(
     db.commit()
     db.refresh(campaign)
 
-    # A campaign runs for hours; keep it in Celery so it survives deploys and
-    # does not pin a web process. The in-process loop is the no-broker fallback.
-    try:
-        from app.workers.call_worker import run_campaign_task
+    # Prefer Celery when workers are running; otherwise dial from this API process.
+    from app.utils.celery_runtime import campaign_should_use_celery
 
-        run_campaign_task.delay(str(campaign.id), str(tenant_id))
-    except Exception as e:
+    campaign_id_str = str(campaign.id)
+    tenant_id_str = str(tenant_id)
+    if campaign_should_use_celery():
+        try:
+            from app.workers.call_worker import run_campaign_task
+
+            run_campaign_task.delay(campaign_id_str, tenant_id_str)
+            logger.info("Campaign %s queued to Celery (run_campaign)", campaign.id)
+        except Exception as e:
+            logger.warning(
+                "Could not queue campaign %s (%s); running in-process", campaign.id, e
+            )
+            asyncio.create_task(_run_campaign_background(campaign_id_str, tenant_id_str))
+    else:
         logger.warning(
-            "Could not queue campaign %s (%s); running it in-process", campaign.id, e
+            "No Celery workers detected for campaign %s; running dialer in-process. "
+            "For production, start: docker compose up -d celery_worker",
+            campaign.id,
         )
-        asyncio.create_task(_run_campaign_background(str(campaign.id), str(tenant_id)))
+        asyncio.create_task(_run_campaign_background(campaign_id_str, tenant_id_str))
 
     return CampaignResponse.model_validate(campaign)
 

@@ -252,18 +252,10 @@ def assign_list_to_campaign(
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
 
-    # Update campaign to reference this list
+    from app.services.campaign_engine import sync_campaign_leads_from_list
+
     campaign.list_id = list_id
-
-    # Update all leads in the list to 'queued' status
-    updated = 0
-    for lead in lst.leads:
-        if lead.status in ["new", "no_answer"]:
-            lead.status = "queued"
-            updated += 1
-
-    # Update campaign stats
-    campaign.total_leads = len(lst.leads)
+    updated = sync_campaign_leads_from_list(db, campaign)
     db.commit()
 
     return {

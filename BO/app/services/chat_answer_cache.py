@@ -13,8 +13,13 @@ from app.utils.cache import cache_get, cache_set
 
 logger = logging.getLogger(__name__)
 
-_SIMILARITY_THRESHOLD = 0.88
 _ANSWER_CACHE_TTL = 86400 * 7  # 7 days
+
+
+def _faq_similarity_threshold() -> float:
+    from app.config import get_settings
+
+    return float(get_settings().CHAT_FAQ_SEMANTIC_THRESHOLD or 0.82)
 
 
 def _normalize_question(text: str) -> str:
@@ -97,7 +102,7 @@ def lookup_cached_answer(
             best_score = score
             best_answer = entry.answer
 
-    if best_answer and best_score >= _SIMILARITY_THRESHOLD:
+    if best_answer and best_score >= _faq_similarity_threshold():
         cache_set(exact_key, {"answer": best_answer, "score": best_score}, ttl=_ANSWER_CACHE_TTL)
         return best_answer
 

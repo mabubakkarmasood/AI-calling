@@ -65,3 +65,23 @@ def to_international(phone: str | None, default_country: str | None = None) -> s
     if not code:
         return digits
     return code + digits.lstrip("0")
+
+
+def normalize_whatsapp_to(phone: str | None, default_country: str | None = None) -> str:
+    """E.164 digits for Meta WhatsApp (no +). Honors explicit + in user input."""
+    raw = str(phone or "").strip()
+    digits = digits_only(raw)
+    if not digits:
+        return ""
+    if raw.startswith("+") and len(digits) >= 10:
+        # +92 03xx... -> drop trunk 0 after country code
+        for code in sorted(set(DIALING_CODES.values()), key=len, reverse=True):
+            if (
+                digits.startswith(code)
+                and len(digits) > len(code) + 1
+                and digits[len(code)] == "0"
+            ):
+                digits = code + digits[len(code) + 1 :]
+                break
+        return digits
+    return to_international(raw, default_country)

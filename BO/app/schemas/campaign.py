@@ -12,6 +12,9 @@ class CampaignCreate(BaseModel):
     schedule_config: Optional[Dict[str, Any]] = None
     agent_prompt_override: Optional[str] = None
     agent_voice_preset: Optional[str] = None
+    knowledge_document_id: Optional[UUID] = None
+    product_project_id: Optional[UUID] = None
+    catalog_knowledge_document_id: Optional[UUID] = None
     max_calls_per_day: int = 100
     max_retries: int = 3
     calls_per_minute: int = 2
@@ -25,6 +28,10 @@ class CampaignUpdate(BaseModel):
     lead_filter: Optional[Dict[str, Any]] = None
     schedule_config: Optional[Dict[str, Any]] = None
     agent_prompt_override: Optional[str] = None
+    agent_voice_preset: Optional[str] = None
+    knowledge_document_id: Optional[UUID] = None
+    product_project_id: Optional[UUID] = None
+    catalog_knowledge_document_id: Optional[UUID] = None
     max_calls_per_day: Optional[int] = None
     max_retries: Optional[int] = None
     calls_per_minute: Optional[int] = None
@@ -42,6 +49,9 @@ class CampaignResponse(BaseModel):
     schedule_config: Optional[Dict[str, Any]] = None
     agent_prompt_override: Optional[str] = None
     agent_voice_preset: Optional[str] = None
+    knowledge_document_id: Optional[UUID] = None
+    product_project_id: Optional[UUID] = None
+    catalog_knowledge_document_id: Optional[UUID] = None
     max_calls_per_day: int
     max_retries: int
     calls_per_minute: int

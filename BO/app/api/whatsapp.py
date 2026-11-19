@@ -16,6 +16,10 @@ from app.database import SessionLocal, get_db
 from app.models.chat_project import ChatProject
 from app.models.tenant import Tenant
 from app.services.whatsapp_inbound_service import process_inbound_message
+from app.services.whatsapp_template_utils import (
+    normalize_welcome_template_language,
+    resolve_welcome_template,
+)
 from app.services.whatsapp_webhook_parser import extract_inbound_messages
 from app.utils.auth_utils import get_current_user
 
@@ -66,13 +70,25 @@ def _resolve_whatsapp_target(
 
 
 def _status_payload(model, is_project: bool) -> dict:
+    effective_name, effective_lang = resolve_welcome_template(model, settings)
+    stored_name = (getattr(model, "whatsapp_welcome_template_name", None) or "").strip()
+    stored_lang = (getattr(model, "whatsapp_welcome_template_language", None) or "").strip()
     base = {
         "enabled": bool(model.whatsapp_enabled),
         "configured": bool(model.whatsapp_phone_number_id and model.whatsapp_access_token_encrypted),
         "phone_number_id": model.whatsapp_phone_number_id or "",
         "business_account_id": model.whatsapp_business_account_id or "",
-        "embed_welcome_template": (settings.WHATSAPP_EMBED_WELCOME_TEMPLATE or "").strip(),
-        "embed_welcome_template_language": (settings.WHATSAPP_EMBED_WELCOME_TEMPLATE_LANGUAGE or "en").strip() or "en",
+        "welcome_template_name": stored_name,
+        "welcome_template_language": stored_lang,
+        "effective_welcome_template": effective_name,
+        "effective_welcome_template_language": effective_lang,
+        "platform_default_welcome_template": (settings.WHATSAPP_EMBED_WELCOME_TEMPLATE or "").strip(),
+        "platform_default_welcome_template_language": (
+            (settings.WHATSAPP_EMBED_WELCOME_TEMPLATE_LANGUAGE or "en").strip() or "en"
+        ),
+        # Backward-compatible aliases for setup guide / older clients
+        "embed_welcome_template": effective_name,
+        "embed_welcome_template_language": effective_lang,
         "webhook_verify_token": (settings.WHATSAPP_WEBHOOK_VERIFY_TOKEN or "").strip(),
     }
     if is_project:
@@ -175,8 +191,12 @@ def update_whatsapp_config(
     if body.whatsapp_welcome_template_name is not None:
         model.whatsapp_welcome_template_name = body.whatsapp_welcome_template_name.strip() or None
     if body.whatsapp_welcome_template_language is not None:
-        lang = body.whatsapp_welcome_template_language.strip().lower() or "en"
-        model.whatsapp_welcome_template_language = lang
+        try:
+            model.whatsapp_welcome_template_language = normalize_welcome_template_language(
+                body.whatsapp_welcome_template_language
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
     db.commit()
     return {"status": "updated", "chat_project_id": str(model.id) if is_project else None}
@@ -214,14 +234,20 @@ async def send_whatsapp_message(
         from app.services.usage_service import UsageService
         from app.services.store_locale import store_country
 
+        tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+        tenant_country = store_country(tenant)
+        from app.services.whatsapp_service import normalize_whatsapp_recipient
+
+        to_digits = normalize_whatsapp_recipient(body.to, tenant_country)
         wa = WhatsAppService(
             phone_number_id=model.whatsapp_phone_number_id,
             access_token=model.whatsapp_access_token_encrypted,
-            default_country=store_country(
-                db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
-            ),
+            default_country=tenant_country,
         )
-        result = await wa.send_text_message(to=body.to, message=body.message)
+        if not to_digits or len(to_digits) < 10:
+            raise HTTPException(status_code=400, detail="Enter a valid WhatsApp number with country code.")
+        logger.info("WhatsApp outbound send to=%s (normalized from user input)", to_digits)
+        result = await wa.send_text_message(to=to_digits, message=body.message)
         try:
             UsageService(db).increment_feature_usage_json(current_user.tenant_id, "whatsapp", 1)
         except Exception as ue:

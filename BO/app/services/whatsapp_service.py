@@ -24,9 +24,9 @@ def normalize_whatsapp_recipient(phone: str, default_country: str | None = None)
     Customers type their number the local way, so the store's country decides
     which calling code replaces a leading trunk 0.
     """
-    from app.utils.phone_regions import to_international
+    from app.utils.phone_regions import normalize_whatsapp_to
 
-    return to_international(phone, default_country)
+    return normalize_whatsapp_to(phone, default_country)
 
 
 def _is_whatsapp_image_url(url: str | None) -> bool:

@@ -35,15 +35,15 @@ from app.services.product_audience import (
 logger = logging.getLogger(__name__)
 
 _GREETING_RE = re.compile(
-    r"^(hi+|hello+|hey+|hiya|good\s+(morning|afternoon|evening)|"
-    r"how\s+are\s+you|what'?s\s+up|sup)[\s!.?]*$",
+    r"^(hi+|hello+|hey+|hiya|good\s+(morning|afternoon|evening))[\s!.?]*$",
     re.I,
 )
 _SMALLTALK_RE = re.compile(
     r"^(thanks?|thank\s+you|thx|ty|ok(?:ay)?|cool|great|nice|perfect|"
     r"got\s+it|sounds\s+good|awesome|cheers|bye|goodbye|see\s+you|"
     r"take\s+care|appreciate\s+it|much\s+appreciated|no\s+problem|"
-    r"welcome|you\s+too|likewise)[\s!.?]*$",
+    r"welcome|you\s+too|likewise|"
+    r"how\s+are\s+you|how\s+r\s+u|what'?s\s+up|whats\s+up|sup)[\s!.?]*$",
     re.I,
 )
 _NUDGE_SMALLTALK_RE = re.compile(
@@ -68,6 +68,7 @@ class SupportChatReply:
     tokens_used: int = 0
     analysis_snapshot: dict[str, Any] | None = field(default=None, repr=False)
     reply_mode: str = "chat"
+    live_agent_form_required: bool = False
 
     def __post_init__(self) -> None:
         if self.tokens_used == 0 and (self.input_tokens or self.output_tokens or self.cache_hit):
@@ -158,8 +159,22 @@ _KB_EMPTY_POLICY_REPLY = (
 _KB_MIN_CONTENT_CHARS = 40
 # A confident passage is used on its own; if nothing clears that bar the best
 # near-miss is still better than telling the customer we know nothing.
-_KB_STRONG_SCORE = 0.55
-_KB_WEAK_SCORE = 0.45
+def _kb_strong_score() -> float:
+    from app.config import get_settings
+
+    return float(get_settings().CHAT_KB_STRONG_SCORE or 0.55)
+
+
+def _kb_weak_score() -> float:
+    from app.config import get_settings
+
+    return float(get_settings().CHAT_KB_WEAK_SCORE or 0.20)
+
+
+def _kb_max_passages() -> int:
+    from app.config import get_settings
+
+    return max(1, int(get_settings().CHAT_KB_MAX_PASSAGES or 3))
 _DEFAULT_RESULT_LIMIT = 5
 _POLICY_CLAIM_RE = re.compile(
     r"\b(\d+\s*-?\s*day|\d+\s*days|refund|money\s+back|return\s+policy|"
@@ -4591,6 +4606,18 @@ def _products_for_reply(
     )
 
 
+def _project_kb_profile_context(project: Optional[ChatProject]) -> str:
+    if not project:
+        return ""
+    md = (getattr(project, "kb_profile_markdown", None) or "").strip()
+    if not md:
+        return ""
+    return (
+        "PROJECT KNOWLEDGE PROFILE (canonical; prefer for service lists and company facts):\n"
+        + md
+    )
+
+
 def _query_knowledge_base(
     kb: Any,
     tenant_id: str,
@@ -4600,9 +4627,13 @@ def _query_knowledge_base(
     """Pinecone KB for policies/FAQ only. Callers must set search_docs first;
     shopping-only replies never query this. Product facts come from the catalog."""
     if not query.strip():
-        return ""
+        profile_only = _project_kb_profile_context(project)
+        return profile_only
     chat_project_id = str(project.id) if project else None
     parts: list[str] = []
+    profile = _project_kb_profile_context(project)
+    if profile:
+        parts.append(profile)
     results = kb.query_for_chat(
         tenant_id,
         query,
@@ -4628,20 +4659,30 @@ def _query_knowledge_base(
 
 
 def _kb_passages(results: Any) -> list[str]:
-    """Confident passages, or the single best near-miss when there are none."""
+    """Confident passages, or the best weak matches (up to CHAT_KB_MAX_PASSAGES)."""
     if not results:
         return []
+    strong_thresh = _kb_strong_score()
+    weak_thresh = _kb_weak_score()
+    max_pass = _kb_max_passages()
     strong = [
         r.content
         for r in results
-        if float(getattr(r, "score", 0) or 0) >= _KB_STRONG_SCORE
+        if float(getattr(r, "score", 0) or 0) >= strong_thresh
     ]
     if strong:
-        return strong
-    near = max(results, key=lambda r: float(getattr(r, "score", 0) or 0))
-    if float(getattr(near, "score", 0) or 0) >= _KB_WEAK_SCORE:
-        return [near.content]
-    return []
+        return strong[:max_pass]
+    weak = sorted(
+        results,
+        key=lambda r: float(getattr(r, "score", 0) or 0),
+        reverse=True,
+    )
+    picked = [
+        r.content
+        for r in weak
+        if float(getattr(r, "score", 0) or 0) >= weak_thresh
+    ]
+    return picked[:max_pass]
 
 
 def _persist_shopping_context(
@@ -4702,6 +4743,21 @@ def generate_support_reply(
 
     if is_greeting(text_in):
         return SupportChatReply(text=_greeting_reply(tenant, project))
+
+    if project:
+        from app.services.chat_answer_cache import lookup_cached_answer
+
+        cached = lookup_cached_answer(
+            db,
+            str(tenant.id),
+            str(project.id),
+            text_in,
+            product_project_id=(
+                str(project.product_project_id) if project.product_project_id else None
+            ),
+        )
+        if cached:
+            return SupportChatReply(text=cached, cache_hit=True)
 
     catalog_id = project.product_project_id if project and project.use_products_enabled else None
     from app.services.chat_model_service import resolve_analyze_model, resolve_reply_model

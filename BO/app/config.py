@@ -68,7 +68,9 @@ class Settings(BaseSettings):
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
     REDIS_CACHE_TTL: int = 300  # Cache TTL in seconds (5 minutes)
-    
+    # Campaign dialing: uses Celery when workers are online; otherwise in-process on the API server.
+    CAMPAIGN_USE_CELERY: bool = True
+
     # Rate Limiting
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT_PER_MINUTE: int = 300  # Requests per minute per user (increased for dashboard parallel calls)
@@ -88,10 +90,36 @@ class Settings(BaseSettings):
     PINECONE_API_KEY: str = ""
     PINECONE_INDEX_NAME: str = "ai-calling-kb"
 
+    # ElevenLabs (TTS for voice calls when VOICE_TTS_PROVIDER=elevenlabs)
+    ELEVENLABS_API_KEY: str = ""
+    VOICE_TTS_PROVIDER: str = "openai"  # openai | elevenlabs
+
     # OpenAI
     OPENAI_API_KEY: str = ""
+    # Realtime voice (GA API - do not use OpenAI-Beta: realtime=v1)
+    OPENAI_REALTIME_MODEL: str = "gpt-realtime"
+    # 1.0 = default TTS speed; 0.9 ~ 10% slower (clearer on phone).
+    OPENAI_REALTIME_OUTPUT_SPEED: float = 0.9
+    # Server VAD: higher threshold = less reaction to background noise (0.0-1.0).
+    OPENAI_REALTIME_VAD_THRESHOLD: float = 0.62
+    OPENAI_REALTIME_SILENCE_DURATION_MS: int = 450
+    OPENAI_REALTIME_PREFIX_PADDING_MS: int = 200
+    # far_field helps phone lines with ambient noise; near_field for headset-only.
+    OPENAI_REALTIME_NOISE_REDUCTION: str = "far_field"
+    # Caller STT for goodbye detection and transcripts (Realtime session audio.input.transcription).
+    OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL: str = "whisper-1"
     CHAT_ANALYZE_MODEL: str = "gpt-4.1"
     CHAT_REPLY_MODEL: str = "gpt-4.1"
+    # Chat KB retrieval (per-tenant/project; tune via env on each deployment)
+    CHAT_KB_STRONG_SCORE: float = 0.55
+    CHAT_KB_WEAK_SCORE: float = 0.20
+    CHAT_KB_MAX_PASSAGES: int = 3
+    CHAT_FAQ_SEMANTIC_THRESHOLD: float = 0.82
+    CHAT_KB_INGEST_MODEL: str = ""  # empty → gpt-4o-mini
+    CHAT_KB_PROFILE_MAX_INPUT_CHARS: int = 48000
+    CHAT_KB_INGEST_SEGMENT_CHARS: int = 12000
+    CHAT_KB_PROJECT_FAQ_COUNT: int = 40
+    CHAT_KB_DOCUMENT_FAQ_COUNT: int = 50
     # Never let a hung OpenAI call hold a request thread open indefinitely.
     OPENAI_TIMEOUT_SECONDS: float = 30.0
     OPENAI_MAX_RETRIES: int = 2
@@ -153,6 +181,8 @@ class Settings(BaseSettings):
 
     # Frontend
     FRONTEND_URL: str = "http://localhost:5173"
+    # Optional public API base for email links (e.g. https://api.example.com). If empty, derived from FRONTEND_URL.
+    PUBLIC_API_URL: str = ""
     CORS_EXTRA_ORIGINS: str = ""  # Comma-separated extra origins (deprecated: use CORS_ALLOWED_ORIGINS)
     # CORS: comma-separated list. If set, used as the full list. If empty, uses FRONTEND_URL + common dev origins + CORS_EXTRA_ORIGINS
     CORS_ALLOWED_ORIGINS: str = ""
@@ -171,7 +201,7 @@ class Settings(BaseSettings):
     WHATSAPP_APP_SECRET: str = ""
     # Approved Meta template for embed website "Start on WhatsApp" (business-initiated first message).
     WHATSAPP_EMBED_WELCOME_TEMPLATE: str = ""
-    WHATSAPP_EMBED_WELCOME_TEMPLATE_LANGUAGE: str = "en"
+    WHATSAPP_EMBED_WELCOME_TEMPLATE_LANGUAGE: str = "en_US"
 
     @model_validator(mode="after")
     def _validate_settings(self):
@@ -257,6 +287,24 @@ class Settings(BaseSettings):
     # Admin Panel - first super admin (optional, for initial setup)
     ADMIN_EMAIL: str = ""
     ADMIN_PASSWORD: str = ""
+
+    # Public website Try Live Demo (/demo) - isolated tenant; see scripts/seed_website_demo_tenant.py
+    DEMO_PUBLIC_ENABLED: bool = False
+    DEMO_TENANT_ID: str = ""
+    # JSON maps: {"customer-support":"<uuid>", "ecommerce-order-taker":"<uuid>"}
+    DEMO_CHAT_PROJECT_IDS: str = ""
+    # JSON map: {"marketing-pro":"<campaign-uuid>", ...} - optional if campaigns seeded by preset
+    DEMO_CAMPAIGN_IDS: str = ""
+    DEMO_CHAT_RATE_LIMIT_PER_MINUTE: int = 30
+    DEMO_CALL_RATE_LIMIT_PER_HOUR_IP: int = 10
+    DEMO_CALL_RATE_LIMIT_PER_HOUR_PHONE: int = 3
+    DEMO_WHATSAPP_RATE_LIMIT_PER_HOUR_IP: int = 30
+    DEMO_WHATSAPP_RATE_LIMIT_PER_HOUR_PHONE: int = 10
+    # Main app login for the isolated demo tenant (synced on API startup + seed script)
+    DEMO_OWNER_EMAIL: str = ""
+    DEMO_OWNER_PASSWORD: str = ""
+    # Optional E.164 digits for public wa.me links (skip Meta lookup). Example: 14155551234
+    DEMO_WHATSAPP_NUMBER: str = ""
 
     class Config:
         # Find .env file in project root

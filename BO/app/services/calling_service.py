@@ -15,6 +15,7 @@ from twilio.rest import Client as TwilioClient
 from twilio.base.exceptions import TwilioRestException
 from sqlalchemy.orm import Session
 from typing import Optional
+from uuid import UUID
 
 from app.config import get_settings
 from app.models.tenant import Tenant
@@ -42,7 +43,10 @@ def _twilio_client(tenant: Tenant):
 class CallingService:
     def __init__(self, tenant: Optional[Tenant] = None):
         self._tenant = tenant
-        self.twilio = TwilioClient(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN)
+        if tenant:
+            self.twilio = self._client_for_tenant(tenant)
+        else:
+            self.twilio = TwilioClient(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN)
 
     def _client_for_tenant(self, tenant: Tenant):
         return _twilio_client(tenant)
@@ -105,14 +109,16 @@ class CallingService:
             )
         status_url = f"{webhook_base}/api/voice/status?call_id={call_id}"
         host = webhook_base.replace("https://", "wss://").replace("http://", "ws://")
-        stream_url = f"{host}/api/voice/media-stream"
+        stream_url = f"{host}/api/voice/media-stream?call_id={call_id}&tenant_id={tenant_id}"
+        # TwiML attribute values must escape & or Twilio rejects the document ("application error").
+        stream_url_escaped = stream_url.replace("&", "&amp;")
         status_cb = f"{webhook_base}/api/voice/stream-status?call_id={call_id}"
         status_cb_escaped = status_cb.replace("&", "&amp;")
         twiml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
             '<Response>'
             '<Connect>'
-            f'<Stream url="{stream_url}" statusCallback="{status_cb_escaped}">'
+            f'<Stream url="{stream_url_escaped}" statusCallback="{status_cb_escaped}">'
             f'<Parameter name="call_id" value="{call_id}"/>'
             f'<Parameter name="tenant_id" value="{tenant_id}"/>'
             "</Stream></Connect></Response>"
@@ -165,30 +171,88 @@ class CallingService:
         call_resource.update(status="completed")
         logger.info(f"Hung up call {twilio_call_sid}")
 
+    def redirect_call_to_live_agent(
+        self,
+        twilio_call_sid: str,
+        tenant: Tenant,
+        to_number: str,
+        *,
+        say_message: str | None = None,
+    ) -> None:
+        """Replace in-progress call TwiML with Dial to a live agent (ends Media Stream)."""
+        from app.services.voice_transfer import build_live_transfer_twiml
+
+        twilio = self._client_for_tenant(tenant)
+        caller_id = (tenant.outbound_phone_number or "").strip()
+        label = (getattr(tenant, "inbound_live_transfer_label", None) or "a team member").strip()
+        default_say = say_message or f"Please hold while we connect you with {label}."
+        twiml = build_live_transfer_twiml(
+            to_number,
+            caller_id=caller_id,
+            say_message=default_say,
+        )
+        twilio.calls(twilio_call_sid).update(twiml=twiml)
+        logger.info("Redirected Twilio call %s to live agent %s", twilio_call_sid, to_number[:6] + "...")
+
     # ────────────────────────────────────────────
     # Phone Number Management (Twilio direct)
     # ────────────────────────────────────────────
 
-    def list_available_numbers(self, area_code: str = "415", country: str = "US") -> list:
-        """Search for available phone numbers to buy."""
-        numbers = self.twilio.available_phone_numbers(country).local.list(
-            area_code=area_code,
-            voice_enabled=True,
-            limit=10,
-        )
-        return [
-            {
-                "phone_number": n.phone_number,
-                "friendly_name": n.friendly_name,
-                "locality": n.locality,
-                "region": n.region,
-            }
-            for n in numbers
-        ]
+    def list_available_numbers(self, area_code: str = "415", country: str = "US", limit: int = 15) -> list:
+        """Search for available phone numbers to buy (local, toll-free, mobile fallbacks)."""
+        area_code = (area_code or "").strip()
+        avail = self.twilio.available_phone_numbers(country)
+        seen: set[str] = set()
+        out: list[dict] = []
+
+        def _append(batch) -> None:
+            for n in batch or []:
+                pn = getattr(n, "phone_number", None)
+                if not pn or pn in seen:
+                    continue
+                seen.add(pn)
+                out.append(
+                    {
+                        "phone_number": pn,
+                        "friendly_name": getattr(n, "friendly_name", None),
+                        "locality": getattr(n, "locality", None),
+                        "region": getattr(n, "region", None),
+                    }
+                )
+
+        strategies: list = []
+        if area_code:
+            strategies.extend(
+                [
+                    lambda: avail.local.list(area_code=area_code, voice_enabled=True, limit=limit),
+                    lambda: avail.local.list(area_code=area_code, limit=limit),
+                    lambda: avail.toll_free.list(voice_enabled=True, limit=limit),
+                    lambda: avail.mobile.list(area_code=area_code, voice_enabled=True, limit=limit),
+                ]
+            )
+        else:
+            strategies.extend(
+                [
+                    lambda: avail.local.list(voice_enabled=True, limit=limit),
+                    lambda: avail.toll_free.list(voice_enabled=True, limit=limit),
+                ]
+            )
+
+        for fetch in strategies:
+            if len(out) >= limit:
+                break
+            try:
+                _append(fetch())
+            except TwilioRestException as e:
+                logger.debug("Twilio available-numbers search skipped: %s", e)
+
+        return out[:limit]
 
     def buy_phone_number(self, phone_number: str, tenant_id: str, db: Session) -> dict:
         """Buy a phone number from Twilio and assign it to a tenant (manual purchase, clears auto-provisioned)."""
-        incoming = self.twilio.incoming_phone_numbers.create(
+        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        client = self._client_for_tenant(tenant) if tenant else self.twilio
+        incoming = client.incoming_phone_numbers.create(
             phone_number=phone_number,
             voice_url=f"{settings.WEBHOOK_BASE_URL}/api/voice/inbound",
             voice_method="POST",
@@ -215,7 +279,7 @@ class CallingService:
         }
 
     def list_owned_numbers(self) -> list:
-        """List phone numbers already owned in this Twilio account."""
+        """List phone numbers already owned in this Twilio account (no tenant filter)."""
         numbers = self.twilio.incoming_phone_numbers.list(limit=50)
         return [
             {
@@ -226,9 +290,63 @@ class CallingService:
             for n in numbers
         ]
 
+    def list_owned_numbers_for_tenant(self, tenant: Tenant, db: Session) -> list:
+        """List numbers visible to this tenant (dedicated subaccount or shared-inventory rules)."""
+        client = self._client_for_tenant(tenant)
+        numbers = client.incoming_phone_numbers.list(limit=100)
+        dedicated = bool(tenant.twilio_account_sid and tenant.twilio_auth_token_encrypted)
+        if dedicated:
+            return [
+                {
+                    "sid": n.sid,
+                    "phone_number": n.phone_number,
+                    "friendly_name": n.friendly_name,
+                }
+                for n in numbers
+            ]
+
+        from app.models.phone_number import PhoneNumber
+
+        tid_short = str(tenant.id)[:8]
+        other_tenants = db.query(Tenant).filter(Tenant.id != tenant.id).all()
+        other_sids = {t.twilio_phone_number_sid for t in other_tenants if t.twilio_phone_number_sid}
+        other_phones = {t.outbound_phone_number for t in other_tenants if t.outbound_phone_number}
+        inventory_by_phone: dict[str, UUID] = {}
+        for row in db.query(PhoneNumber).filter(PhoneNumber.tenant_id.isnot(None)).all():
+            if row.phone_number:
+                inventory_by_phone[row.phone_number] = row.tenant_id
+
+        visible: list[dict] = []
+        for n in numbers:
+            fn = (n.friendly_name or "") or ""
+            belongs_current = (
+                (tenant.twilio_phone_number_sid and n.sid == tenant.twilio_phone_number_sid)
+                or (tenant.outbound_phone_number and n.phone_number == tenant.outbound_phone_number)
+                or f"AI Caller - {tid_short}" in fn
+            )
+            if belongs_current:
+                visible.append(
+                    {"sid": n.sid, "phone_number": n.phone_number, "friendly_name": n.friendly_name}
+                )
+                continue
+            if fn.startswith("AI Caller -") and tid_short not in fn:
+                continue
+            if n.sid in other_sids or n.phone_number in other_phones:
+                continue
+            inv_owner = inventory_by_phone.get(n.phone_number)
+            if inv_owner and inv_owner != tenant.id:
+                continue
+            # Unassigned on shared account — available for this tenant to claim
+            visible.append(
+                {"sid": n.sid, "phone_number": n.phone_number, "friendly_name": n.friendly_name}
+            )
+        return visible
+
     def set_phone_number(self, phone_number_sid: str, tenant_id: str, db: Session) -> dict:
         """Assign an existing Twilio number to a tenant (manual assignment, clears auto-provisioned)."""
-        number = self.twilio.incoming_phone_numbers(phone_number_sid).fetch()
+        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        client = self._client_for_tenant(tenant) if tenant else self.twilio
+        number = client.incoming_phone_numbers(phone_number_sid).fetch()
 
         tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
         if tenant:
