@@ -1,0 +1,740 @@
+/* About page — hero, company, CEO, parent org */
+
+.website-root .ws-about {
+  background: #fcfcfc;
+}
+
+/* Hero — full-width, matches home ws-hero (no card border) */
+.website-root .ws-about-hero {
+  overflow: visible;
+  padding-top: 1.5rem;
+  padding-bottom: 0.5rem;
+}
+
+.website-root .ws-about-hero__eyebrow {
+  margin: 0 0 0.65rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #2563eb;
+}
+
+.website-root .ws-about-hero__grid {
+  align-items: center;
+}
+
+.website-root .ws-about-hero .ws-hero-desc {
+  text-align: justify;
+  text-justify: inter-word;
+}
+
+/* About hero visual — team photo + floating chips */
+.website-root .ws-about-hero-visual {
+  width: 100%;
+  min-width: 0;
+}
+
+.website-root .ws-about-hero-visual__frame {
+  position: relative;
+  border-radius: 1.25rem;
+  overflow: hidden;
+  box-shadow: 0 24px 56px rgba(15, 23, 42, 0.12);
+}
+
+.website-root .ws-about-hero-visual__photo {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  object-position: center 20%;
+}
+
+.website-root .ws-about-hero-visual__float {
+  position: absolute;
+  padding: 0.65rem 0.85rem;
+  border-radius: 0.85rem;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.1);
+  backdrop-filter: blur(8px);
+}
+
+.website-root .ws-about-hero-visual__float-label {
+  display: block;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #64748b;
+}
+
+.website-root .ws-about-hero-visual__float strong {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.website-root .ws-about-hero-visual__float--channels {
+  left: 0.75rem;
+  bottom: 3.25rem;
+}
+
+.website-root .ws-about-hero-visual__float--agents {
+  right: 0.75rem;
+  top: 0.75rem;
+  background: #2563eb;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.website-root .ws-about-hero-visual__float--agents .ws-about-hero-visual__float-label,
+.website-root .ws-about-hero-visual__float--agents strong {
+  color: #ffffff;
+}
+
+.website-root .ws-about-hero-visual__float--agents .ws-about-hero-visual__float-label {
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.website-root .ws-about-hero-visual__avatars {
+  position: absolute;
+  left: 0.75rem;
+  bottom: 0.75rem;
+  display: flex;
+  align-items: center;
+  padding: 0.35rem 0.5rem 0.35rem 0.35rem;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+}
+
+.website-root .ws-about-hero-visual__avatars span {
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-left: -0.35rem;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: linear-gradient(135deg, #dbeafe, #eff6ff);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.12);
+}
+
+.website-root .ws-about-hero-visual__avatars span:first-child {
+  margin-left: 0;
+  background: url('https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=80&h=80&fit=crop&crop=faces') center / cover;
+}
+
+.website-root .ws-about-hero-visual__avatars span:nth-child(2) {
+  background: url('https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=80&h=80&fit=crop&crop=faces') center / cover;
+}
+
+.website-root .ws-about-hero-visual__avatars span:nth-child(3) {
+  background: url('https://images.unsplash.com/photo-1580489944761-15a19d654956?w=80&h=80&fit=crop&crop=faces') center / cover;
+}
+
+.website-root .ws-about-hero-visual__avatars-more {
+  display: grid;
+  place-items: center;
+  font-size: 0.65rem;
+  font-weight: 800;
+  color: #2563eb;
+  background: #eff6ff !important;
+}
+
+/* Shared section typography */
+.website-root .ws-about-section__eyebrow {
+  margin: 0 0 0.5rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #2563eb;
+}
+
+.website-root .ws-about-section__eyebrow--light {
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.website-root .ws-about-section__title {
+  margin: 0 0 1rem;
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: #0f172a;
+}
+
+/* Company */
+.website-root .ws-about-company {
+  padding: 2.5rem 0 3rem;
+}
+
+.website-root .ws-about-company__intro {
+  display: grid;
+  gap: 2rem;
+  align-items: start;
+}
+
+@media (min-width: 960px) {
+  .website-root .ws-about-company__intro {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    gap: 2.5rem;
+  }
+}
+
+.website-root .ws-about-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0 0 1.15rem;
+}
+
+.website-root .ws-about-tags__item {
+  padding: 0.28rem 0.65rem;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid rgba(37, 99, 235, 0.16);
+}
+
+/* What teams run on Advancall — featured band */
+.website-root .ws-about-features-section {
+  padding: 0 0 3rem;
+}
+
+.website-root .ws-about-features__shell {
+  padding: 2.25rem 1.35rem 2rem;
+  border-radius: 1.5rem;
+  background: #ffffff;
+  border: 1px solid rgba(37, 99, 235, 0.12);
+  box-shadow: 0 20px 56px rgba(37, 99, 235, 0.08);
+}
+
+@media (min-width: 768px) {
+  .website-root .ws-about-features__shell {
+    padding: 2.75rem 2rem 2.25rem;
+  }
+}
+
+.website-root .ws-about-features__head--center {
+  text-align: center;
+  margin-bottom: 1.75rem;
+}
+
+.website-root .ws-about-features__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.75rem;
+  padding: 0.35rem 0.75rem;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid rgba(37, 99, 235, 0.16);
+}
+
+.website-root .ws-about-features__title-lg {
+  margin: 0;
+  font-size: clamp(1.45rem, 3.2vw, 2rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: #0f172a;
+}
+
+.website-root .ws-about-features__sub--center {
+  margin: 0.65rem auto 0;
+  max-width: 40rem;
+  font-size: 0.975rem;
+  line-height: 1.6;
+  color: #64748b;
+}
+
+.website-root .ws-about-features__grid {
+  display: grid;
+  gap: 0.85rem;
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 640px) {
+  .website-root .ws-about-features__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) {
+  .website-root .ws-about-features__grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem;
+  }
+}
+
+.website-root .ws-about-features__card--rich {
+  position: relative;
+  padding: 1.25rem 1.15rem 1.15rem;
+  border-radius: 1.1rem;
+  background: #f8fafc;
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.03);
+  transition: border-color 0.22s ease, box-shadow 0.22s ease, transform 0.22s ease, background 0.22s ease;
+  overflow: hidden;
+}
+
+.website-root .ws-about-features__card--rich::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: #2563eb;
+  opacity: 0.85;
+}
+
+.website-root .ws-about-features__card--rich:hover {
+  background: #ffffff;
+  border-color: rgba(37, 99, 235, 0.22);
+  box-shadow: 0 16px 36px rgba(37, 99, 235, 0.12);
+  transform: translateY(-3px);
+}
+
+.website-root .ws-about-features__card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.85rem;
+}
+
+.website-root .ws-about-features__index {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #94a3b8;
+}
+
+.website-root .ws-about-features__icon--rich {
+  display: inline-grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 0.75rem;
+  background: #2563eb;
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.28);
+}
+
+.website-root .ws-about-features__card--rich h4 {
+  margin: 0 0 0.4rem;
+  font-size: 1rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.website-root .ws-about-features__card--rich p {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: #64748b;
+}
+
+.website-root .ws-about-features__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-top: 1.75rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.website-root .ws-about-features__cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.7rem 1.15rem;
+  border-radius: 9999px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #2563eb;
+  text-decoration: none;
+  background: #eff6ff;
+  border: 1px solid rgba(37, 99, 235, 0.18);
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.website-root .ws-about-features__cta:hover {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.website-root .ws-about-company__prose {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  font-size: 1rem;
+  line-height: 1.7;
+  color: #475569;
+}
+
+.website-root .ws-about-company__prose p {
+  text-align: justify;
+  text-justify: inter-word;
+}
+
+.website-root .ws-about-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.website-root .ws-about-stats__heading {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0 0 0.15rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #64748b;
+}
+
+.website-root .ws-about-stats__heading-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: #2563eb;
+}
+
+.website-root .ws-about-stats__item {
+  position: relative;
+  padding: 1.15rem 1.1rem 1.05rem;
+  border-radius: 1rem;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.website-root .ws-about-stats__item:hover {
+  border-color: rgba(37, 99, 235, 0.22);
+  box-shadow: 0 12px 28px rgba(37, 99, 235, 0.1);
+  transform: translateY(-2px);
+}
+
+.website-root .ws-about-stats__icon {
+  display: inline-grid;
+  place-items: center;
+  width: 1.85rem;
+  height: 1.85rem;
+  margin-bottom: 0.55rem;
+  border-radius: 0.5rem;
+  background: #eff6ff;
+  color: #2563eb;
+  border: 1px solid rgba(37, 99, 235, 0.12);
+}
+
+.website-root .ws-about-stats__value {
+  display: block;
+  font-size: 1.5rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #2563eb;
+}
+
+.website-root .ws-about-stats__label {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #64748b;
+}
+
+/* CEO message */
+.website-root .ws-about-ceo {
+  padding: 0 0 3rem;
+}
+
+.website-root .ws-about-ceo__panel {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 1.35rem;
+  background: #ffffff;
+  color: #0f172a;
+  border: none;
+  box-shadow: none;
+}
+
+@media (min-width: 768px) {
+  .website-root .ws-about-ceo__panel {
+    grid-template-columns: minmax(16rem, 38%) 1fr;
+    align-items: stretch;
+  }
+}
+
+.website-root .ws-about-ceo__media {
+  min-height: 14rem;
+  background: #1e293b;
+}
+
+@media (min-width: 768px) {
+  .website-root .ws-about-ceo__media {
+    min-height: 100%;
+  }
+}
+
+.website-root .ws-about-ceo__photo {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 14rem;
+  object-fit: cover;
+  object-position: center 15%;
+}
+
+@media (min-width: 768px) {
+  .website-root .ws-about-ceo__photo {
+    min-height: 100%;
+  }
+}
+
+.website-root .ws-about-ceo__body {
+  padding: 2rem 1.75rem;
+  background: #ffffff;
+}
+
+@media (min-width: 768px) {
+  .website-root .ws-about-ceo__body {
+    padding: 2.25rem 2.25rem 2.5rem;
+  }
+}
+
+.website-root .ws-about-ceo__mark {
+  display: grid;
+  place-items: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  margin-bottom: 1rem;
+  border-radius: 1rem;
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.website-root .ws-about-ceo__quote {
+  margin: 0;
+  font-size: clamp(1.05rem, 2.2vw, 1.25rem);
+  font-weight: 500;
+  font-style: normal;
+  line-height: 1.65;
+  color: #334155;
+  text-align: justify;
+  text-justify: inter-word;
+}
+
+.website-root .ws-about-ceo__meta {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 1.75rem;
+}
+
+.website-root .ws-about-ceo__avatar {
+  display: grid;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 50%;
+  background: #2563eb;
+  font-size: 0.875rem;
+  font-weight: 800;
+  color: #ffffff;
+  font-style: normal;
+}
+
+.website-root .ws-about-ceo__avatar--team {
+  border-radius: 0.85rem;
+}
+
+.website-root .ws-about-ceo__name {
+  display: block;
+  font-size: 1rem;
+  font-weight: 700;
+  font-style: normal;
+  color: #0f172a;
+}
+
+.website-root .ws-about-ceo__role {
+  margin: 0.2rem 0 0;
+  font-size: 0.8125rem;
+  color: #64748b;
+}
+
+/* Parent company */
+.website-root .ws-about-parent {
+  padding: 0 0 3rem;
+}
+
+.website-root .ws-about-parent__card {
+  display: grid;
+  gap: 1.25rem;
+  padding: 2rem 1.75rem;
+  border-radius: 1.35rem;
+  background: #ffffff;
+  border: none;
+  box-shadow: none;
+}
+
+@media (min-width: 768px) {
+  .website-root .ws-about-parent__card {
+    grid-template-columns: auto 1fr;
+    gap: 1.75rem;
+    padding: 2.25rem 2rem;
+  }
+}
+
+.website-root .ws-about-parent__icon {
+  display: grid;
+  place-items: center;
+  width: 3.75rem;
+  height: 3.75rem;
+  border-radius: 1rem;
+  background: #eff6ff;
+  color: #2563eb;
+  border: 1px solid rgba(37, 99, 235, 0.18);
+}
+
+.website-root .ws-about-parent__desc {
+  margin: 0 0 1.25rem;
+  max-width: 52rem;
+  font-size: 1rem;
+  line-height: 1.65;
+  color: #475569;
+  text-align: justify;
+  text-justify: inter-word;
+}
+
+.website-root .ws-about-parent__list {
+  margin: 0 0 1.25rem;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.65rem;
+}
+
+@media (min-width: 640px) {
+  .website-root .ws-about-parent__list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 1.25rem;
+  }
+}
+
+.website-root .ws-about-parent__list li {
+  position: relative;
+  padding-left: 1.1rem;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: #334155;
+  text-align: justify;
+  text-justify: inter-word;
+}
+
+.website-root .ws-about-parent__list li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.55rem;
+  width: 0.35rem;
+  height: 0.35rem;
+  border-radius: 50%;
+  background: #2563eb;
+}
+
+.website-root .ws-about-parent__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: #2563eb;
+  text-decoration: none;
+}
+
+.website-root .ws-about-parent__link:hover {
+  color: #1d4ed8;
+}
+
+/* Bottom strip */
+.website-root .ws-about-bottom {
+  padding: 0 0 3rem;
+}
+
+.website-root .ws-about-bottom__inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.35rem 1.5rem;
+  border-radius: 1rem;
+  background: #eff6ff;
+  border: none;
+}
+
+.website-root .ws-about-bottom__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.website-root .ws-about-bottom__text {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: #1e3a8a;
+}
+
+/* Buttons (shared with legacy about styles in website.css) */
+.website-root .ws-about-page__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.75rem 1.25rem;
+  border-radius: 9999px;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+  gap: 0.4rem;
+}
+
+.website-root .ws-about-page__btn--primary {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.website-root .ws-about-page__btn--primary:hover {
+  background: #1d4ed8;
+}
+
+.website-root .ws-about-page__btn--ghost {
+  border: 1.5px solid #e2e8f0;
+  color: #334155;
+  background: #ffffff;
+}
+
+.website-root .ws-about-page__btn--ghost:hover {
+  border-color: rgba(37, 99, 235, 0.22);
+  background: #f8fafc;
+}

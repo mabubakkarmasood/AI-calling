@@ -191,9 +191,9 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 /* DARK MODE OVERRIDES (preserved from original)                */
 /* ══════════════════════════════════════════════════════════════ */
 
-html.dark,
-html.dark body,
-html.dark #root {
+html.dark:not(:has(.website-root)),
+html.dark:not(:has(.website-root)) body,
+html.dark:not(:has(.website-root)) #root {
   background-color: #0f172a !important;
 }
 html.dark .bg-white:not(.preserve-white) {
@@ -252,23 +252,39 @@ html.dark .text-orange-700, html.dark .text-orange-800 { color: rgb(254 215 170)
 html.dark .text-green-700, html.dark .text-green-800 { color: rgb(187 247 208) !important; }
 html.dark .text-yellow-700, html.dark .text-yellow-800 { color: rgb(254 240 138) !important; }
 html.dark .text-red-700, html.dark .text-red-800 { color: rgb(254 202 202) !important; }
-.dark body {
+/* SaaS app only — marketing (.website-root) uses its own light palette */
+html.dark:not(:has(.website-root)) body {
   color: white !important;
 }
-html.dark h1, html.dark h2, html.dark h3, html.dark h4, html.dark h5, html.dark h6,
-html.dark p, html.dark span, html.dark label, html.dark td, html.dark th, html.dark li, html.dark small {
+html.dark:not(:has(.website-root)) h1,
+html.dark:not(:has(.website-root)) h2,
+html.dark:not(:has(.website-root)) h3,
+html.dark:not(:has(.website-root)) h4,
+html.dark:not(:has(.website-root)) h5,
+html.dark:not(:has(.website-root)) h6,
+html.dark:not(:has(.website-root)) p,
+html.dark:not(:has(.website-root)) span,
+html.dark:not(:has(.website-root)) label,
+html.dark:not(:has(.website-root)) td,
+html.dark:not(:has(.website-root)) th,
+html.dark:not(:has(.website-root)) li,
+html.dark:not(:has(.website-root)) small {
   color: white !important;
 }
-html.dark .text-gray-400, html.dark .text-gray-500, html.dark .text-gray-600, html.dark .text-gray-700, html.dark .text-gray-900 {
+html.dark:not(:has(.website-root)) .text-gray-400,
+html.dark:not(:has(.website-root)) .text-gray-500,
+html.dark:not(:has(.website-root)) .text-gray-600,
+html.dark:not(:has(.website-root)) .text-gray-700,
+html.dark:not(:has(.website-root)) .text-gray-900 {
   color: white !important;
 }
-html.dark div {
+html.dark:not(:has(.website-root)) div {
   color: inherit;
 }
-html.dark a:not(.btn-primary) {
+html.dark:not(:has(.website-root)) a:not(.btn-primary) {
   color: #93c5fd !important;
 }
-html.dark a:not(.btn-primary):hover {
+html.dark:not(:has(.website-root)) a:not(.btn-primary):hover {
   color: #bfdbfe !important;
 }
 html.dark input,

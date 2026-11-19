@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Outlet, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Loader2, MessageCircle, FileText, Phone, History } from 'lucide-react';
+import { ArrowLeft, Loader2, MessageCircle, FileText, Phone, History, Calendar } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { chatProjectApi } from '../../services/api';
 import { cn } from '../../lib/utils';
@@ -12,9 +12,10 @@ const tabs = [
   { name: 'Chat Records', path: 'records', icon: History, feature: ['chat_projects', 'embed_chat_widget'] },
   { name: 'Knowledge Base', path: 'knowledge-base', icon: FileText, feature: ['knowledge_base_chat', 'chat_projects', 'embed_chat_widget'] },
   { name: 'WhatsApp', path: 'whatsapp', icon: Phone, feature: ['chat_projects', 'embed_chat_widget', 'whatsapp'] },
+  { name: 'Appointments', path: 'appointments', icon: Calendar, feature: ['chat_projects', 'embed_chat_widget'] },
 ] as const;
 
-const TAB_ROUTE_ORDER = ['support', 'records', 'knowledge-base', 'whatsapp'] as const;
+const TAB_ROUTE_ORDER = ['support', 'records', 'knowledge-base', 'whatsapp', 'appointments'] as const;
 
 export function ChatProjectIndexRedirect() {
   const { projectId } = useParams<{ projectId: string }>();

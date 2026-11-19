@@ -30,14 +30,12 @@ const iconMap = {
 
 const AUTOPLAY_MS = 4500;
 const CARD_GAP = 20;
-const CAROUSEL_BG_SRC = '/agent-robo/feature-carousel-bg.png';
 
 export default function FeatureCarousel() {
   const viewportRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(0);
   const [paused, setPaused] = useState(false);
   const [offsetX, setOffsetX] = useState(0);
-  const [layout, setLayout] = useState({ cardW: 0, viewportW: 0, bgShiftY: 0 });
 
   const goTo = useCallback((index: number) => {
     const total = features.length;
@@ -46,15 +44,6 @@ export default function FeatureCarousel() {
 
   const prev = useCallback(() => goTo(active - 1), [active, goTo]);
   const next = useCallback(() => goTo(active + 1), [active, goTo]);
-
-  const getBgShiftX = useCallback(
-    (index: number) => {
-      if (!layout.cardW || !layout.viewportW) return 0;
-      const cardCenter = offsetX + index * (layout.cardW + CARD_GAP) + layout.cardW / 2;
-      return layout.viewportW / 2 - cardCenter;
-    },
-    [layout.cardW, layout.viewportW, offsetX],
-  );
 
   const updateLayout = useCallback(() => {
     const viewport = viewportRef.current;
@@ -66,14 +55,7 @@ export default function FeatureCarousel() {
     const viewportW = viewport.offsetWidth;
     const center = viewportW / 2 - cardW / 2 - active * (cardW + CARD_GAP);
 
-    const viewportRect = viewport.getBoundingClientRect();
-    const cardRect = card.getBoundingClientRect();
-    const cardCenterY = cardRect.top + cardRect.height / 2 - viewportRect.top;
-    const viewportCenterY = viewportRect.height / 2;
-    const bgShiftY = viewportCenterY - cardCenterY;
-
     setOffsetX(center);
-    setLayout({ cardW, viewportW, bgShiftY });
   }, [active]);
 
   useEffect(() => {
@@ -114,10 +96,6 @@ export default function FeatureCarousel() {
           <ChevronRight className="h-5 w-5" strokeWidth={2} />
         </button>
 
-        <div className="ws-feature-carousel-bg" aria-hidden>
-          <img src={CAROUSEL_BG_SRC} alt="" draggable={false} />
-        </div>
-
         <div className="ws-feature-carousel-fade ws-feature-carousel-fade--left" aria-hidden />
         <div className="ws-feature-carousel-fade ws-feature-carousel-fade--right" aria-hidden />
 
@@ -131,7 +109,6 @@ export default function FeatureCarousel() {
               const Icon = iconMap[feature.icon as keyof typeof iconMap] || Phone;
               const isActive = index === active;
               const distance = Math.abs(index - active);
-              const bgShiftX = getBgShiftX(index);
 
               return (
                 <motion.article
@@ -147,46 +124,33 @@ export default function FeatureCarousel() {
                   }}
                   transition={{ type: 'spring', stiffness: 280, damping: 28 }}
                 >
-                  <div className="ws-feature-carousel-card__glass" aria-hidden>
-                    <img
-                      className="ws-feature-carousel-card__bg-blur"
-                      src={CAROUSEL_BG_SRC}
-                      alt=""
-                      draggable={false}
-                      style={{
-                        transform: `translate(calc(-50% + ${bgShiftX}px), calc(-50% + ${layout.bgShiftY}px))`,
-                      }}
-                    />
-                    <div className="ws-feature-carousel-card__glass-tint" />
-                  </div>
-
                   <div className="ws-feature-carousel-card__content">
                     <div className="ws-feature-carousel-card__top">
-                      <Sparkles className="h-4 w-4 opacity-60" strokeWidth={1.5} />
-                      <span className="text-xs font-medium uppercase tracking-wider text-white/70">
+                      <Sparkles className="h-4 w-4 opacity-90" strokeWidth={1.5} />
+                      <span className="ws-text-muted text-xs font-medium uppercase tracking-wider">
                         {feature.category}
                       </span>
-                      <ArrowUpRight className="h-4 w-4 opacity-60" strokeWidth={1.5} />
+                      <ArrowUpRight className="h-4 w-4" strokeWidth={1.5} />
                     </div>
 
                     <div className="ws-feature-carousel-card__visual">
                       <div className="ws-feature-carousel-card__icon-ring">
-                        <Icon className="h-14 w-14 text-white/90 sm:h-16 sm:w-16" strokeWidth={1.25} />
+                        <Icon className="h-14 w-14 sm:h-16 sm:w-16" strokeWidth={1.25} />
                       </div>
                     </div>
 
                     <div className="ws-feature-carousel-card__body">
-                      <p className="text-xs font-medium uppercase tracking-wider text-white/50">
+                      <p className="ws-text-muted text-xs font-medium uppercase tracking-wider">
                         {feature.category}
                       </p>
-                      <h3 className="mt-1 text-lg font-semibold leading-snug text-white">{feature.title}</h3>
+                      <h3 className="mt-1 text-lg font-semibold leading-snug">{feature.title}</h3>
                       <p className="ws-text-muted mt-2 line-clamp-3 text-sm leading-relaxed">{feature.desc}</p>
                     </div>
 
                     <div className="ws-feature-carousel-card__footer">
                       <div>
-                        <p className="text-[10px] font-medium uppercase tracking-wider text-white/45">Included</p>
-                        <p className="text-sm font-semibold text-white">{feature.highlight}</p>
+                        <p className="ws-text-muted text-[10px] font-medium uppercase tracking-wider">Included</p>
+                        <p className="text-sm font-semibold">{feature.highlight}</p>
                       </div>
                       <a
                         href="/register"

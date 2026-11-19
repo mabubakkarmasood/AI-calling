@@ -5,7 +5,7 @@ import {
   Phone, Megaphone, Plug, Database, Bot, Settings, Shield,
   Mail, LogOut, Link2, ChevronDown, ChevronRight, MessageCircle,
   AlertTriangle, Activity, Layers, ShoppingCart, Package, Ticket,
-  CreditCard, UserX, ClipboardList, SlidersHorizontal,
+  CreditCard, UserX, ClipboardList, SlidersHorizontal, Mic2,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useAdminStore } from '../../store/adminStore';
@@ -59,6 +59,15 @@ const navStructure: (NavItem | NavGroup)[] = [
     children: [
       { name: 'Twilio & SendGrid', href: '/admin/config/twilio', icon: Phone, permission: 'system' },
       { name: 'OpenAI', href: '/admin/config/openai', icon: Bot, permission: 'system' },
+      { name: 'ElevenLabs', href: '/admin/config/elevenlabs', icon: Mic2, permission: 'system' },
+    ],
+  },
+
+  {
+    label: 'Website',
+    defaultOpen: true,
+    items: [
+      { name: 'Contact Us', href: '/admin/website/contact', icon: Mail, permission: 'system' },
     ],
   },
 

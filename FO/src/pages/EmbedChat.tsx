@@ -11,6 +11,7 @@ import {
   ProductDetailModal,
   type EmbedProduct,
 } from '../components/embed/EmbedProductCard';
+import LiveAgentContactForm from '../components/embed/LiveAgentContactForm';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
@@ -131,7 +132,9 @@ export default function EmbedChat() {
   const [whatsappSent, setWhatsappSent] = useState(false);
   const [whatsappError, setWhatsappError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState('');
+  const [conversationId, setConversationId] = useState('');
   const [handoffActive, setHandoffActive] = useState(false);
+  const [liveAgentFormRequired, setLiveAgentFormRequired] = useState(false);
   const lastPollRef = useRef<string>('');
 
   useEffect(() => {
@@ -248,6 +251,8 @@ export default function EmbedChat() {
         localStorage.setItem(`aicaller_session_${projectParam}`, data.session_id);
       }
       setHandoffActive(!!data.handoff_active);
+      setLiveAgentFormRequired(!!data.live_agent_form_required);
+      if (data.conversation_id) setConversationId(data.conversation_id);
       setMessages((m) => [...m, {
         role: 'assistant',
         content: data.answer,
@@ -429,6 +434,24 @@ export default function EmbedChat() {
             <div ref={messagesEndRef} />
           </div>
 
+          {liveAgentFormRequired && (
+            <div className="flex-shrink-0 px-3 pb-2">
+              <LiveAgentContactForm
+                tenantId={tenantId}
+                projectId={projectParam}
+                sessionId={sessionId}
+                conversationId={conversationId}
+                primaryColor={primaryColor}
+                compact
+                onSuccess={(answer, handoff) => {
+                  setLiveAgentFormRequired(false);
+                  setHandoffActive(handoff);
+                  setMessages((m) => [...m, { role: 'assistant', content: answer }]);
+                }}
+              />
+            </div>
+          )}
+
           {/* Chat input */}
           <div className="flex-shrink-0 p-3 border-t border-gray-200 dark:border-gray-700">
             <div className="flex gap-2">
@@ -504,6 +527,22 @@ export default function EmbedChat() {
                     </div>
                   </div>
                 ) : null}
+
+                {liveAgentFormRequired && (
+                  <LiveAgentContactForm
+                    tenantId={tenantId}
+                    projectId={projectParam}
+                    sessionId={sessionId}
+                    conversationId={conversationId}
+                    primaryColor={primaryColor}
+                    onSuccess={(answer, handoff) => {
+                      setLiveAgentFormRequired(false);
+                      setHandoffActive(handoff);
+                      setActiveTab('chat');
+                      setMessages((m) => [...m, { role: 'assistant', content: answer }]);
+                    }}
+                  />
+                )}
 
                 {/* WhatsApp phone input */}
                 <div className="border-t border-gray-200 dark:border-gray-700 pt-4 min-w-0">

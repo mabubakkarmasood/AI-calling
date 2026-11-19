@@ -39,10 +39,34 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
   const [sendingEmail, setSendingEmail] = useState('');
   const [smtpHost, setSmtpHost] = useState('');
   const [smtpPort, setSmtpPort] = useState(587);
+  const [smtpSecurity, setSmtpSecurity] = useState<'auto' | 'ssl' | 'starttls' | 'none'>('auto');
   const [smtpUser, setSmtpUser] = useState('');
   const [smtpPassword, setSmtpPassword] = useState('');
   const [sendgridApiKey, setSendgridApiKey] = useState('');
+  const [smtpPasswordConfigured, setSmtpPasswordConfigured] = useState(false);
+  const [sendgridKeyConfigured, setSendgridKeyConfigured] = useState(false);
   const [savingEmail, setSavingEmail] = useState(false);
+  const [testingEmail, setTestingEmail] = useState(false);
+
+  const applyTenantEmailFromApi = (data: Record<string, unknown> | null | undefined) => {
+    if (!data) return;
+    const provider = data.email_provider as string | null | undefined;
+    if (provider === 'gmail' || provider === 'smtp' || provider === 'sendgrid' || provider === 'brevo') {
+      setEmailProvider(provider);
+    }
+    if (typeof data.sending_email === 'string') setSendingEmail(data.sending_email);
+    if (typeof data.smtp_host === 'string') setSmtpHost(data.smtp_host);
+    if (typeof data.smtp_port === 'number') setSmtpPort(data.smtp_port);
+    if (typeof data.smtp_user === 'string') setSmtpUser(data.smtp_user);
+    const sec = data.smtp_security as string | null | undefined;
+    if (sec === 'auto' || sec === 'ssl' || sec === 'starttls' || sec === 'none') {
+      setSmtpSecurity(sec);
+    }
+    setSmtpPasswordConfigured(Boolean(data.smtp_password_configured));
+    setSendgridKeyConfigured(Boolean(data.sendgrid_api_key_configured));
+    setSmtpPassword('');
+    setSendgridApiKey('');
+  };
 
   useEffect(() => {
     if (tab) setActiveTab(tab);
@@ -69,7 +93,7 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
         total_leads: l.total_leads || 0,
         leads_with_email: l.leads_with_email || 0,
       })));
-      if (tenantRes?.data?.sending_email) setSendingEmail(tenantRes.data.sending_email);
+      if (tenantRes?.data) applyTenantEmailFromApi(tenantRes.data as Record<string, unknown>);
     } catch (err) {
       toast.error('Failed to load email lists');
     } finally {
@@ -87,17 +111,33 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
       if (emailProvider === 'smtp') {
         payload.smtp_host = smtpHost.trim() || null;
         payload.smtp_port = smtpPort || 587;
+        payload.smtp_security = smtpSecurity;
         payload.smtp_user = smtpUser.trim() || null;
         if (smtpPassword) payload.smtp_password = smtpPassword;
       } else if (emailProvider === 'sendgrid' && sendgridApiKey) {
         payload.sendgrid_api_key = sendgridApiKey;
       }
       await tenantApi.update(payload);
+      const refreshed = await tenantApi.getCurrent();
+      applyTenantEmailFromApi(refreshed.data as Record<string, unknown>);
       toast.success('Email settings saved');
     } catch (err: any) {
       handleApiError(err, 'Failed to save');
     } finally {
       setSavingEmail(false);
+    }
+  };
+
+  const handleTestEmailSettings = async () => {
+    setTestingEmail(true);
+    try {
+      const to = sendingEmail.trim();
+      const { data } = await emailApi.testSettings(to ? { to_email: to } : undefined);
+      toast.success(`Test email sent to ${data.sent_to}`);
+    } catch (err: unknown) {
+      handleApiError(err, 'Test email failed');
+    } finally {
+      setTestingEmail(false);
     }
   };
 
@@ -194,7 +234,13 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
           {/* Email configuration - use your company email */}
           <div className="space-y-4 p-4 rounded-lg bg-gray-50 dark:bg-gray-800/50">
             <h4 className="font-medium text-gray-900 dark:text-white">Email settings</h4>
-            <p className="text-sm text-gray-600 dark:text-gray-400">Use your company email (SMTP, SendGrid, Brevo, or Gmail). No Gmail required for corporate domains.</p>
+            <p className="text-sm text-gray-600 dark:text-gray-400">
+              Outbound mail for campaigns and appointment confirmations uses the provider below.{' '}
+              <Link to="/app/integrations" className="text-primary-600 hover:underline">
+                Google Integrations
+              </Link>{' '}
+              is for Sheets and Calendar only (not required for SMTP).
+            </p>
 
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Provider</label>
@@ -203,7 +249,7 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
                 onChange={(e) => setEmailProvider(e.target.value as 'gmail' | 'smtp' | 'sendgrid' | 'brevo')}
                 className="input-field max-w-xs"
               >
-                <option value="smtp">SMTP (Microsoft 365, Outlook, your mail server)</option>
+                <option value="smtp">SMTP (any mail host — cPanel, M365, Google, etc.)</option>
                 <option value="sendgrid">SendGrid</option>
                 <option value="brevo">Brevo (connect in Integrations first)</option>
                 <option value="gmail">Gmail (connect in Integrations)</option>
@@ -223,13 +269,21 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
 
             {emailProvider === 'smtp' && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="md:col-span-2">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Use the outgoing (SMTP) settings from your email provider. Example: host{' '}
+                    <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">mail.yourdomain.com</code>, port{' '}
+                    <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">465</code> with SSL/TLS or port{' '}
+                    <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">587</code> with STARTTLS.
+                  </p>
+                </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">SMTP host</label>
                   <input
                     type="text"
                     value={smtpHost}
                     onChange={(e) => setSmtpHost(e.target.value)}
-                    placeholder="e.g. smtp.office365.com"
+                    placeholder="e.g. mail.yourdomain.com"
                     className="input-field w-full"
                   />
                 </div>
@@ -241,6 +295,21 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
                     onChange={(e) => setSmtpPort(parseInt(e.target.value) || 587)}
                     className="input-field w-full"
                   />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Security</label>
+                  <select
+                    value={smtpSecurity}
+                    onChange={(e) =>
+                      setSmtpSecurity(e.target.value as 'auto' | 'ssl' | 'starttls' | 'none')
+                    }
+                    className="input-field w-full"
+                  >
+                    <option value="auto">Auto (465 → SSL, else STARTTLS)</option>
+                    <option value="ssl">SSL/TLS (typical for port 465)</option>
+                    <option value="starttls">STARTTLS (typical for port 587)</option>
+                    <option value="none">None (plain — rare)</option>
+                  </select>
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Username</label>
@@ -258,9 +327,16 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
                     type="password"
                     value={smtpPassword}
                     onChange={(e) => setSmtpPassword(e.target.value)}
-                    placeholder="App password or SMTP password"
+                    placeholder={
+                      smtpPasswordConfigured
+                        ? 'Password saved — enter only to change'
+                        : 'App password or SMTP password'
+                    }
                     className="input-field w-full"
                   />
+                  {smtpPasswordConfigured && !smtpPassword && (
+                    <p className="text-xs text-green-600 dark:text-green-400 mt-1">SMTP password is stored securely.</p>
+                  )}
                 </div>
               </div>
             )}
@@ -272,9 +348,14 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
                   type="password"
                   value={sendgridApiKey}
                   onChange={(e) => setSendgridApiKey(e.target.value)}
-                  placeholder="SG.xxx..."
+                  placeholder={
+                    sendgridKeyConfigured ? 'API key saved — enter only to change' : 'SG.xxx...'
+                  }
                   className="input-field w-full max-w-md"
                 />
+                {sendgridKeyConfigured && !sendgridApiKey && (
+                  <p className="text-xs text-green-600 dark:text-green-400 mt-1">SendGrid API key is stored securely.</p>
+                )}
               </div>
             )}
 
@@ -284,14 +365,24 @@ export default function BulkEmail({ tab }: { tab?: Tab }) {
               </p>
             )}
 
-            <button
-              type="button"
-              onClick={handleSaveEmailConfig}
-              disabled={savingEmail}
-              className="btn-secondary"
-            >
-              {savingEmail ? 'Saving...' : 'Save email settings'}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleSaveEmailConfig}
+                disabled={savingEmail}
+                className="btn-secondary"
+              >
+                {savingEmail ? 'Saving...' : 'Save email settings'}
+              </button>
+              <button
+                type="button"
+                onClick={handleTestEmailSettings}
+                disabled={testingEmail || savingEmail}
+                className="btn-secondary"
+              >
+                {testingEmail ? 'Sending test...' : 'Send test email'}
+              </button>
+            </div>
           </div>
 
           {/* Recipient selection */}

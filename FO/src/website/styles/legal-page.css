@@ -1,0 +1,191 @@
+/* Legal pages — Privacy & Terms (matches v5 / about aesthetic) */
+
+.website-root .ws-legal {
+  background: #fcfcfc;
+}
+
+.website-root .ws-legal-hero {
+  padding-top: 1.5rem;
+  padding-bottom: 2rem;
+}
+
+.website-root .ws-legal-hero__inner {
+  max-width: 42rem;
+}
+
+.website-root .ws-legal-hero__eyebrow {
+  margin: 0 0 0.65rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #2563eb;
+}
+
+.website-root .ws-legal-hero__desc {
+  margin-bottom: 0.75rem;
+}
+
+.website-root .ws-legal-hero__updated {
+  margin: 0 0 1.25rem;
+  font-size: 0.875rem;
+  color: #64748b;
+}
+
+.website-root .ws-legal-hero__links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.website-root .ws-legal-hero__links a {
+  color: #475569;
+  text-decoration: none;
+  transition: color 0.15s ease;
+}
+
+.website-root .ws-legal-hero__links a:hover {
+  color: #2563eb;
+}
+
+.website-root .ws-legal-hero__links a.is-active {
+  color: #2563eb;
+}
+
+.website-root .ws-legal-hero__links span {
+  color: #cbd5e1;
+}
+
+.website-root .ws-legal-body {
+  padding-bottom: 4rem;
+}
+
+.website-root .ws-legal-layout {
+  display: grid;
+  gap: 2.5rem;
+  align-items: start;
+}
+
+@media (min-width: 1024px) {
+  .website-root .ws-legal-layout {
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: 3rem;
+  }
+}
+
+.website-root .ws-legal-toc {
+  position: sticky;
+  top: 6.5rem;
+  padding: 1.25rem 1rem;
+  border-radius: 1rem;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+}
+
+.website-root .ws-legal-toc__label {
+  margin: 0 0 0.75rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+
+.website-root .ws-legal-toc ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.website-root .ws-legal-toc li {
+  margin: 0.35rem 0;
+}
+
+.website-root .ws-legal-toc a {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: #475569;
+  text-decoration: none;
+}
+
+.website-root .ws-legal-toc a:hover {
+  color: #2563eb;
+}
+
+.website-root .ws-legal-prose {
+  max-width: 48rem;
+  padding: 2rem 1.5rem 2.5rem;
+  border-radius: 1.25rem;
+  background: #fff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.06);
+}
+
+@media (min-width: 640px) {
+  .website-root .ws-legal-prose {
+    padding: 2.5rem 2.5rem 3rem;
+  }
+}
+
+.website-root .ws-legal-section {
+  scroll-margin-top: 7rem;
+  padding-bottom: 1.75rem;
+  margin-bottom: 1.75rem;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.website-root .ws-legal-section:last-of-type {
+  border-bottom: none;
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+
+.website-root .ws-legal-section h2 {
+  margin: 0 0 1rem;
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -0.02em;
+}
+
+.website-root .ws-legal-section p {
+  margin: 0 0 0.85rem;
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  color: #475569;
+  text-align: justify;
+  text-justify: inter-word;
+}
+
+.website-root .ws-legal-section ul {
+  margin: 0 0 0.85rem;
+  padding-left: 1.25rem;
+  color: #475569;
+  font-size: 0.9375rem;
+  line-height: 1.65;
+}
+
+.website-root .ws-legal-section li {
+  margin-bottom: 0.45rem;
+}
+
+.website-root .ws-legal-cta {
+  margin-top: 2.5rem;
+  padding-top: 2rem;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 1.5rem;
+}
+
+.website-root .ws-legal-cta p {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: #334155;
+}

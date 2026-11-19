@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
-import { Download, Loader2, Phone, CheckCheck, Search, Volume2, VolumeX, X } from 'lucide-react';
+import { useParams, useSearchParams } from 'react-router-dom';
+import { Download, Loader2, Phone, CheckCheck, Search, Volume2, VolumeX, X, Headphones } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { chatConversationApi } from '../../services/api';
+import { chatConversationApi, chatProjectApi } from '../../services/api';
 import type { ChatConversation } from '../../types';
 import ConversationTable from '../../components/chat/ConversationTable';
 import ChatRecordsChannelTabs, { type ChatRecordsChannel } from '../../components/chat/ChatRecordsChannelTabs';
@@ -26,6 +26,7 @@ function endOfDayISO(dateStr: string): string {
 
 export default function ChatRecords() {
   const { projectId } = useParams<{ projectId: string }>();
+  const [searchParams] = useSearchParams();
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -42,8 +43,51 @@ export default function ChatRecords() {
   const [phoneQuery, setPhoneQuery] = useState('');
   const [activeChannel, setActiveChannel] = useState<ChatRecordsChannel>('whatsapp');
   const [soundEnabled, setSoundEnabled] = useState(isChatNotificationSoundEnabled);
+  const [liveAgentAvailable, setLiveAgentAvailable] = useState(true);
+  const [liveAgentSaving, setLiveAgentSaving] = useState(false);
 
   useChatUnreadNotifier(conversations, soundEnabled);
+
+  useEffect(() => {
+    const fromUrl = searchParams.get('conversation');
+    if (fromUrl) {
+      setSelectedId(fromUrl);
+      if (searchParams.get('handoff') === '1') {
+        setFilterHandoff(true);
+      }
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    chatProjectApi
+      .get(projectId)
+      .then(({ data }) => {
+        setLiveAgentAvailable(data.live_agent_available !== false);
+      })
+      .catch(() => {
+        /* keep default on */
+      });
+  }, [projectId]);
+
+  const toggleLiveAgent = async () => {
+    if (!projectId || liveAgentSaving) return;
+    const next = !liveAgentAvailable;
+    setLiveAgentSaving(true);
+    try {
+      const { data } = await chatProjectApi.update(projectId, { live_agent_available: next });
+      setLiveAgentAvailable(data.live_agent_available !== false);
+      toast.success(
+        next
+          ? 'Live agent is on — visitors can queue for handoff'
+          : 'Live agent is off — visitors will leave contact details',
+      );
+    } catch {
+      toast.error('Failed to update live agent setting');
+    } finally {
+      setLiveAgentSaving(false);
+    }
+  };
 
   useEffect(() => {
     const t = setTimeout(() => setPhoneQuery(phoneSearch.trim()), 350);
@@ -202,6 +246,28 @@ export default function ChatRecords() {
           </p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
+          <button
+            type="button"
+            onClick={() => void toggleLiveAgent()}
+            disabled={liveAgentSaving}
+            className={
+              liveAgentAvailable
+                ? 'btn-primary text-sm flex items-center gap-2 pb-1.5'
+                : 'btn-secondary text-sm flex items-center gap-2 pb-1.5 border-amber-500/40 text-amber-800 dark:text-amber-200'
+            }
+            title={
+              liveAgentAvailable
+                ? 'Live agent on — click to show busy message and collect contact'
+                : 'Live agent off — click to allow live handoff queue'
+            }
+          >
+            {liveAgentSaving ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Headphones className="w-4 h-4" />
+            )}
+            {liveAgentAvailable ? 'Live agent on' : 'Live agent off'}
+          </button>
           <button
             type="button"
             onClick={toggleSound}

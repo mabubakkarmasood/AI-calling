@@ -78,6 +78,7 @@ export const FEATURES_CATALOG: CatalogFeature[] = [
   { key: 'agent_ecommerce_order_taker', label: 'Ecommerce Order Taker Agent',    category: 'AI Agents',         description: 'Product-focused order-taking voice agent (OpenAI voice: shimmer)' },
   // Advanced
   { key: 'custom_voice_preset',   label: 'All AI Agents (Legacy bundle)',  category: 'Advanced',          description: 'Legacy: grants all voice presets — prefer individual AI Agent modules' },
+  { key: 'elevenlabs_tts',        label: 'ElevenLabs call voices',          category: 'Advanced',          description: 'Premium ElevenLabs TTS on outbound/inbound calls when enabled globally' },
   { key: 'white_label',           label: 'White Label / Custom Branding',  category: 'Advanced',          description: 'Remove platform branding and use the client\'s own brand identity' },
 ];
 
@@ -208,6 +209,7 @@ interface Package {
   feature_limits: Record<string, FeatureLimit>;
   builder_line_items?: BuilderLineItem[];
   is_active: boolean;
+  show_on_website?: boolean;
   promotions?: PackagePromotionRow[];
 }
 
@@ -1118,6 +1120,7 @@ function PackagesTab() {
   const [bpLabels, setBpLabels] = useState<Record<string, string>>({ ...BPP_PERIOD_LABEL_DEFAULT });
   const [form, setForm] = useState<PackageFormState>(() => buildEmptyPackageForm([...FALLBACK_OFFERABLE_BILLING_KEYS]));
   const [detailPkg, setDetailPkg] = useState<Package | null>(null);
+  const [websiteToggleId, setWebsiteToggleId] = useState<string | null>(null);
 
   useEffect(() => {
     adminApi
@@ -1140,11 +1143,25 @@ function PackagesTab() {
       .catch(() => {});
   }, []);
 
+  const normalizePackages = (data: unknown): Package[] => {
+    const rows = Array.isArray(data) ? data : [];
+    return rows.map((row: Package) => ({
+      ...row,
+      show_on_website: Boolean(row.show_on_website),
+    }));
+  };
+
   const load = () => {
     adminApi.getPlans()
-      .then(({ data }) => setPackages(data))
+      .then(({ data }) => setPackages(normalizePackages(data)))
       .catch(() => toast.error('Failed to load packages'))
       .finally(() => setLoading(false));
+  };
+
+  const refreshPackages = () => {
+    adminApi.getPlans()
+      .then(({ data }) => setPackages(normalizePackages(data)))
+      .catch(() => {});
   };
 
   useEffect(() => { load(); }, []);
@@ -1219,6 +1236,31 @@ function PackagesTab() {
       toast.success(p.is_active ? 'Package deactivated' : 'Package activated');
       load();
     } catch (err: any) { toast.error(err.response?.data?.detail || 'Failed'); }
+  };
+
+  const handleToggleWebsite = async (p: Package) => {
+    if (!p.is_active || websiteToggleId === p.id) return;
+    const next = !Boolean(p.show_on_website);
+    setWebsiteToggleId(p.id);
+    setPackages((prev) => prev.map((row) => (row.id === p.id ? { ...row, show_on_website: next } : row)));
+    try {
+      const { data } = await adminApi.updatePlan(p.id, { show_on_website: next });
+      if (data && typeof data.show_on_website === 'boolean') {
+        setPackages((prev) =>
+          prev.map((row) =>
+            row.id === p.id ? { ...row, show_on_website: Boolean(data.show_on_website) } : row,
+          ),
+        );
+      } else {
+        refreshPackages();
+      }
+      toast.success(next ? 'Package will show on marketing website' : 'Hidden from website');
+    } catch (err: any) {
+      setPackages((prev) => prev.map((row) => (row.id === p.id ? { ...row, show_on_website: !next } : row)));
+      toast.error(err.response?.data?.detail || 'Failed to update website visibility');
+    } finally {
+      setWebsiteToggleId(null);
+    }
   };
 
   const startEdit = (p: Package) => {
@@ -1331,6 +1373,11 @@ function PackagesTab() {
                     {!p.is_active && (
                       <span className="text-xs bg-gray-200 dark:bg-gray-700 text-gray-500 px-2 py-0.5 rounded-full">Inactive</span>
                     )}
+                    {Boolean(p.show_on_website) && p.is_active && (
+                      <span className="text-xs bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-200 px-2 py-0.5 rounded-full font-medium">
+                        On website
+                      </span>
+                    )}
                     <span
                       className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full border ${
                         hasPromo
@@ -1357,6 +1404,31 @@ function PackagesTab() {
                 >
                   <Eye className="w-4 h-4" /> View
                 </button>
+                <div className="flex flex-col items-center gap-0.5">
+                  <span className="text-[10px] font-medium uppercase tracking-wide text-gray-400 leading-none">
+                    Website
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleWebsite(p)}
+                    disabled={!p.is_active || websiteToggleId === p.id}
+                    className={`min-w-[3.25rem] px-3 py-1.5 rounded-lg text-xs font-bold uppercase border ${
+                      Boolean(p.show_on_website) && p.is_active
+                        ? 'bg-blue-600 border-blue-600 text-white hover:bg-blue-700 hover:border-blue-700'
+                        : 'bg-gray-100 dark:bg-gray-700 border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                    } disabled:opacity-40 disabled:cursor-not-allowed`}
+                    title={
+                      !p.is_active
+                        ? 'Activate package first'
+                        : p.show_on_website
+                          ? 'Click to hide from marketing website'
+                          : 'Click to show on marketing website'
+                    }
+                    aria-pressed={Boolean(p.show_on_website) && p.is_active}
+                  >
+                    {websiteToggleId === p.id ? '…' : Boolean(p.show_on_website) && p.is_active ? 'On' : 'Off'}
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => handleToggleActive(p)}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Loader2, Send, ShieldBan, ShieldCheck, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { chatConversationApi, chatProjectApi } from '../../services/api';
@@ -17,6 +18,8 @@ type Props = {
   projectId: string;
   conversationId: string;
   onClose: () => void;
+  /** Deep link to Chat Records for this conversation (same project). */
+  recordsHref?: string;
 };
 
 const DEFAULT_PRIMARY = '#6366f1';
@@ -28,7 +31,7 @@ function parseMessageProducts(raw: Record<string, unknown>[] | null | undefined)
     .filter((p) => p.id && p.name);
 }
 
-export default function LiveChatModal({ projectId, conversationId, onClose }: Props) {
+export default function LiveChatModal({ projectId, conversationId, onClose, recordsHref }: Props) {
   const [detail, setDetail] = useState<ChatConversationDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [reply, setReply] = useState('');
@@ -175,6 +178,15 @@ export default function LiveChatModal({ projectId, conversationId, onClose }: Pr
             </p>
           </div>
           <div className="flex items-center gap-2">
+            {recordsHref && (
+              <Link
+                to={recordsHref}
+                onClick={onClose}
+                className="btn-secondary text-xs py-1.5 hidden sm:inline-flex"
+              >
+                Open in records
+              </Link>
+            )}
             {detail?.channel === 'whatsapp' && (
               <button
                 type="button"

@@ -11,13 +11,15 @@ import {
   Pencil,
   Clock,
   Bot,
+  FileText,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { campaignApi } from '../services/api';
+import { agentVoicesApi, campaignApi, documentApi, productProjectApi } from '../services/api';
+import { AgentPresetIcon } from '../lib/agentPresetIcons';
 import { handleApiError } from '../utils/limitReached';
 import { cn, formatDate, getStatusColor } from '../lib/utils';
 import { usePlanFeatures } from '../hooks/usePlanFeatures';
-import type { Campaign } from '../types';
+import type { AgentVoicePreset, Campaign, Document, ProductProject } from '../types';
 
 const WEEKDAYS = [
   { value: 0, label: 'Mon' },
@@ -55,6 +57,10 @@ interface CampaignFormState {
   end_hour: number;
   timezone: string;
   agent_prompt_override: string;
+  agent_voice_preset: string;
+  knowledge_document_id: string;
+  product_project_id: string;
+  catalog_knowledge_document_id: string;
 }
 
 const DEFAULT_FORM: CampaignFormState = {
@@ -70,6 +76,10 @@ const DEFAULT_FORM: CampaignFormState = {
   end_hour: 17,
   timezone: 'UTC',
   agent_prompt_override: '',
+  agent_voice_preset: '',
+  knowledge_document_id: '',
+  product_project_id: '',
+  catalog_knowledge_document_id: '',
 };
 
 function campaignToForm(campaign: Campaign): CampaignFormState {
@@ -90,6 +100,10 @@ function campaignToForm(campaign: Campaign): CampaignFormState {
     end_hour: Number(cfg?.end_hour ?? 17),
     timezone: String(cfg?.timezone ?? 'UTC'),
     agent_prompt_override: campaign.agent_prompt_override || '',
+    agent_voice_preset: campaign.agent_voice_preset || '',
+    knowledge_document_id: campaign.knowledge_document_id || '',
+    product_project_id: campaign.product_project_id || '',
+    catalog_knowledge_document_id: campaign.catalog_knowledge_document_id || '',
   };
 }
 
@@ -115,6 +129,10 @@ function formToPayload(form: CampaignFormState, opts: { scheduling: boolean; cus
   if (opts.customPrompt) {
     payload.agent_prompt_override = form.agent_prompt_override.trim() || null;
   }
+  payload.agent_voice_preset = form.agent_voice_preset.trim() || null;
+  payload.knowledge_document_id = form.knowledge_document_id.trim() || null;
+  payload.product_project_id = form.product_project_id.trim() || null;
+  payload.catalog_knowledge_document_id = form.catalog_knowledge_document_id.trim() || null;
   return payload;
 }
 
@@ -142,10 +160,53 @@ export default function Campaigns() {
   const [showFormModal, setShowFormModal] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<CampaignFormState>(DEFAULT_FORM);
+  const [voicePresets, setVoicePresets] = useState<AgentVoicePreset[]>([]);
+  const [callingDocuments, setCallingDocuments] = useState<Document[]>([]);
+  const [catalogs, setCatalogs] = useState<ProductProject[]>([]);
+  const [catalogDocuments, setCatalogDocuments] = useState<Document[]>([]);
 
   useEffect(() => {
     loadCampaigns();
   }, []);
+
+  useEffect(() => {
+    if (!showFormModal) return;
+    void (async () => {
+      try {
+        const [presetsRes, docsRes, catalogsRes] = await Promise.all([
+          agentVoicesApi.getPresets(),
+          documentApi.list('calling'),
+          productProjectApi.list({ page_size: 100 }),
+        ]);
+        const presets = presetsRes.data.presets || [];
+        setVoicePresets(presets);
+        setCallingDocuments(docsRes.data.documents || []);
+        setCatalogs(catalogsRes.data.projects || []);
+        setForm((prev) => ({
+          ...prev,
+          agent_voice_preset:
+            prev.agent_voice_preset || presets[0]?.id || '',
+        }));
+      } catch (err) {
+        console.error('Failed to load campaign agent/document options', err);
+      }
+    })();
+  }, [showFormModal]);
+
+  useEffect(() => {
+    if (!form.product_project_id) {
+      setCatalogDocuments([]);
+      return;
+    }
+    void (async () => {
+      try {
+        const { data } = await documentApi.list('ecommerce', undefined, form.product_project_id);
+        setCatalogDocuments(data.documents || []);
+      } catch {
+        setCatalogDocuments([]);
+      }
+    })();
+  }, [form.product_project_id]);
 
   const loadCampaigns = async () => {
     try {
@@ -481,6 +542,108 @@ export default function Campaigns() {
                   rows={2}
                 />
               </div>
+
+              <div className="rounded-lg border border-gray-200 dark:border-gray-600 p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Bot className="w-4 h-4 text-primary-600" />
+                  <span className="text-sm font-semibold text-gray-900 dark:text-white">AI agent & knowledge</span>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Calling agent</label>
+                  {voicePresets.length === 0 ? (
+                    <p className="text-xs text-amber-700 dark:text-amber-300">No voice agents in your package. Check Billing or Settings.</p>
+                  ) : (
+                    <select
+                      value={form.agent_voice_preset}
+                      onChange={(e) => setForm({ ...form, agent_voice_preset: e.target.value })}
+                      className="input-field"
+                      required
+                    >
+                      {voicePresets.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {form.agent_voice_preset && (
+                    <div className="flex items-center gap-2 mt-2 text-xs text-gray-500 dark:text-gray-400">
+                      <AgentPresetIcon presetId={form.agent_voice_preset} className="w-5 h-5" />
+                      {voicePresets.find((p) => p.id === form.agent_voice_preset)?.description}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1 flex items-center gap-1">
+                    <FileText className="w-3.5 h-3.5" />
+                    Calling document (optional)
+                  </label>
+                  <select
+                    value={form.knowledge_document_id}
+                    onChange={(e) => setForm({ ...form, knowledge_document_id: e.target.value })}
+                    className="input-field"
+                  >
+                    <option value="">All calling documents (default)</option>
+                    {callingDocuments.map((doc) => (
+                      <option key={doc.id} value={doc.id}>
+                        {doc.original_filename || doc.filename || doc.id}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-gray-400 mt-1">
+                    Calling knowledge only — separate from chat or catalog docs. Upload under Calling → Documents.
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
+                    Product catalog (optional)
+                  </label>
+                  <select
+                    value={form.product_project_id}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        product_project_id: e.target.value,
+                        catalog_knowledge_document_id: '',
+                      })
+                    }
+                    className="input-field"
+                  >
+                    <option value="">No catalog — all products</option>
+                    {catalogs.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-gray-400 mt-1">
+                    Limits product answers to one catalog (e.g. Ecommerce Order Taker campaigns).
+                  </p>
+                </div>
+                {form.product_project_id && (
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
+                      Catalog document (optional)
+                    </label>
+                    <select
+                      value={form.catalog_knowledge_document_id}
+                      onChange={(e) => setForm({ ...form, catalog_knowledge_document_id: e.target.value })}
+                      className="input-field"
+                    >
+                      <option value="">All documents in this catalog</option>
+                      {catalogDocuments.map((doc) => (
+                        <option key={doc.id} value={doc.id}>
+                          {doc.original_filename || doc.filename}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-gray-400 mt-1">
+                      Upload under Chat → Product Catalogs → [catalog] → Knowledge Base (not calling documents).
+                    </p>
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">Max Calls/Day</label>

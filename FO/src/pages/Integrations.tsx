@@ -115,6 +115,7 @@ export default function Integrations() {
 
   // Google OAuth credentials modal
   const [showGoogleOAuthModal, setShowGoogleOAuthModal] = useState(false);
+  const [showGoogleAccountModal, setShowGoogleAccountModal] = useState(false);
   const [googleClientId, setGoogleClientId] = useState('');
   const [googleClientSecret, setGoogleClientSecret] = useState('');
   const [showGoogleSecret, setShowGoogleSecret] = useState(false);
@@ -130,11 +131,11 @@ export default function Integrations() {
     const successCrm = ['zoho', 'salesforce', 'hubspot'].find((k) => params.get(k) === 'connected');
     if (successCrm) {
       toast.success(`${CRM_BRANDS[successCrm as CRMKey].name} connected successfully!`);
-      window.history.replaceState({}, '', '/integrations');
+      window.history.replaceState({}, '', '/app/integrations');
     }
     if (params.get('google') === 'connected') {
       toast.success('Google Workspace connected successfully!');
-      window.history.replaceState({}, '', '/integrations');
+      window.history.replaceState({}, '', '/app/integrations');
     }
   }, []);
 
@@ -201,7 +202,7 @@ export default function Integrations() {
           try {
             // Check if popup redirected to success page
             const popupUrl = popup.location.href;
-            if (popupUrl.includes('/integrations?google=connected')) {
+            if (popupUrl.includes('/app/integrations?google=connected')) {
               popup.close();
               clearInterval(checkPopup);
               toast.dismiss('google-oauth');
@@ -334,9 +335,9 @@ export default function Integrations() {
             // Check if popup redirected to success page
             const popupUrl = popup.location.href;
             const successParams = {
-              zoho: '/integrations?zoho=connected',
-              salesforce: '/integrations?salesforce=connected',
-              hubspot: '/integrations?hubspot=connected',
+              zoho: '/app/integrations?zoho=connected',
+              salesforce: '/app/integrations?salesforce=connected',
+              hubspot: '/app/integrations?hubspot=connected',
             }[crm];
             
             if (successParams && popupUrl.includes(successParams)) {
@@ -459,6 +460,13 @@ export default function Integrations() {
                   <span className="flex items-center gap-1 text-sm text-green-600">
                     <CheckCircle className="w-4 h-4" /> Connected
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowGoogleAccountModal(true)}
+                    className="text-sm text-primary-600 hover:text-primary-700 underline"
+                  >
+                    View account
+                  </button>
                   <button onClick={handleDisconnectGoogle} className="btn-secondary flex items-center gap-1 text-sm">
                     <Unplug className="w-4 h-4" /> Disconnect
                   </button>
@@ -483,6 +491,15 @@ export default function Integrations() {
               )}
             </div>
           </div>
+          {isGoogleConnected && (
+            <p className="mt-3 pt-3 border-t border-gray-100 text-sm text-gray-600">
+              Google account:{' '}
+              <span className="font-medium text-gray-900">
+                {googleStatus?.account_name ? `${googleStatus.account_name} · ` : ''}
+                {googleStatus?.account_email || 'Loading account details…'}
+              </span>
+            </p>
+          )}
         </div>
 
         {/* Google Services */}
@@ -756,6 +773,52 @@ export default function Integrations() {
               >
                 {apiKeyConnecting && <Loader2 className="w-4 h-4 animate-spin" />}
                 Connect
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Connected Google account */}
+      {showGoogleAccountModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-lg shadow-xl max-w-md w-full mx-4">
+            <div className="flex items-center justify-between p-6 border-b border-gray-200">
+              <h2 className="text-xl font-semibold text-gray-900">Connected Google account</h2>
+              <button
+                type="button"
+                onClick={() => setShowGoogleAccountModal(false)}
+                className="text-gray-400 hover:text-gray-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <p className="text-sm text-gray-500">
+                This Google account is used for Sheets, Calendar, and Gmail in Advancall.
+              </p>
+              <dl className="space-y-3">
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-wide text-gray-500">Name</dt>
+                  <dd className="mt-1 text-sm font-medium text-gray-900">
+                    {googleStatus?.account_name || 'Not provided'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-wide text-gray-500">Email</dt>
+                  <dd className="mt-1 text-sm font-medium text-gray-900 break-all">
+                    {googleStatus?.account_email || 'Could not load email. Refresh the page or reconnect Google.'}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+            <div className="flex justify-end p-6 border-t border-gray-200">
+              <button
+                type="button"
+                onClick={() => setShowGoogleAccountModal(false)}
+                className="btn-primary text-sm"
+              >
+                Close
               </button>
             </div>
           </div>

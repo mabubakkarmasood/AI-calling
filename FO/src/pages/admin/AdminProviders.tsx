@@ -45,8 +45,12 @@ export default function AdminProviders() {
     try {
       const { data } = await adminApi.seedMissingServiceProviders();
       const added = (data as { added?: number })?.added ?? 0;
-      if (added > 0) toast.success(`Added ${added} provider(s) (Zoho, CRMs, SendGrid, …)`);
-      else toast('All catalog providers already exist');
+      const updated = (data as { updated?: number })?.updated ?? 0;
+      if (added > 0 || updated > 0) {
+        toast.success(
+          `Providers synced (added ${added}, updated ${updated}) — includes ElevenLabs when missing`,
+        );
+      } else toast('All catalog providers already exist');
       load();
     } catch {
       toast.error('Sync failed');
@@ -83,7 +87,7 @@ export default function AdminProviders() {
           onClick={seedMissing}
           disabled={syncing}
           className="btn-secondary flex items-center gap-2 text-sm shrink-0"
-          title="Inserts Zoho, Salesforce, HubSpot, Brevo, Apollo, SendGrid, etc. if those rows are not in the DB yet"
+          title="Inserts missing vendors (ElevenLabs, CRMs, SendGrid, …) and refreshes feature links on existing rows"
         >
           <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
           {syncing ? 'Syncing…' : 'Add missing providers'}

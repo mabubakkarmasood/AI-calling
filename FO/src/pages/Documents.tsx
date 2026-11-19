@@ -165,14 +165,15 @@ export default function Documents() {
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Knowledge Base</h1>
+        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Calling Documents</h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-          Upload FAQs, scripts, and policies for AI phone calls. Chat support knowledge bases live inside each{' '}
-          <Link to="/chat" className="text-primary-600 hover:underline">Chat Agent project</Link>.
+          This page is only for <strong className="font-medium text-gray-700 dark:text-gray-300">outbound calling</strong> knowledge.
+          Chat agents and product catalogs use their own document libraries. Chat KB lives inside each{' '}
+          <Link to="/app/chat" className="text-primary-600 hover:underline">Chat Agent project</Link>.
         </p>
         <p className="text-sm text-amber-700 dark:text-amber-400 mt-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
           Product catalogs (CSV/XLSX) belong under{' '}
-          <Link to="/chat/catalogs" className="text-primary-600 hover:underline font-medium">Product Catalogs</Link>
+          <Link to="/app/chat/catalogs" className="text-primary-600 hover:underline font-medium">Product Catalogs</Link>
           {' '}— use Bulk Import there, not here.
         </p>
       </div>
@@ -227,7 +228,7 @@ export default function Documents() {
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Chat Support knowledge bases</h3>
             <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
               Each chat agent has its own isolated knowledge base. Open a project from{' '}
-              <Link to="/chat" className="text-primary-600 hover:underline">Chat Agents</Link>
+              <Link to="/app/chat" className="text-primary-600 hover:underline">Chat Agents</Link>
               {' '}and use the Knowledge Base tab inside that project.
             </p>
           </div>

@@ -33,6 +33,7 @@ import {
   isOpenAiSyncedModule,
   openaiCustomerUsdPerToken,
   openaiWholesaleUsdPerMinute,
+  elevenLabsWholesaleUsdPerMinute,
   roundUsd,
   markupFromSellPerMinute,
   parseProviderPricing,
@@ -123,6 +124,7 @@ export default function AdminModules() {
         minutes: 0,
         twilio_cost_usd: 0,
         openai_cost_usd: 0,
+        elevenlabs_cost_usd: 0,
         combined_cost_usd: 0,
         sell_revenue_usd: 0,
         margin_usd: 0,
@@ -130,13 +132,17 @@ export default function AdminModules() {
       };
     }
     const openaiPerMin = openaiWholesaleUsdPerMinute(providerPricing.openai);
+    const elPerMin = providerPricing.elevenlabs.enabled_globally
+      ? elevenLabsWholesaleUsdPerMinute(providerPricing.elevenlabs)
+      : 0;
     return estimateMinutesCost(
       calcMinutes,
       voiceContext.twilioPerMin,
       openaiPerMin,
       voiceContext.customerPerMin,
+      elPerMin,
     );
-  }, [calcMinutes, voiceContext, providerPricing.openai]);
+  }, [calcMinutes, voiceContext, providerPricing.openai, providerPricing.elevenlabs]);
 
   const skipPerMinSyncRef = useRef(false);
 
@@ -845,7 +851,8 @@ export default function AdminModules() {
 
                   <div className="rounded-xl border border-violet-200/60 dark:border-violet-900/50 bg-violet-50/40 dark:bg-violet-950/20 p-4 space-y-3">
                     <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">
-                      Minute calculator (Twilio + OpenAI vs customer)
+                      Minute calculator (Twilio + OpenAI
+                      {providerPricing.elevenlabs.enabled_globally ? ' + ElevenLabs' : ''} vs customer)
                     </p>
                     <p className="text-[11px] text-gray-500 dark:text-gray-400">
                       OpenAI wholesale from{' '}
@@ -888,6 +895,27 @@ export default function AdminModules() {
                           {formatProviderUsd(minutesEstimate.openai_cost_usd)}
                         </dd>
                       </div>
+                      {providerPricing.elevenlabs.enabled_globally ? (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-gray-500">
+                            ElevenLabs TTS (
+                            {calcMinutes} ×{' '}
+                            {formatProviderUsdExact(
+                              elevenLabsWholesaleUsdPerMinute(providerPricing.elevenlabs),
+                            )}
+                            ) —{' '}
+                            <Link
+                              to="/admin/config/elevenlabs"
+                              className="text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-0.5"
+                            >
+                              Config <ExternalLink className="w-3 h-3" />
+                            </Link>
+                          </dt>
+                          <dd className="font-medium tabular-nums">
+                            {formatProviderUsd(minutesEstimate.elevenlabs_cost_usd)}
+                          </dd>
+                        </div>
+                      ) : null}
                       <div className="flex justify-between gap-2">
                         <dt className="text-gray-500">Combined wholesale</dt>
                         <dd className="font-medium tabular-nums">

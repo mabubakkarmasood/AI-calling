@@ -11,10 +11,16 @@ import { usePlanFeatures } from './hooks/usePlanFeatures';
 import { hasMainAppAccess, requiresPackageSelection } from './utils/subscriptionAccess';
 import LimitReachedModal from './components/billing/LimitReachedModal';
 import { ChatProjectIndexRedirect } from './pages/chat/ChatProjectLayout';
+import WebsiteHome from './website/pages/Home';
 
 function ChatAnalysisLegacyRedirect() {
   const { projectId } = useParams<{ projectId: string }>();
   return <Navigate to={`/app/analytics/chat?project=${projectId || ''}`} replace />;
+}
+
+function LegacyV5FeatureRedirect() {
+  const { slug } = useParams<{ slug: string }>();
+  return <Navigate to={`/features/${slug || ''}`} replace />;
 }
 
 /** Keeps old /leads, /chat, etc. links working after marketing site moved to `/`. */
@@ -44,11 +50,19 @@ const LEGACY_APP_PREFIXES = [
 ] as const;
 
 // -- Lazy-loaded pages (route-based code splitting) --
-const WebsiteHome = lazy(() => import('./website/pages/Home'));
+const WebsiteDemo = lazy(() => import('./website/pages/Demo'));
+const FeatureDetailPage = lazy(() => import('./website/pages/FeatureDetailPage'));
+const WebsiteAbout = lazy(() => import('./website/pages/About'));
+const WebsiteContact = lazy(() => import('./website/pages/Contact'));
+const WebsiteIntegrations = lazy(() => import('./website/pages/Integrations'));
+const WebsitePrivacy = lazy(() => import('./website/pages/Privacy'));
+const WebsiteTerms = lazy(() => import('./website/pages/Terms'));
 const Login = lazy(() => import('./pages/Login'));
 const Register = lazy(() => import('./pages/Register'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
 const EmbedChat = lazy(() => import('./pages/EmbedChat'));
+const LazyEmbedLiveAgentContact = lazy(() => import('./pages/EmbedLiveAgentContact'));
+const AppointmentConfirmPublic = lazy(() => import('./pages/AppointmentConfirmPublic'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Leads = lazy(() => import('./pages/Leads'));
 const Lists = lazy(() => import('./pages/Lists'));
@@ -68,6 +82,7 @@ const CustomerSupport = lazy(() => import('./pages/CustomerSupport'));
 const ChatProjects = lazy(() => import('./pages/chat/ChatProjects'));
 const ChatProjectLayout = lazy(() => import('./pages/chat/ChatProjectLayout'));
 const ChatProjectKnowledgeBase = lazy(() => import('./pages/chat/ChatProjectKnowledgeBase'));
+const ChatProjectAppointments = lazy(() => import('./pages/chat/ChatProjectAppointments'));
 const ChatRecords = lazy(() => import('./pages/chat/ChatRecords'));
 const ChatAnalyticsDashboard = lazy(() => import('./pages/analytics/ChatAnalyticsDashboard'));
 const ProductCatalogs = lazy(() => import('./pages/chat/ProductCatalogs'));
@@ -105,6 +120,7 @@ const AdminKnowledgeBase = lazy(() => import('./pages/admin/AdminKnowledgeBase')
 const AdminAIControl = lazy(() => import('./pages/admin/AdminAIControl'));
 const AdminConfigTwilio = lazy(() => import('./pages/admin/AdminConfigTwilio'));
 const AdminConfigOpenAI = lazy(() => import('./pages/admin/AdminConfigOpenAI'));
+const AdminConfigElevenLabs = lazy(() => import('./pages/admin/AdminConfigElevenLabs'));
 const AdminSystemSettings = lazy(() => import('./pages/admin/AdminSystemSettings'));
 const AdminLogs = lazy(() => import('./pages/admin/AdminLogs'));
 const AdminEmailMonitor = lazy(() => import('./pages/admin/AdminEmailMonitor'));
@@ -112,6 +128,7 @@ const AdminSubscriptionDetail = lazy(() => import('./pages/admin/AdminSubscripti
 const AdminIntegrationDetail = lazy(() => import('./pages/admin/AdminIntegrationDetail'));
 const AdminAPICosts = lazy(() => import('./pages/admin/AdminAPICosts'));
 const AdminErrors = lazy(() => import('./pages/admin/AdminErrors'));
+const AdminWebsiteContact = lazy(() => import('./pages/admin/AdminWebsiteContact'));
 const AdminPaymentLogs = lazy(() => import('./pages/admin/AdminPaymentLogs'));
 const AdminCancellationAppeals = lazy(() => import('./pages/admin/AdminCancellationAppeals'));
 const AdminCancellationAppealSettlement = lazy(() => import('./pages/admin/AdminCancellationAppealSettlement'));
@@ -184,6 +201,7 @@ const ROUTE_PERMISSIONS: Record<string, string | null> = {
   'ai-control': 'system',
   'config/twilio': 'system',
   'config/openai': 'system',
+  'config/elevenlabs': 'system',
   'settings': 'system',
   'logs': 'system',
   'emails': 'system',
@@ -191,6 +209,7 @@ const ROUTE_PERMISSIONS: Record<string, string | null> = {
   'api-costs': 'system',
   'errors': 'system',
   'panel/chat': 'tenants',
+  'website/contact': 'system',
 };
 
 function AdminPermissionRoute({ children, path }: { children: React.ReactNode; path: string }) {
@@ -242,6 +261,25 @@ export default function App() {
       <Suspense fallback={<PageSkeleton />}>
         <Routes>
           <Route path="/" element={<WebsiteHome />} />
+          <Route path="/about" element={<WebsiteAbout />} />
+          <Route path="/contact" element={<WebsiteContact />} />
+          <Route path="/privacy" element={<WebsitePrivacy />} />
+          <Route path="/terms" element={<WebsiteTerms />} />
+          <Route path="/demo" element={<WebsiteDemo />} />
+          <Route path="/demo/:agentSlug" element={<WebsiteDemo />} />
+          <Route path="/connect/integrations" element={<WebsiteIntegrations />} />
+          <Route path="/integrations" element={<Navigate to="/app/integrations" replace />} />
+          <Route path="/features/:slug" element={<FeatureDetailPage />} />
+          <Route path="/v1" element={<Navigate to="/" replace />} />
+          <Route path="/v2" element={<Navigate to="/" replace />} />
+          <Route path="/v3" element={<Navigate to="/" replace />} />
+          <Route path="/v4" element={<Navigate to="/" replace />} />
+          <Route path="/v5" element={<Navigate to="/" replace />} />
+          <Route path="/v5/about" element={<Navigate to="/about" replace />} />
+          <Route path="/v5/contact" element={<Navigate to="/contact" replace />} />
+          <Route path="/v5/integrations" element={<Navigate to="/connect/integrations" replace />} />
+          <Route path="/v5/demo" element={<Navigate to="/demo" replace />} />
+          <Route path="/v5/features/:slug" element={<LegacyV5FeatureRedirect />} />
           <Route path="/website" element={<Navigate to="/" replace />} />
           {LEGACY_APP_PREFIXES.map((prefix) => (
             <Route key={prefix} path={`/${prefix}/*`} element={<LegacyAppRedirect />} />
@@ -250,6 +288,9 @@ export default function App() {
           <Route path="/register" element={<AuthRoute><Register /></AuthRoute>} />
           <Route path="/forgot-password" element={<AuthRoute><ForgotPassword /></AuthRoute>} />
           <Route path="/embed/chat/:tenantId" element={<EmbedChat />} />
+          <Route path="/embed/live-agent-contact" element={<LazyEmbedLiveAgentContact />} />
+          <Route path="/public/appointments/confirm" element={<AppointmentConfirmPublic />} />
+          <Route path="/appointments/confirm" element={<AppointmentConfirmPublic />} />
           <Route path="/onboarding" element={<ProtectedRoute><PackagesOnlyRoute><Onboarding /></PackagesOnlyRoute></ProtectedRoute>} />
           <Route path="/app" element={<ProtectedRoute><SubscribedRoute><Layout /></SubscribedRoute></ProtectedRoute>}>
             <Route index element={<Dashboard />} />
@@ -258,7 +299,7 @@ export default function App() {
             <Route path="bulk-email" element={<FeatureRoute feature="bulk_email"><BulkEmail /></FeatureRoute>} />
             <Route path="lists" element={<FeatureRoute feature={['lists', 'bulk_email']}><Lists /></FeatureRoute>} />
             <Route path="campaigns" element={<FeatureRoute feature="campaigns"><Campaigns /></FeatureRoute>} />
-            <Route path="calls" element={<FeatureRoute feature="outbound_calling"><CallHistory /></FeatureRoute>} />
+            <Route path="calls" element={<FeatureRoute feature={['outbound_calling', 'inbound_calling']}><CallHistory /></FeatureRoute>} />
             <Route path="ai-notes" element={<FeatureRoute feature="ai_notes"><AINotetaker /></FeatureRoute>} />
             <Route path="customer-support" element={<Navigate to="/app/chat" replace />} />
             <Route
@@ -306,6 +347,7 @@ export default function App() {
               <Route path="analysis" element={<ChatAnalysisLegacyRedirect />} />
               <Route path="knowledge-base" element={<FeatureRoute feature={['knowledge_base_chat', 'chat_projects', 'embed_chat_widget']}><ChatProjectKnowledgeBase /></FeatureRoute>} />
               <Route path="whatsapp" element={<FeatureRoute feature={['chat_projects', 'embed_chat_widget', 'whatsapp']}><WhatsAppSettings /></FeatureRoute>} />
+              <Route path="appointments" element={<FeatureRoute feature={['chat_projects', 'embed_chat_widget']}><ChatProjectAppointments /></FeatureRoute>} />
             </Route>
             <Route
               path="analytics/chat"
@@ -321,6 +363,14 @@ export default function App() {
             <Route path="products" element={<Navigate to="/app/chat" replace />} />
             <Route path="whatsapp" element={<Navigate to="/app/chat" replace />} />
             <Route path="inbound" element={<FeatureRoute feature="inbound_calling"><InboundSettings /></FeatureRoute>} />
+            <Route
+              path="documents"
+              element={
+                <FeatureRoute feature={['knowledge_base_calling', 'knowledge_base_chat']}>
+                  <Documents />
+                </FeatureRoute>
+              }
+            />
             <Route path="settings" element={<Settings />} />
           </Route>
           <Route path="/checkout" element={<ProtectedRoute><CheckoutPage /></ProtectedRoute>} />
@@ -373,12 +423,14 @@ export default function App() {
               <Route path="config" element={<Navigate to="/admin/config/twilio" replace />} />
               <Route path="config/twilio" element={<AdminPermissionRoute path="config/twilio"><AdminConfigTwilio /></AdminPermissionRoute>} />
               <Route path="config/openai" element={<AdminPermissionRoute path="config/openai"><AdminConfigOpenAI /></AdminPermissionRoute>} />
+              <Route path="config/elevenlabs" element={<AdminPermissionRoute path="config/elevenlabs"><AdminConfigElevenLabs /></AdminPermissionRoute>} />
               <Route path="settings" element={<AdminPermissionRoute path="settings"><AdminSystemSettings /></AdminPermissionRoute>} />
               <Route path="logs" element={<AdminPermissionRoute path="logs"><AdminLogs /></AdminPermissionRoute>} />
               <Route path="emails" element={<AdminPermissionRoute path="emails"><AdminEmailMonitor /></AdminPermissionRoute>} />
               <Route path="admins" element={<AdminPermissionRoute path="admins"><AdminAdmins /></AdminPermissionRoute>} />
               <Route path="api-costs" element={<AdminPermissionRoute path="api-costs"><AdminAPICosts /></AdminPermissionRoute>} />
               <Route path="errors" element={<AdminPermissionRoute path="errors"><AdminErrors /></AdminPermissionRoute>} />
+              <Route path="website/contact" element={<AdminPermissionRoute path="website/contact"><AdminWebsiteContact /></AdminPermissionRoute>} />
             </Route>
           </Route>
         </Routes>

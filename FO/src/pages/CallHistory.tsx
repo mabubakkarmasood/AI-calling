@@ -243,6 +243,11 @@ export default function CallHistory() {
                           <CalendarCheck className="w-3 h-3 mr-1" /> Meeting Booked
                         </span>
                       )}
+                      {(call as { transfer_status?: string }).transfer_status === 'completed' && (
+                        <span className="badge bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
+                          Transferred
+                        </span>
+                      )}
                       {call.ai_notes && (
                         <span className="badge bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
                           <Brain className="w-3 h-3 mr-1" /> AI Notes

@@ -1,30 +1,40 @@
-import GlassPillButton from './GlassPillButton';
-import HeroFeatureStrip from './HeroFeatureStrip';
-import HeroVideo from './HeroVideo';
+import { Link } from 'react-router-dom';
+import HeroVisual from './HeroVisual';
+import HeroRotatingWord from './HeroRotatingWord';
 
 export default function HeroSection() {
   return (
-    <section id="about" className="ws-hero ws-section relative overflow-hidden">
-      <HeroVideo />
-
-      <div className="relative z-10 mx-auto max-w-7xl px-4 pb-16 pt-16 sm:px-6 sm:pt-20 lg:pb-24 lg:pt-28">
-        <div className="max-w-xl text-center lg:text-left">
-          <h1 className="ws-serif-title text-4xl font-normal leading-[1.15] tracking-tight sm:text-5xl lg:text-[3.25rem]">
-            Unleash your{' '}
-            <span className="italic text-white/95">conversations</span>
-          </h1>
-          <p className="ws-text-muted mx-auto mt-6 max-w-lg text-base leading-relaxed sm:text-lg lg:mx-0">
-            Enterprise AI calling, WhatsApp commerce, and intelligent campaigns — one platform for teams that scale globally.
-          </p>
-          <div className="mt-10 flex flex-col items-center gap-4 sm:flex-row lg:justify-start">
-            <GlassPillButton href="/register">Try Advancall now</GlassPillButton>
-            <GlassPillButton href="/login" variant="glass">
-              Log in
-            </GlassPillButton>
+    <section id="hero" className="ws-hero ws-section">
+      <div className="ws-hero-bg ws-hero-bg-a" aria-hidden />
+      <div className="ws-hero-bg ws-hero-bg-b" aria-hidden />
+      <div className="mx-auto max-w-7xl px-4 sm:px-6">
+        <div className="ws-hero-grid ws-hero-grid--v5">
+          <div className="ws-hero-copy">
+            <h1 className="ws-hero-title">
+              <span className="ws-hero-title-line">
+                The Agentic <HeroRotatingWord />
+              </span>
+              <span className="ws-hero-title-line">
+                platform to drive customer outcomes
+              </span>
+            </h1>
+            <p className="ws-hero-desc">
+              Advancall is the complete AI voice and messaging platform for customer-facing teams.
+              Deploy AI agents for inbound and outbound calls, WhatsApp commerce, and campaigns — all
+              from one enterprise dashboard.
+            </p>
+            <div className="ws-hero-actions">
+              <Link to="/demo" className="ws-btn-primary ws-btn-pill ws-hero-btn">
+                Try live demo
+              </Link>
+              <a href="/register" className="ws-btn-outline ws-btn-pill ws-hero-btn">
+                Contact sales
+              </a>
+            </div>
           </div>
-        </div>
 
-        <HeroFeatureStrip />
+          <HeroVisual />
+        </div>
       </div>
     </section>
   );

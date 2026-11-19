@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import { tenantApi, phoneNumberApi, authApi, agentVoicesApi } from '../services/api';
 import { useAuthStore } from '../store/authStore';
 import type { Tenant, PhoneNumberStatus, AgentVoicePreset } from '../types';
+import { AgentPresetIcon } from '../lib/agentPresetIcons';
 import { clearPlanFeaturesCache, usePlanFeatures } from '../hooks/usePlanFeatures';
 
 interface TwilioNumber {
@@ -105,7 +106,8 @@ export default function Settings() {
       const { data } = await phoneNumberApi.search(searchAreaCode);
       setSearchResults(data.numbers || []);
       if ((data.numbers || []).length === 0) {
-        toast.error('No numbers found for this area code. Try another.');
+        const hint = (data as { hint?: string }).hint;
+        toast.error(hint || 'No numbers found for this area code. Try another (e.g. 512, 646) or a toll-free search.');
       }
     } catch (err: any) {
       toast.error(err.response?.data?.detail || 'Search failed. Check your Twilio credentials.');
@@ -430,46 +432,43 @@ export default function Settings() {
         <div className="mb-6">
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Agent Voice & Persona</label>
           <p className="text-xs text-gray-400 dark:text-gray-500 mb-3">
-            Choose how your AI agent sounds and behaves on calls. Only agents included in your package are shown. Token usage is tracked per agent on the Usage page.
+            Default agent for calls when a campaign does not specify one. Per-campaign agent and document are set under Calling → Campaign.
           </p>
           {presets.length === 0 ? (
             <p className="text-sm text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
               No AI agent voices are included in your current package. Add AI Agent modules in Billing or contact your administrator.
             </p>
           ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {presets.map((preset) => {
-              const isSelected = selectedPresetId === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => setSelectedPresetId(preset.id)}
-                  className={`relative flex flex-col items-center p-4 rounded-xl border-2 text-center transition-all hover:shadow-md ${
-                    isSelected
-                      ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/30 dark:border-primary-400 shadow-md ring-1 ring-primary-200 dark:ring-primary-800'
-                      : 'border-gray-200 dark:border-gray-600 hover:border-gray-300 dark:hover:border-gray-500 bg-white dark:bg-gray-800'
-                  }`}
-                >
-                  {isSelected && (
-                    <span className="absolute top-2 right-2">
-                      <CheckCircle className="w-4 h-4 text-primary-500" />
-                    </span>
-                  )}
-                  <span className="text-4xl mb-2">{preset.avatar}</span>
-                  <p className={`text-sm font-semibold mb-0.5 ${isSelected ? 'text-primary-700 dark:text-primary-300' : 'text-gray-900 dark:text-white'}`}>{preset.name}</p>
-                  <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-tight">{preset.description}</p>
-                  <span className={`mt-2 text-[10px] font-medium px-2 py-0.5 rounded-full ${
-                    isSelected
-                      ? 'bg-primary-100 dark:bg-primary-800/50 text-primary-700 dark:text-primary-300'
-                      : 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400'
-                  }`}>
-                    Voice: {preset.voice}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+            <div className="space-y-2">
+              <select
+                value={selectedPresetId}
+                onChange={(e) => setSelectedPresetId(e.target.value)}
+                className="input-field"
+              >
+                {presets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.name} — {preset.description}
+                  </option>
+                ))}
+              </select>
+              {selectedPresetId && (
+                <div className="flex items-start gap-3 p-3 rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-800/50">
+                  <AgentPresetIcon presetId={selectedPresetId} className="w-10 h-10 shrink-0 text-primary-600 dark:text-primary-400" />
+                  <div>
+                    <p className="text-sm font-semibold text-gray-900 dark:text-white">
+                      {presets.find((p) => p.id === selectedPresetId)?.name}
+                    </p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                      {presets.find((p) => p.id === selectedPresetId)?.description}
+                    </p>
+                    <p className="text-[10px] text-gray-400 mt-1">
+                      {presets.find((p) => p.id === selectedPresetId)?.voice_display ||
+                        `Voice: ${presets.find((p) => p.id === selectedPresetId)?.voice}`}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
 

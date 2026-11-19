@@ -1,0 +1,266 @@
+/* V5 — off-white body (#FCFCFC), no lavender */
+
+.website-root.website-v5 {
+  --ws-v5-page-bg: #fcfcfc;
+  --ws-site-bg: #fcfcfc;
+  --ws-hero-gradient: #fcfcfc;
+  background: #fcfcfc;
+  background-attachment: scroll;
+}
+
+body:has(.website-v5),
+#root:has(.website-v5) {
+  background: #fcfcfc !important;
+  background-attachment: scroll;
+}
+
+.website-root.website-v5 .ws-mesh-bg {
+  background: #fcfcfc;
+}
+
+.website-root.website-v5 .ws-site-header-sticky {
+  background: rgba(255, 255, 255, 0.98);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.04);
+}
+
+.website-root.website-v5 main {
+  overflow-x: clip;
+}
+
+.website-root.website-v5 .ws-hero-bg {
+  display: none;
+}
+
+.website-root.website-v5 .ws-feature-carousel-fade--left {
+  background: linear-gradient(to right, #fcfcfc 0%, transparent 100%);
+}
+
+.website-root.website-v5 .ws-feature-carousel-fade--right {
+  background: linear-gradient(to left, #fcfcfc 0%, transparent 100%);
+}
+
+.website-root.website-v5 .ws-feature-carousel-card {
+  background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+.website-root.website-v5 .ws-feature-carousel-card--active {
+  background: linear-gradient(145deg, #ffffff 0%, #f1f5f9 100%);
+}
+
+.website-root.website-v5 .ws-trust-bar {
+  background: #fcfcfc;
+}
+
+.website-root.website-v5 .ws-trust-bar__heading {
+  padding-top: 3.5rem;
+  padding-bottom: 2.75rem;
+}
+
+.website-root.website-v5 .ws-trust-bar__marquees .ws-trust-bar__inner {
+  padding: 0.35rem 0;
+}
+
+.website-root.website-v5 .ws-trust-bar__marquees .ws-trust-bar__inner:last-child {
+  padding-bottom: 2.75rem;
+}
+
+.website-root.website-v5 .ws-automate-scale {
+  padding-top: 2.75rem;
+}
+
+@media (min-width: 1024px) {
+  .website-root.website-v5 .ws-automate-scale {
+    padding-top: 3.25rem;
+  }
+}
+
+.website-root.website-v5 .ws-trust-bar .ws-logo-carousel-fade--left {
+  background: linear-gradient(to right, #fcfcfc 0%, transparent 100%);
+}
+
+.website-root.website-v5 .ws-trust-bar .ws-logo-carousel-fade--right {
+  background: linear-gradient(to left, #fcfcfc 0%, transparent 100%);
+}
+
+/* V5 hero — agent + channels visual (single image, scales as one unit) */
+.website-root.website-v5 .ws-hero {
+  overflow: visible;
+  padding-top: 1.5rem;
+  padding-bottom: 2.25rem;
+}
+
+.website-root.website-v5 .ws-hero-grid--v5 {
+  align-items: center;
+  gap: 1.75rem;
+}
+
+.website-root.website-v5 .ws-hero-grid--v5 > .ws-hero-copy {
+  min-width: 0;
+}
+
+.website-root.website-v5 .ws-hero-copy {
+  max-width: 100%;
+  position: relative;
+  z-index: 2;
+  min-width: 0;
+}
+
+.website-root.website-v5 .ws-hero-title {
+  font-size: clamp(1.6rem, 5.5vw, 2.35rem);
+}
+
+.website-root.website-v5 .ws-hero-desc {
+  font-size: clamp(0.95rem, 2.8vw, 1.05rem);
+}
+
+.website-root.website-v5 .ws-hero-actions {
+  margin-top: 1.5rem;
+}
+
+.website-root.website-v5 .v5-hero-visual {
+  width: 100%;
+  min-width: 100%;
+  max-width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 0;
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.website-root.website-v5 .v5-hero-visual__frame {
+  width: 100%;
+  max-width: 100%;
+  margin-inline: auto;
+  transform: none;
+  transform-origin: center center;
+}
+
+.website-root.website-v5 .v5-hero-visual__img {
+  width: 100%;
+  min-width: 100%;
+  max-width: 100%;
+  height: auto;
+  display: block;
+  object-fit: contain;
+  object-position: center;
+}
+
+/* Phone — full-width graphic, stays one unit */
+@media (max-width: 639px) {
+  .website-root.website-v5 .ws-hero {
+    padding-top: 1.25rem;
+    padding-bottom: 1.25rem;
+  }
+
+  .website-root.website-v5 .ws-hero-grid--v5 {
+    gap: 1.25rem;
+  }
+
+  .website-root.website-v5 .ws-hero-actions {
+    margin-top: 1.25rem;
+  }
+
+  .website-root.website-v5 .ws-hero-actions .ws-hero-btn {
+    width: 100%;
+  }
+
+  .website-root.website-v5 .v5-hero-visual {
+    width: 100vw;
+    max-width: 100vw;
+    margin-left: calc(50% - 50vw);
+    margin-right: calc(50% - 50vw);
+    padding-inline: 0.25rem;
+  }
+
+  .website-root.website-v5 .v5-hero-visual__frame {
+    width: 100%;
+    max-width: 100%;
+    transform: scale(1.28);
+    transform-origin: center top;
+    margin-bottom: 1.5rem;
+  }
+}
+
+/* Tablet */
+@media (min-width: 640px) and (max-width: 1023px) {
+  .website-root.website-v5 .ws-hero {
+    padding-top: 2rem;
+    padding-bottom: 1.75rem;
+  }
+
+  .website-root.website-v5 .ws-hero-grid--v5 {
+    gap: 2rem;
+  }
+
+  .website-root.website-v5 .v5-hero-visual {
+    width: 100vw;
+    max-width: 100vw;
+    margin-left: calc(50% - 50vw);
+    margin-right: calc(50% - 50vw);
+    padding-inline: 1rem;
+  }
+
+  .website-root.website-v5 .v5-hero-visual__frame {
+    width: 100%;
+    max-width: 100%;
+    transform: scale(1.08);
+    transform-origin: center top;
+    margin-bottom: 1rem;
+  }
+}
+
+/* Small desktop — keep graphic whole, lighter offset/scale */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .website-root.website-v5 .ws-hero {
+    padding-top: 2.5rem;
+    padding-bottom: 2rem;
+  }
+
+  .website-root.website-v5 .ws-hero-grid--v5 {
+    grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+    gap: 1.5rem;
+  }
+
+  .website-root.website-v5 .ws-hero-copy {
+    max-width: 30rem;
+  }
+
+  .website-root.website-v5 .v5-hero-visual {
+    margin-left: 6%;
+  }
+
+  .website-root.website-v5 .v5-hero-visual__frame {
+    transform: scale(1.04);
+    transform-origin: center right;
+  }
+}
+
+/* Desktop */
+@media (min-width: 1280px) {
+  .website-root.website-v5 .ws-hero {
+    padding-top: 3rem;
+    padding-bottom: 2.5rem;
+  }
+
+  .website-root.website-v5 .ws-hero-grid--v5 {
+    grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr);
+    gap: 2rem;
+  }
+
+  .website-root.website-v5 .ws-hero-copy {
+    max-width: 34rem;
+  }
+
+  .website-root.website-v5 .v5-hero-visual {
+    margin-left: 20%;
+  }
+
+  .website-root.website-v5 .v5-hero-visual__frame {
+    transform: scale(1.182);
+    transform-origin: center right;
+  }
+}

@@ -1,14 +1,35 @@
 export const notices = [
-  { id: '1', text: 'Launch offer — 20% off annual plans for new customers' },
+  { id: '1', text: 'Connect Advancall to your favorite LLMs and CRM tools — deploy voice AI in minutes' },
   { id: '2', text: 'New — WhatsApp AI shopping assistant now live' },
   { id: '3', text: 'Enterprise tier — unlimited concurrent AI calls' },
 ];
 
 export const navLinks = [
-  { label: 'Features', href: '#features' },
-  { label: 'Integrations', href: '#integrations' },
+  { label: 'Features', href: '#platform-features' },
+  { label: 'Integrations', href: '#native-integrations' },
   { label: 'Pricing', href: '#pricing' },
-  { label: 'About', href: '#about' },
+] as const;
+
+export const aboutNavHref = {
+  main: '/about',
+  v5: '/about',
+} as const;
+
+export const contactNavHref = {
+  main: '/contact',
+  v5: '/contact',
+} as const;
+
+export const headerPhone = '1-800 715 1134';
+
+export type FooterSocialIcon = 'linkedin' | 'instagram' | 'x' | 'facebook' | 'medium';
+
+export const footerSocialLinks: { label: string; href: string; icon: FooterSocialIcon }[] = [
+  { label: 'LinkedIn', href: 'https://www.linkedin.com/', icon: 'linkedin' },
+  { label: 'Instagram', href: 'https://www.instagram.com/', icon: 'instagram' },
+  { label: 'X', href: 'https://x.com/', icon: 'x' },
+  { label: 'Facebook', href: 'https://www.facebook.com/', icon: 'facebook' },
+  { label: 'Medium', href: 'https://medium.com/', icon: 'medium' },
 ];
 
 /** Hero strip cards — reference-style glass tiles */
@@ -19,9 +40,22 @@ export const heroHighlights = [
   { id: 'analytics', title: 'Live Analytics', subtitle: 'Real-time performance insights', icon: 'chart' },
 ];
 
-export const companyLogos = [
-  'TechFlow', 'NovaRetail', 'CallBridge', 'ShopWise', 'VoiceHub',
-  'DataPulse', 'CloudNine', 'SmartDial', 'RetailAI', 'GlobalCom',
+export type CompanyLogo = {
+  name: string;
+  src: string;
+};
+
+export const companyLogos: CompanyLogo[] = [
+  { name: 'Microsoft', src: '/website/partners/microsoft.svg' },
+  { name: 'Google', src: '/website/partners/google.svg' },
+  { name: 'Amazon', src: '/website/partners/amazon.svg' },
+  { name: 'Salesforce', src: '/website/partners/salesforce.svg' },
+  { name: 'IBM', src: '/website/partners/ibm.svg' },
+  { name: 'Cisco', src: '/website/partners/cisco.svg' },
+  { name: 'Dell', src: '/website/partners/dell.svg' },
+  { name: 'Intel', src: '/website/partners/intel.svg' },
+  { name: 'Oracle', src: '/website/partners/oracle.svg' },
+  { name: 'SAP', src: '/website/partners/sap.svg' },
 ];
 
 export const features = [
@@ -38,6 +72,41 @@ export const features = [
 export const integrations = [
   'Meta WhatsApp', 'Google', 'Zoho', 'HubSpot', 'Salesforce', 'SendGrid',
 ];
+
+export const mcpInputs = [
+  { label: 'Phone Calls', icon: 'phone' as const },
+  { label: 'WhatsApp', icon: 'message' as const },
+  { label: 'Web Chat', icon: 'chat' as const },
+  { label: 'Email', icon: 'mail' as const },
+  { label: 'API / Webhooks', icon: 'webhook' as const },
+];
+
+export type McpOutputAgent = {
+  label: string;
+  avatar: string;
+  color: string;
+  photo?: string;
+};
+
+export const mcpOutputs: McpOutputAgent[] = [
+  { label: 'Marketing Pro', avatar: 'MP', color: '#6366f1', photo: '/website/agents/marketing-pro.png' },
+  { label: 'Cold Caller', avatar: 'CC', color: '#22c55e', photo: '/website/agents/cold-caller.png' },
+  { label: 'Warm Outreach', avatar: 'WO', color: '#f97316', photo: '/website/agents/warm-outreach.png' },
+  { label: 'Consultant', avatar: 'CN', color: '#eab308', photo: '/website/agents/consultant.png' },
+  { label: 'Sales Ace', avatar: 'SA', color: '#ef4444', photo: '/website/agents/sales-ace.png' },
+  { label: 'Executive Brief', avatar: 'EB', color: '#a855f7', photo: '/website/agents/executive-brief.png' },
+  { label: 'Customer Support', avatar: 'CS', color: '#14b8a6', photo: '/website/agents/customer-support.png' },
+  { label: 'Ecommerce Order Taker', avatar: 'EC', color: '#3b82f6', photo: '/website/agents/ecommerce-order-taker.png' },
+];
+
+export type NativeIntegration = {
+  name: string;
+  desc: string;
+  color: string;
+  logo: string;
+};
+
+export { nativeIntegrations } from './integrationsContent';
 
 export const pricingPlans = [
   {

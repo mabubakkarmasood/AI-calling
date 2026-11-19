@@ -2,6 +2,7 @@ import axios from 'axios';
 import toast from 'react-hot-toast';
 import { handleLimitError, markLimitHandled } from '../utils/limitReached';
 import { useAuthStore } from '../store/authStore';
+import { isPublicMarketingPath } from '../utils/publicPaths';
 import { clearPlanFeaturesCache } from '../hooks/usePlanFeatures';
 import type { User } from '../types';
 import type { TenantBillingOrderRow, TenantOrderDetailResponse } from '../types/billingOrders';
@@ -34,6 +35,15 @@ function _processRefreshQueue(error: unknown, token: string | null) {
     else reject(error);
   });
   _refreshQueue = [];
+}
+
+/** Clear session; only send users to /login when they were in the authenticated app. */
+function _handleAuthLoss() {
+  useAuthStore.getState().logout();
+  const path = window.location.pathname;
+  if (!isPublicMarketingPath(path)) {
+    window.location.href = '/login';
+  }
 }
 
 api.interceptors.response.use(
@@ -77,20 +87,14 @@ api.interceptors.response.use(
           return api(originalRequest);
         } catch (refreshError) {
           _processRefreshQueue(refreshError, null);
-          localStorage.removeItem('access_token');
-          localStorage.removeItem('refresh_token');
-          localStorage.removeItem('user');
-          window.location.href = '/login';
+          _handleAuthLoss();
           return Promise.reject(refreshError);
         } finally {
           _isRefreshing = false;
         }
       }
 
-      localStorage.removeItem('access_token');
-      localStorage.removeItem('refresh_token');
-      localStorage.removeItem('user');
-      window.location.href = '/login';
+      _handleAuthLoss();
       return Promise.reject(error);
     }
 
@@ -281,6 +285,19 @@ export const listApi = {
 };
 
 // Campaigns
+export const dashboardApi = {
+  getAppointments: (params?: { limit?: number; days?: number }) =>
+    api.get<{ appointments: import('../types').DashboardAppointmentItem[]; total: number }>(
+      '/dashboard/appointments',
+      { params },
+    ),
+  getChatActivity: (params?: { limit?: number; days?: number }) =>
+    api.get<{ items: import('../types').DashboardChatActivityItem[]; total: number }>(
+      '/dashboard/chat-activity',
+      { params },
+    ),
+};
+
 export const campaignApi = {
   list: (params?: { status?: string }) => api.get('/campaigns', { params }),
   create: (data: Record<string, unknown>) => api.post('/campaigns', data),
@@ -425,6 +442,34 @@ export const chatProjectApi = {
   clone: (id: string, data: { company_name: string; company_domain: string; agent_name?: string }) =>
     api.post<import('../types').ChatProject>(`/chat-projects/${id}/clone`, data),
   stats: (id: string) => api.get<import('../types').ChatProjectStats>(`/chat-projects/${id}/stats`),
+};
+
+export const chatAppointmentApi = {
+  getSettings: (projectId: string) =>
+    api.get(`/chat-projects/${projectId}/appointments/settings`),
+  updateSettings: (projectId: string, data: Record<string, unknown>) =>
+    api.put(`/chat-projects/${projectId}/appointments/settings`, data),
+  updateProviderConfig: (projectId: string, provider_config: Record<string, unknown>) =>
+    api.put(`/chat-projects/${projectId}/appointments/provider-config`, { provider_config }),
+  listBookings: (projectId: string, params?: { page?: number; page_size?: number; status?: string; search?: string; channel?: string }) =>
+    api.get<{ appointments: unknown[]; total: number }>(`/chat-projects/${projectId}/appointments/bookings`, {
+      params,
+    }),
+  cancelBooking: (projectId: string, appointmentId: string) =>
+    api.post(`/chat-projects/${projectId}/appointments/bookings/${appointmentId}/cancel`),
+  createManual: (
+    projectId: string,
+    data: {
+      guest_name: string;
+      guest_email: string;
+      guest_phone: string;
+      guest_company?: string;
+      date: string;
+      time: string;
+      confirm_immediately?: boolean;
+      send_confirmation_email?: boolean;
+    },
+  ) => api.post(`/chat-projects/${projectId}/appointments/bookings/manual`, data),
 };
 
 export const chatAnalysisApi = {
@@ -699,6 +744,7 @@ export const emailApi = {
     api.post('/emails/generate', data),
   getFollowupLeads: (params?: { page?: number; page_size?: number; status_filter?: string; search?: string }) =>
     api.get('/emails/followup-leads', { params }),
+  testSettings: (data?: { to_email?: string }) => api.post('/emails/test-settings', data ?? {}),
 };
 
 // Phone Numbers (Twilio direct + auto-provisioned)
@@ -1085,6 +1131,18 @@ export const adminApi = {
   getAPICostByTenant: (period?: string) => adminApiClient.get('/admin/api-costs/by-tenant', { params: { period } }),
   getAPICostDaily: (days?: number) => adminApiClient.get('/admin/api-costs/daily', { params: { days } }),
 
+  // Website contact inbox
+  listWebsiteContactSubmissions: (params?: {
+    status?: string;
+    topic?: string;
+    q?: string;
+    page?: number;
+    page_size?: number;
+  }) => adminApiClient.get('/admin/website/contact', { params }),
+  getWebsiteContactSubmission: (id: string) => adminApiClient.get(`/admin/website/contact/${id}`),
+  updateWebsiteContactSubmission: (id: string, status: string) =>
+    adminApiClient.patch(`/admin/website/contact/${id}`, { status }),
+
   // Errors
   getErrors: (params?: { days?: number; category?: string; page?: number; page_size?: number }) =>
     adminApiClient.get('/admin/logs/errors', { params }),
@@ -1099,6 +1157,10 @@ export const adminApi = {
   // System
   getSystemConfig: () => adminApiClient.get('/admin/system/config'),
   getProviderPricing: () => adminApiClient.get('/admin/system/provider-pricing'),
+  getElevenLabsStatus: () => adminApiClient.get('/admin/system/elevenlabs/status'),
+  testElevenLabsTts: (data: { text?: string; voice_id?: string; model_id?: string }) =>
+    adminApiClient.post('/admin/system/elevenlabs/test', data),
+  listElevenLabsVoices: () => adminApiClient.get('/admin/system/elevenlabs/voices'),
   updateSystemConfig: (key: string, data: { value: any }) =>
     adminApiClient.put(`/admin/system/config/${key}`, data),
   toggleKillSwitch: () => adminApiClient.post('/admin/system/kill-switch'),
@@ -1182,8 +1244,15 @@ export const productsApi = {
 export const whatsappApi = {
   getStatus: (chatProjectId?: string) =>
     api.get('/whatsapp/status', { params: chatProjectId ? { chat_project_id: chatProjectId } : {} }),
-  updateConfig: (data: { whatsapp_phone_number_id?: string; whatsapp_access_token?: string; whatsapp_business_account_id?: string; whatsapp_enabled?: boolean; chat_project_id?: string }) =>
-    api.put('/whatsapp/config', data),
+  updateConfig: (data: {
+    whatsapp_phone_number_id?: string;
+    whatsapp_access_token?: string;
+    whatsapp_business_account_id?: string;
+    whatsapp_enabled?: boolean;
+    whatsapp_welcome_template_name?: string;
+    whatsapp_welcome_template_language?: string;
+    chat_project_id?: string;
+  }) => api.put('/whatsapp/config', data),
   sendMessage: (data: { to: string; message: string; chat_project_id?: string }) => api.post('/whatsapp/send', data),
   testConnection: (chatProjectId?: string) =>
     api.post('/whatsapp/test', null, { params: chatProjectId ? { chat_project_id: chatProjectId } : {} }),
@@ -1197,8 +1266,11 @@ export const inboundApi = {
     inbound_mode?: string;
     inbound_greeting?: string;
     inbound_prompt?: string;
-    inbound_ivr_options?: { digit: string; label: string; prompt_type: string }[];
+    inbound_ivr_options?: { digit: string; label: string; prompt_type: string; action?: string }[];
     inbound_after_hours_message?: string;
+    inbound_live_transfer_enabled?: boolean;
+    inbound_live_transfer_number?: string;
+    inbound_live_transfer_label?: string;
   }) => api.put('/inbound/config', data),
 };
 

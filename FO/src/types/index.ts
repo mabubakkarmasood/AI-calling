@@ -77,6 +77,7 @@ export interface ChatProject {
   tokens_used?: number;
   tokens_remaining?: number;
   is_token_stopped?: boolean;
+  live_agent_available?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -248,6 +249,9 @@ export interface AgentVoicePreset {
   show_embed?: boolean;
   /** Package feature module key (e.g. agent_marketing_pro) */
   module_key?: string;
+  tts_provider?: 'openai' | 'elevenlabs';
+  elevenlabs_voice_id?: string | null;
+  voice_display?: string;
 }
 
 export interface PhoneNumberStatus {
@@ -313,6 +317,10 @@ export interface Campaign {
   lead_filter: Record<string, unknown> | null;
   schedule_config: Record<string, unknown> | null;
   agent_prompt_override: string | null;
+  agent_voice_preset: string | null;
+  knowledge_document_id: string | null;
+  product_project_id: string | null;
+  catalog_knowledge_document_id: string | null;
   max_calls_per_day: number;
   max_retries: number;
   calls_per_minute: number;
@@ -425,6 +433,8 @@ export interface GoogleIntegrationStatus {
   has_custom_oauth: boolean;
   sheet_id: string | null;
   sheet_name: string | null;
+  account_name?: string | null;
+  account_email?: string | null;
 }
 
 export interface CRMStatus {
@@ -454,4 +464,31 @@ export interface IntegrationActionBreakdown {
   action: string;
   count: number;
   records: number;
+}
+
+export interface DashboardAppointmentItem {
+  id: string;
+  chat_project_id?: string | null;
+  project_name: string;
+  guest_name: string | null;
+  guest_email: string | null;
+  guest_phone: string | null;
+  start_at: string | null;
+  status: string;
+  channel: string;
+  direction?: string | null;
+}
+
+export interface DashboardChatActivityItem {
+  conversation_id: string;
+  chat_project_id: string;
+  project_name: string;
+  status: string;
+  channel: string;
+  customer_label: string | null;
+  customer_phone: string | null;
+  last_message_preview: string | null;
+  handoff_requested_at: string | null;
+  last_message_at: string | null;
+  pending_handoff: boolean;
 }

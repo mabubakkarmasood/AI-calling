@@ -30,10 +30,23 @@ export type SendGridPricingConfig = {
   monthly_plan_usd: number;
 };
 
+export type ElevenLabsPricingConfig = {
+  enabled_globally: boolean;
+  usd_per_1k_characters: number;
+  customer_usd_per_1k_characters: number;
+  estimated_characters_per_minute: number;
+  default_model_id: string;
+  default_voice_id: string;
+  output_format: string;
+  fallback_to_openai: boolean;
+  preset_voice_map: Record<string, string>;
+};
+
 export type ProviderPricingConfig = {
   twilio: TwilioPricingConfig;
   openai: OpenAIPricingConfig;
   sendgrid: SendGridPricingConfig;
+  elevenlabs: ElevenLabsPricingConfig;
 };
 
 export const DEFAULT_TWILIO_PRICING: TwilioPricingConfig = {
@@ -66,6 +79,70 @@ export const DEFAULT_SENDGRID_PRICING: SendGridPricingConfig = {
   customer_usd_per_email: 0.002,
   monthly_plan_usd: 0,
 };
+
+export const DEFAULT_ELEVENLABS_PRICING: ElevenLabsPricingConfig = {
+  enabled_globally: false,
+  usd_per_1k_characters: 0.18,
+  customer_usd_per_1k_characters: 0.36,
+  estimated_characters_per_minute: 400,
+  default_model_id: 'eleven_turbo_v2_5',
+  default_voice_id: '',
+  output_format: 'ulaw_8000',
+  fallback_to_openai: true,
+  preset_voice_map: {},
+};
+
+export const VOICE_PRESET_IDS = [
+  'marketing_pro',
+  'cold_caller',
+  'warm_outreach',
+  'consultant',
+  'sales_ace',
+  'executive',
+  'customer_support',
+  'ecommerce_order_taker',
+] as const;
+
+export function parseElevenLabsPricing(raw: unknown): ElevenLabsPricingConfig {
+  const d = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  let wholesale1k = parseUsd(d.usd_per_1k_characters, DEFAULT_ELEVENLABS_PRICING.usd_per_1k_characters);
+  let customer1k = parseUsd(
+    d.customer_usd_per_1k_characters,
+    DEFAULT_ELEVENLABS_PRICING.customer_usd_per_1k_characters,
+  );
+  if (customer1k <= 0 && wholesale1k > 0) customer1k = wholesale1k * 2;
+  const pmap = d.preset_voice_map;
+  const preset_voice_map: Record<string, string> = {};
+  if (pmap && typeof pmap === 'object') {
+    for (const [k, v] of Object.entries(pmap as Record<string, unknown>)) {
+      preset_voice_map[String(k)] = String(v ?? '').trim();
+    }
+  }
+  return {
+    enabled_globally: parseBool(d.enabled_globally, DEFAULT_ELEVENLABS_PRICING.enabled_globally),
+    usd_per_1k_characters: wholesale1k,
+    customer_usd_per_1k_characters: customer1k,
+    estimated_characters_per_minute: parseUsd(
+      d.estimated_characters_per_minute,
+      DEFAULT_ELEVENLABS_PRICING.estimated_characters_per_minute,
+    ),
+    default_model_id: String(d.default_model_id ?? DEFAULT_ELEVENLABS_PRICING.default_model_id).trim(),
+    default_voice_id: String(d.default_voice_id ?? '').trim(),
+    output_format: String(d.output_format ?? DEFAULT_ELEVENLABS_PRICING.output_format).trim(),
+    fallback_to_openai: parseBool(d.fallback_to_openai, DEFAULT_ELEVENLABS_PRICING.fallback_to_openai),
+    preset_voice_map,
+  };
+}
+
+export function elevenLabsWholesaleUsdPerMinute(el: ElevenLabsPricingConfig): number {
+  const chars = Math.max(1, el.estimated_characters_per_minute);
+  return Math.round((chars / 1000) * el.usd_per_1k_characters * 1_000_000) / 1_000_000;
+}
+
+export function elevenLabsCustomerUsdPerMinute(el: ElevenLabsPricingConfig): number {
+  const chars = Math.max(1, el.estimated_characters_per_minute);
+  return Math.round((chars / 1000) * el.customer_usd_per_1k_characters * 1_000_000) / 1_000_000;
+}
 
 function parseUsd(raw: unknown, fallback: number): number {
   const n = Number(raw);
@@ -196,6 +273,7 @@ export function parseProviderPricing(raw: unknown): ProviderPricingConfig {
     twilio: parseTwilioPricing(d.twilio),
     openai: parseOpenAIPricing(d.openai),
     sendgrid: parseSendGridPricing(d.sendgrid),
+    elevenlabs: parseElevenLabsPricing(d.elevenlabs),
   };
 }
 
@@ -251,6 +329,7 @@ export type MinutesCostEstimate = {
   minutes: number;
   twilio_cost_usd: number;
   openai_cost_usd: number;
+  elevenlabs_cost_usd: number;
   combined_cost_usd: number;
   sell_revenue_usd: number;
   margin_usd: number;
@@ -315,11 +394,13 @@ export function estimateMinutesCost(
   twilioUsdPerMinute: number,
   openaiUsdPerMinute: number,
   sellUsdPerMinute: number,
+  elevenlabsUsdPerMinute: number = 0,
 ): MinutesCostEstimate {
   const m = Math.max(0, Number(minutes) || 0);
   const twilio = Math.round(m * Math.max(0, twilioUsdPerMinute) * 10000) / 10000;
   const openai = Math.round(m * Math.max(0, openaiUsdPerMinute) * 10000) / 10000;
-  const combined = Math.round((twilio + openai) * 10000) / 10000;
+  const elevenlabs = Math.round(m * Math.max(0, elevenlabsUsdPerMinute) * 10000) / 10000;
+  const combined = Math.round((twilio + openai + elevenlabs) * 10000) / 10000;
   const sell = Math.round(m * Math.max(0, sellUsdPerMinute) * 10000) / 10000;
   const margin = Math.round((sell - combined) * 10000) / 10000;
   const marginPct = sell > 0 ? Math.round((margin / sell) * 10000) / 100 : 0;
@@ -327,6 +408,7 @@ export function estimateMinutesCost(
     minutes: m,
     twilio_cost_usd: twilio,
     openai_cost_usd: openai,
+    elevenlabs_cost_usd: elevenlabs,
     combined_cost_usd: combined,
     sell_revenue_usd: sell,
     margin_usd: margin,

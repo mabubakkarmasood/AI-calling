@@ -1,0 +1,413 @@
+.website-root .ws-integrations-page {
+  background: #fcfcfc;
+}
+
+.website-root .ws-integrations-page__container {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 80rem;
+  margin-inline: auto;
+  padding-inline: 1rem;
+}
+
+@media (min-width: 640px) {
+  .website-root .ws-integrations-page__container {
+    padding-inline: 1.5rem;
+  }
+}
+
+.website-root .ws-integrations-page__catalog-intro,
+.website-root .ws-integrations-page__grid,
+.website-root .ws-integrations-page__hero-grid {
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+  padding-inline: 0;
+}
+
+.website-root .ws-integrations-page__catalog-intro {
+  text-align: left;
+}
+
+.website-root .ws-integrations-page__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 1.25rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--ws-text-muted);
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.website-root .ws-integrations-page__back:hover {
+  color: var(--ws-accent);
+}
+
+.website-root .ws-integrations-page__hero-grid {
+  align-items: center;
+  padding-bottom: 2rem;
+}
+
+.website-root .ws-integrations-hero-visual {
+  width: 100%;
+  min-width: 0;
+  line-height: 0;
+  background: #fcfcfc;
+}
+
+.website-root .ws-integrations-hero-visual__img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: none;
+  outline: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: #fcfcfc;
+  object-fit: contain;
+  object-position: center;
+}
+
+.website-root .ws-integrations-page__eyebrow {
+  margin-bottom: 0.75rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ws-text-muted);
+}
+
+.website-root .ws-integrations-page__section-title {
+  margin: 0;
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.website-root .ws-integrations-page__section-lead {
+  margin-top: 0.65rem;
+  max-width: 40rem;
+  font-size: 1rem;
+  line-height: 1.65;
+  color: var(--ws-text-muted);
+}
+
+.website-root .ws-integrations-page__grid {
+  margin-top: 1.75rem;
+}
+
+.website-root .ws-integrations-page__grid-link {
+  text-decoration: none;
+  color: inherit;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.website-root .ws-integrations-page__grid-link:hover {
+  transform: translateY(-2px);
+  border-color: rgba(37, 99, 235, 0.22);
+  box-shadow: 0 10px 28px rgba(59, 130, 246, 0.1);
+}
+
+.website-root .ws-integrations-page__catalog {
+  padding-top: 0.5rem;
+  padding-bottom: 2.5rem;
+}
+
+.website-root .ws-integrations-page__guides {
+  padding-bottom: 3rem;
+}
+
+.website-root .ws-integrations-guide {
+  scroll-margin-top: 6rem;
+  margin-bottom: 2rem;
+  padding: 2rem 0;
+  border-radius: 1.35rem;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: #ffffff;
+  box-shadow: 0 8px 32px rgba(15, 23, 42, 0.04);
+}
+
+.website-root .ws-integrations-guide--alt {
+  background: #f8fafc;
+}
+
+.website-root .ws-integrations-guide__head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: center;
+}
+
+@media (min-width: 640px) {
+  .website-root .ws-integrations-guide__head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 1.5rem 2rem;
+  }
+}
+
+.website-root .ws-integrations-guide__copy {
+  min-width: 0;
+}
+
+.website-root .ws-integrations-guide__logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 5.5rem;
+  height: 5.5rem;
+  margin-inline: auto;
+  border-radius: 1.35rem;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: color-mix(in srgb, var(--int-color) 14%, #ffffff);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--int-color) 18%, transparent);
+}
+
+@media (min-width: 640px) {
+  .website-root .ws-integrations-guide__logo {
+    width: 7.5rem;
+    height: 7.5rem;
+    margin-inline: 0;
+    justify-self: end;
+  }
+}
+
+@media (min-width: 1024px) {
+  .website-root .ws-integrations-guide__logo {
+    width: 8.5rem;
+    height: 8.5rem;
+    border-radius: 1.5rem;
+  }
+}
+
+.website-root .ws-integrations-guide__logo img {
+  width: 3.25rem;
+  height: 3.25rem;
+  object-fit: contain;
+}
+
+@media (min-width: 640px) {
+  .website-root .ws-integrations-guide__logo img {
+    width: 4.25rem;
+    height: 4.25rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  .website-root .ws-integrations-guide__logo img {
+    width: 5rem;
+    height: 5rem;
+  }
+}
+
+.website-root .ws-integrations-guide__category {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ws-accent);
+}
+
+.website-root .ws-integrations-guide__title {
+  margin-top: 0.25rem;
+  font-size: 1.65rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.website-root .ws-integrations-guide__summary {
+  margin-top: 0.5rem;
+  max-width: 40rem;
+  font-size: 1rem;
+  line-height: 1.65;
+  color: var(--ws-text-muted);
+}
+
+.website-root .ws-integrations-guide__auth {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.85rem;
+  padding: 0.35rem 0.75rem;
+  border-radius: 9999px;
+  background: #eff6ff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ws-accent);
+}
+
+.website-root .ws-integrations-guide__columns {
+  display: grid;
+  gap: 1.25rem;
+  margin-top: 1.75rem;
+}
+
+@media (min-width: 768px) {
+  .website-root .ws-integrations-guide__columns {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.website-root .ws-integrations-guide__panel {
+  padding: 1.15rem 1.2rem;
+  border-radius: 1rem;
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  background: rgba(248, 250, 252, 0.85);
+}
+
+.website-root .ws-integrations-guide--alt .ws-integrations-guide__panel {
+  background: #ffffff;
+}
+
+.website-root .ws-integrations-guide__panel h3 {
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.website-root .ws-integrations-guide__panel ul {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.website-root .ws-integrations-guide__panel li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--ws-text-muted);
+}
+
+.website-root .ws-integrations-guide__panel li svg {
+  margin-top: 0.15rem;
+  color: var(--ws-accent);
+}
+
+.website-root .ws-integrations-guide__bullet {
+  width: 0.4rem;
+  height: 0.4rem;
+  margin-top: 0.45rem;
+  border-radius: 9999px;
+  background: var(--ws-accent);
+  flex-shrink: 0;
+}
+
+.website-root .ws-integrations-guide__steps {
+  margin-top: 1.75rem;
+}
+
+.website-root .ws-integrations-guide__steps h3 {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.website-root .ws-integrations-guide__steps ol {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.website-root .ws-integrations-guide__steps li {
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.website-root .ws-integrations-guide__step-num {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 9999px;
+  background: linear-gradient(to bottom right, var(--ws-blue-600), var(--ws-blue-400));
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.website-root .ws-integrations-guide__steps strong {
+  display: block;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--ws-text);
+}
+
+.website-root .ws-integrations-guide__steps p {
+  margin-top: 0.25rem;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--ws-text-muted);
+}
+
+.website-root .ws-integrations-guide__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1.75rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.website-root .ws-integrations-guide__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.875rem;
+  line-height: 1.35;
+  text-decoration: none;
+  white-space: normal;
+  text-align: center;
+}
+
+.website-root .ws-integrations-guide__btn.ws-btn-primary {
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.2), 0 4px 14px rgba(59, 130, 246, 0.22);
+}
+
+.website-root .ws-integrations-guide__btn.ws-btn-primary:hover {
+  box-shadow: 0 4px 18px rgba(59, 130, 246, 0.32);
+}
+
+.website-root .ws-integrations-page__footer-cta {
+  padding-top: 2rem;
+  padding-bottom: 4rem;
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.website-root .ws-integrations-page__footer-cta-inner {
+  max-width: 48rem;
+  text-align: center;
+}
+
+.website-root .ws-integrations-guide__head,
+.website-root .ws-integrations-guide__columns,
+.website-root .ws-integrations-guide__steps,
+.website-root .ws-integrations-guide__actions {
+  padding-inline: 1rem;
+}
+
+@media (min-width: 640px) {
+  .website-root .ws-integrations-guide__head,
+  .website-root .ws-integrations-guide__columns,
+  .website-root .ws-integrations-guide__steps,
+  .website-root .ws-integrations-guide__actions {
+    padding-inline: 1.5rem;
+  }
+}
+
+.website-root .ws-integrations-page__inline-link {
+  font-weight: 600;
+  color: var(--ws-accent);
+  text-decoration: none;
+}
+
+.website-root .ws-integrations-page__inline-link:hover {
+  text-decoration: underline;
+}

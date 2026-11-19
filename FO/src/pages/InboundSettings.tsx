@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Workflow,
   Clock,
+  Headphones,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { inboundApi } from '../services/api';
@@ -20,6 +21,7 @@ interface IVROption {
   digit: string;
   label: string;
   prompt_type: string;
+  action: 'ai_route' | 'live_agent';
 }
 
 const PROMPT_TYPES = [
@@ -40,6 +42,9 @@ export default function InboundSettings() {
   const [ivrOptions, setIvrOptions] = useState<IVROption[]>([]);
   const [afterHoursMsg, setAfterHoursMsg] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
+  const [liveTransferEnabled, setLiveTransferEnabled] = useState(false);
+  const [liveTransferNumber, setLiveTransferNumber] = useState('');
+  const [liveTransferLabel, setLiveTransferLabel] = useState('Live agent');
 
   useEffect(() => {
     loadConfig();
@@ -52,9 +57,18 @@ export default function InboundSettings() {
       setMode(data.inbound_mode || 'straight_ai');
       setGreeting(data.inbound_greeting || '');
       setPrompt(data.inbound_prompt || '');
-      setIvrOptions(data.inbound_ivr_options || []);
+      setIvrOptions(
+        (data.inbound_ivr_options || []).map((opt: IVROption) => ({
+          ...opt,
+          action: opt.action === 'live_agent' ? 'live_agent' : 'ai_route',
+          prompt_type: opt.prompt_type || 'general',
+        }))
+      );
       setAfterHoursMsg(data.inbound_after_hours_message || '');
       setPhoneNumber(data.phone_number || '');
+      setLiveTransferEnabled(data.inbound_live_transfer_enabled ?? false);
+      setLiveTransferNumber(data.inbound_live_transfer_number || '');
+      setLiveTransferLabel(data.inbound_live_transfer_label || 'Live agent');
     } catch {
       toast.error('Failed to load inbound config');
     } finally {
@@ -72,6 +86,9 @@ export default function InboundSettings() {
         inbound_prompt: prompt,
         inbound_ivr_options: mode === 'ivr' ? ivrOptions : undefined,
         inbound_after_hours_message: afterHoursMsg,
+        inbound_live_transfer_enabled: liveTransferEnabled,
+        inbound_live_transfer_number: liveTransferNumber,
+        inbound_live_transfer_label: liveTransferLabel,
       });
       toast.success('Inbound settings saved');
     } catch {
@@ -83,7 +100,7 @@ export default function InboundSettings() {
 
   const addIVROption = () => {
     const nextDigit = String(ivrOptions.length + 1);
-    setIvrOptions([...ivrOptions, { digit: nextDigit, label: '', prompt_type: 'general' }]);
+    setIvrOptions([...ivrOptions, { digit: nextDigit, label: '', prompt_type: 'general', action: 'ai_route' }]);
   };
 
   const removeIVROption = (idx: number) => {
@@ -223,6 +240,56 @@ export default function InboundSettings() {
         </div>
       </div>
 
+      {/* Hot transfer */}
+      <div className="card">
+        <div className="flex items-center justify-between mb-4">
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+              <Headphones className="w-5 h-5 text-gray-400" />
+              Live Agent / Hot Transfer
+            </h2>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+              When callers ask for a human, the AI transfers to this number. IVR can also route a menu digit here.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLiveTransferEnabled(!liveTransferEnabled)}
+            className={cn(
+              'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all',
+              liveTransferEnabled
+                ? 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300'
+                : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
+            )}
+          >
+            {liveTransferEnabled ? <ToggleRight className="w-5 h-5" /> : <ToggleLeft className="w-5 h-5" />}
+            {liveTransferEnabled ? 'Enabled' : 'Disabled'}
+          </button>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Transfer phone number</label>
+            <input
+              type="tel"
+              value={liveTransferNumber}
+              onChange={(e) => setLiveTransferNumber(e.target.value)}
+              placeholder="+1 555 0100"
+              className="input-field w-full mt-1"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Spoken label</label>
+            <input
+              type="text"
+              value={liveTransferLabel}
+              onChange={(e) => setLiveTransferLabel(e.target.value)}
+              placeholder="Live agent or Manager"
+              className="input-field w-full mt-1"
+            />
+          </div>
+        </div>
+      </div>
+
       {/* Greeting */}
       <div className="card">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2 mb-2">
@@ -306,14 +373,24 @@ export default function InboundSettings() {
                     placeholder="Sales"
                   />
                   <select
-                    value={opt.prompt_type}
-                    onChange={(e) => updateIVROption(idx, 'prompt_type', e.target.value)}
-                    className="input-field w-36"
+                    value={opt.action || 'ai_route'}
+                    onChange={(e) => updateIVROption(idx, 'action', e.target.value)}
+                    className="input-field w-40"
                   >
-                    {PROMPT_TYPES.map((pt) => (
-                      <option key={pt.value} value={pt.value}>{pt.label}</option>
-                    ))}
+                    <option value="ai_route">AI agent</option>
+                    <option value="live_agent">Live agent</option>
                   </select>
+                  {opt.action !== 'live_agent' && (
+                    <select
+                      value={opt.prompt_type}
+                      onChange={(e) => updateIVROption(idx, 'prompt_type', e.target.value)}
+                      className="input-field w-36"
+                    >
+                      {PROMPT_TYPES.map((pt) => (
+                        <option key={pt.value} value={pt.value}>{pt.label}</option>
+                      ))}
+                    </select>
+                  )}
                   <button
                     onClick={() => removeIVROption(idx)}
                     className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg transition"

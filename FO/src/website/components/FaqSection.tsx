@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion, useInView } from 'framer-motion';
 import {
   ChevronDown,
@@ -10,38 +10,54 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { faqs } from '../data/homeContent';
+import { faqs as homeFaqs } from '../data/homeContent';
+import type { FaqItem } from '../data/featureFaqs';
+
+type FaqSectionProps = {
+  id?: string;
+  items?: FaqItem[];
+  eyebrow?: string;
+  title?: ReactNode;
+  lead?: string;
+  className?: string;
+};
 
 const faqIcons: LucideIcon[] = [Sparkles, HelpCircle, Gift, MessageCircle, ShieldCheck];
 
-export default function FaqSection() {
+export default function FaqSection({
+  id = 'faq',
+  items = homeFaqs,
+  eyebrow = 'Support',
+  title = (
+    <>
+      Frequently asked <span className="ws-gradient-text">questions</span>
+    </>
+  ),
+  lead = 'Quick answers about setup, channels, security, and getting started with Advancall.',
+  className,
+}: FaqSectionProps) {
   const [open, setOpen] = useState<number | null>(0);
   const sectionRef = useRef<HTMLElement>(null);
   const inView = useInView(sectionRef, { once: true, margin: '-80px' });
 
   return (
-    <section ref={sectionRef} className="ws-faq-section ws-section px-4 py-20 sm:px-6 lg:py-28">
+    <section
+      id={id}
+      ref={sectionRef}
+      className={cn('ws-faq-section ws-section ws-home-section-pad px-4 sm:px-6', className)}
+    >
       <div className="ws-faq-section__glow" aria-hidden />
 
       <div className="relative mx-auto max-w-6xl">
         <div className="grid gap-12 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:items-start lg:gap-16">
-          <motion.div
-            className="ws-faq-section__intro lg:sticky lg:top-28"
-            initial={{ opacity: 0, y: 24 }}
-            animate={inView ? { opacity: 1, y: 0 } : {}}
-            transition={{ duration: 0.5 }}
-          >
-            <p className="ws-faq-section__eyebrow">Support</p>
-            <h2 className="text-3xl font-bold sm:text-4xl">
-              Frequently asked <span className="ws-gradient-text">questions</span>
-            </h2>
-            <p className="ws-text-muted mt-4 max-w-md text-lg leading-relaxed">
-              Quick answers about setup, channels, security, and getting started with Advancall.
-            </p>
+          <div className="ws-faq-section__intro lg:sticky lg:top-28">
+            <p className="ws-faq-section__eyebrow">{eyebrow}</p>
+            <h2 className="ws-faq-section__title text-3xl font-bold sm:text-4xl">{title}</h2>
+            <p className="ws-faq-section__lead mt-4 max-w-md text-lg leading-relaxed">{lead}</p>
 
             <div className="ws-faq-section__stats">
               <div className="ws-faq-section__stat">
-                <span className="ws-faq-section__stat-value">{faqs.length}</span>
+                <span className="ws-faq-section__stat-value">{items.length}</span>
                 <span className="ws-faq-section__stat-label">Core topics covered</span>
               </div>
               <div className="ws-faq-section__stat">
@@ -49,12 +65,12 @@ export default function FaqSection() {
                 <span className="ws-faq-section__stat-label">Platform availability</span>
               </div>
             </div>
-          </motion.div>
+          </div>
 
           <div className="ws-faq-list">
             <div className="ws-faq-list__line" aria-hidden />
 
-            {faqs.map((item, index) => {
+            {items.map((item, index) => {
               const Icon = faqIcons[index] || HelpCircle;
               const isOpen = open === index;
 

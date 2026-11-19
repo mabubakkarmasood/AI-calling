@@ -40,7 +40,7 @@ export default function ReviewsSection() {
     <section
       ref={sectionRef}
       id="reviews"
-      className="ws-reviews-section ws-section px-4 py-20 sm:px-6 lg:py-28"
+      className="ws-reviews-section ws-section ws-home-section-pad px-4 sm:px-6"
     >
       <div className="ws-reviews-section__glow" aria-hidden />
 
@@ -111,7 +111,7 @@ export default function ReviewsSection() {
               >
                 <div className="mb-5 flex gap-1">
                   {Array.from({ length: current.rating }).map((_, i) => (
-                    <Star key={i} className="h-4 w-4 fill-white text-white" />
+                    <Star key={i} className="h-4 w-4 fill-[var(--ws-accent)] text-[var(--ws-accent)]" />
                   ))}
                 </div>
 
