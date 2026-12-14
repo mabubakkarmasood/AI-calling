@@ -67,10 +67,12 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Leads = lazy(() => import('./pages/Leads'));
 const Lists = lazy(() => import('./pages/Lists'));
 const Campaigns = lazy(() => import('./pages/Campaigns'));
+const CampaignView = lazy(() => import('./pages/CampaignView'));
 const CallHistory = lazy(() => import('./pages/CallHistory'));
 const AINotetaker = lazy(() => import('./pages/AINotetaker'));
 const Documents = lazy(() => import('./pages/Documents'));
 const Integrations = lazy(() => import('./pages/Integrations'));
+const Appointments = lazy(() => import('./pages/Appointments'));
 const Billing = lazy(() => import('./pages/Billing'));
 const Usage = lazy(() => import('./pages/Usage'));
 const CheckoutPage = lazy(() => import('./pages/Checkout'));
@@ -299,6 +301,7 @@ export default function App() {
             <Route path="bulk-email" element={<FeatureRoute feature="bulk_email"><BulkEmail /></FeatureRoute>} />
             <Route path="lists" element={<FeatureRoute feature={['lists', 'bulk_email']}><Lists /></FeatureRoute>} />
             <Route path="campaigns" element={<FeatureRoute feature="campaigns"><Campaigns /></FeatureRoute>} />
+            <Route path="campaigns/:campaignId/view" element={<FeatureRoute feature="campaigns"><CampaignView /></FeatureRoute>} />
             <Route path="calls" element={<FeatureRoute feature={['outbound_calling', 'inbound_calling']}><CallHistory /></FeatureRoute>} />
             <Route path="ai-notes" element={<FeatureRoute feature="ai_notes"><AINotetaker /></FeatureRoute>} />
             <Route path="customer-support" element={<Navigate to="/app/chat" replace />} />
@@ -358,11 +361,12 @@ export default function App() {
               }
             />
             <Route path="integrations" element={<FeatureRoute feature={['google_sheets', 'google_calendar', 'gmail', 'crm_zoho', 'crm_salesforce', 'crm_hubspot', 'crm_brevo', 'crm_apollo']}><Integrations /></FeatureRoute>} />
+            <Route path="appointments" element={<Appointments />} />
             <Route path="billing" element={<Billing />} />
             <Route path="usage" element={<Usage />} />
             <Route path="products" element={<Navigate to="/app/chat" replace />} />
             <Route path="whatsapp" element={<Navigate to="/app/chat" replace />} />
-            <Route path="inbound" element={<FeatureRoute feature="inbound_calling"><InboundSettings /></FeatureRoute>} />
+            <Route path="inbound" element={<FeatureRoute feature={['inbound_calling', 'outbound_calling']}><InboundSettings /></FeatureRoute>} />
             <Route
               path="documents"
               element={

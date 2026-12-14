@@ -146,6 +146,151 @@ async def twiml_handler(
     )
 
 
+@router.api_route("/outbound-answer", methods=["GET", "POST"])
+async def outbound_answer_hold(
+    request: Request,
+    call_id: str = Query(""),
+    tenant_id: str = Query(""),
+):
+    """
+    First URL Twilio fetches when the callee answers (outbound + async AMD).
+    Return silence until /amd-callback connects the AI or hangs up on voicemail.
+    """
+    if not await _validate_twilio_signature(request):
+        raise HTTPException(status_code=403, detail="Invalid Twilio signature")
+    from app.services.outbound_twiml import (
+        build_outbound_answer_wait_twiml,
+        build_outbound_media_stream_twiml,
+    )
+
+    gate = bool(getattr(settings, "TWILIO_OUTBOUND_AMD_GATE_STREAM", False))
+    amd_on = bool(getattr(settings, "TWILIO_OUTBOUND_AMD_ENABLED", True))
+    if amd_on and not gate and call_id and tenant_id:
+        from app.services.realtime_bridge import schedule_outbound_openai_prewarm
+
+        schedule_outbound_openai_prewarm(call_id, tenant_id)
+        webhook_base = settings.WEBHOOK_BASE_URL.strip().rstrip("/")
+        twiml = build_outbound_media_stream_twiml(call_id, tenant_id, webhook_base)
+        logger.info("Outbound answer (stream now): call_id=%s tenant_id=%s", call_id, tenant_id)
+    else:
+        twiml = build_outbound_answer_wait_twiml()
+        logger.info("Outbound answer (AMD hold): call_id=%s tenant_id=%s", call_id, tenant_id)
+
+    return Response(
+        content=twiml,
+        media_type="text/xml; charset=utf-8",
+    )
+
+
+def _amd_should_connect_agent(answered_by: str) -> bool:
+    ab = (answered_by or "").strip().lower()
+    if not ab:
+        return True
+    if ab.startswith("human"):
+        return True
+    if ab == "unknown":
+        return bool(getattr(settings, "TWILIO_AMD_CONNECT_ON_UNKNOWN", True))
+    return False
+
+
+def _amd_should_hangup(answered_by: str) -> bool:
+    """Hang up only on definitive machine/fax, not on machine_start unless configured."""
+    ab = (answered_by or "").strip().lower()
+    if not ab:
+        return False
+    if ab in ("human", "unknown") or ab.startswith("human"):
+        return False
+    if ab == "fax":
+        return True
+    if ab.startswith("machine_end"):
+        return True
+    if ab in ("machine_start", "machine"):
+        return bool(getattr(settings, "TWILIO_AMD_HANGUP_ON_MACHINE_START", False))
+    return ab.startswith("machine")
+
+
+@router.api_route("/amd-callback", methods=["GET", "POST"])
+async def outbound_amd_callback(
+    request: Request,
+    call_id: str = Query(""),
+    tenant_id: str = Query(""),
+):
+    """Twilio async AMD result: start AI stream for humans, hang up on machines."""
+    if not await _validate_twilio_signature(request):
+        raise HTTPException(status_code=403, detail="Invalid Twilio signature")
+    form = await request.form() if request.method == "POST" else {}
+    if not form:
+        form = dict(request.query_params)
+    answered_by = form.get("AnsweredBy") or form.get("MachineDetectionResult") or ""
+    twilio_call_sid = form.get("CallSid", "")
+    logger.info(
+        "AMD callback: call_id=%s answered_by=%s sid=%s",
+        call_id,
+        answered_by,
+        twilio_call_sid,
+    )
+
+    db = SessionLocal()
+    try:
+        call = db.query(Call).filter(Call.id == call_id).first() if call_id else None
+        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first() if tenant_id else None
+        if call and twilio_call_sid and not call.vapi_call_id:
+            call.vapi_call_id = twilio_call_sid
+
+        if _amd_should_hangup(answered_by):
+            if call:
+                call.status = "voicemail"
+                call.ended_reason = "amd_machine"
+            db.commit()
+            if tenant and twilio_call_sid:
+                from app.services.calling_service import CallingService
+
+                CallingService(tenant).end_call(twilio_call_sid, tenant)
+            logger.info("Call %s: AMD voicemail/fax - hung up (%s)", call_id, answered_by)
+        elif (
+            _amd_should_connect_agent(answered_by)
+            or (answered_by or "").strip().lower().startswith("machine")
+        ) and tenant and twilio_call_sid:
+            gate = bool(getattr(settings, "TWILIO_OUTBOUND_AMD_GATE_STREAM", False))
+            if gate:
+                from app.services.calling_service import CallingService
+
+                CallingService(tenant).connect_outbound_ai_stream(
+                    twilio_call_sid, tenant, call_id, tenant_id
+                )
+            if call:
+                call.status = "in_progress"
+                if (answered_by or "").strip().lower().startswith("machine"):
+                    call.ended_reason = None
+            db.commit()
+            if not gate:
+                logger.info(
+                    "Call %s: AMD %s - stream already active (low-latency mode)",
+                    call_id,
+                    answered_by,
+                )
+            elif (answered_by or "").strip().lower() in ("machine_start", "machine"):
+                logger.info(
+                    "Call %s: AMD machine_start - connecting AI (set TWILIO_AMD_HANGUP_ON_MACHINE_START=true to hang up)",
+                    call_id,
+                )
+            else:
+                logger.info("Call %s: AMD human/unknown - connecting AI", call_id)
+        else:
+            logger.warning(
+                "AMD callback ignored: call_id=%s answered_by=%s tenant=%s sid=%s",
+                call_id,
+                answered_by,
+                bool(tenant),
+                twilio_call_sid,
+            )
+            db.commit()
+    finally:
+        db.close()
+
+    return Response(status_code=204)
+
+
 @router.api_route("/stream-status", methods=["GET", "POST"])
 async def stream_status_callback(request: Request, call_id: str = Query("")):
     """
@@ -212,13 +357,18 @@ async def status_callback(request: Request, call_id: str = Query("")):
         }
         new_status = status_map.get(call_status, call.status)
 
-        if call_status == "answered" and not call.started_at:
+        amd_outbound = (
+            (call.direction or "outbound") == "outbound"
+            and bool(getattr(settings, "TWILIO_OUTBOUND_AMD_ENABLED", True))
+        )
+        if call_status == "answered" and not call.started_at and not amd_outbound:
             call.started_at = datetime.utcnow()
 
-        if answered_by == "machine_start":
+        strict_vm = bool(getattr(settings, "TWILIO_AMD_HANGUP_ON_MACHINE_START", False))
+        if answered_by == "machine_start" and strict_vm:
             new_status = "voicemail"
             call.status = "voicemail"
-            logger.info(f"Call {call_id} went to voicemail")
+            logger.info(f"Call {call_id} went to voicemail (AMD)")
         elif call_status in ("completed", "busy", "no-answer", "failed", "canceled"):
             from app.services.call_reconcile import apply_terminal_status_from_twilio
             from app.utils.voice_billing_rules import rules_for_call_direction
@@ -231,24 +381,35 @@ async def status_callback(request: Request, call_id: str = Query("")):
             call.status = new_status
             new_status = call.status
 
-        # Update lead on terminal call states
-        if call_status in ("completed", "busy", "no-answer", "failed", "canceled") and call.lead_id:
+        # Update campaign membership (or lead if no campaign) on terminal call states.
+        # AI connect failures already classified the membership; Twilio completed must not clobber that.
+        ai_infra_fail = (call.ended_reason or "") in ("ai_quota", "ai_connect_failed")
+        if (
+            not ai_infra_fail
+            and call_status in ("completed", "busy", "no-answer", "failed", "canceled")
+            and call.lead_id
+        ):
             lead = db.query(Lead).filter(Lead.id == call.lead_id).first()
             if lead:
-                lead.last_called_at = datetime.utcnow()
-                if (lead.call_attempts or 0) < 1:
-                    lead.call_attempts = 1
+                from app.services.campaign_membership_state import (
+                    apply_membership_outcome,
+                    membership_status,
+                )
+
+                override = None
                 if new_status == "voicemail":
-                    lead.status = "no_answer"
+                    override = "no_answer"
                 elif new_status in ("no_answer", "busy"):
-                    lead.status = "no_answer"
+                    override = "no_answer"
                 elif new_status == "failed":
-                    lead.status = "failed"
+                    override = "failed"
                 elif new_status == "completed":
-                    # Only set to "contacted" if _finalize_call hasn't already
-                    # set a more specific status (interested, meeting_scheduled, etc.)
-                    if lead.status in ("calling", "queued", "new"):
-                        lead.status = "contacted"
+                    current = membership_status(db, call.campaign_id, lead) if call.campaign_id else (lead.status or "new")
+                    if current in ("calling", "queued", "new"):
+                        override = "contacted"
+                    else:
+                        override = current
+                apply_membership_outcome(db, call, lead, status_override=override)
 
         db.commit()
     finally:
@@ -293,18 +454,48 @@ def _normalize_phone(phone: str) -> str:
     return digits
 
 
+def _e164_or_digits(phone: str) -> str:
+    try:
+        from app.utils.phone import normalize_phone_e164
+
+        return normalize_phone_e164(phone) or _normalize_phone(phone)
+    except ImportError:
+        return _normalize_phone(phone)
+
+
 def _find_tenant_by_number(db, called_number: str):
     """Look up the tenant that owns the called phone number."""
-    norm = _normalize_phone(called_number)
+    norm = _e164_or_digits(called_number)
     if not norm:
         return None
     tenant = db.query(Tenant).filter(Tenant.outbound_phone_number == norm).first()
     if tenant:
         return tenant
+    # Legacy rows may omit country code or use formatting variants
+    tail = norm.lstrip("+")[-10:]
+    if len(tail) >= 10:
+        tenant = db.query(Tenant).filter(Tenant.outbound_phone_number.endswith(tail)).first()
+        if tenant:
+            return tenant
     pn = db.query(PhoneNumber).filter(PhoneNumber.phone_number == norm).first()
+    if not pn and tail:
+        pn = db.query(PhoneNumber).filter(PhoneNumber.phone_number.endswith(tail)).first()
     if pn and pn.tenant_id:
         return db.query(Tenant).filter(Tenant.id == pn.tenant_id).first()
     return None
+
+
+def _tenant_inbound_configured(tenant: Tenant) -> bool:
+    """True when tenant has saved inbound routing beyond factory defaults."""
+    if getattr(tenant, "inbound_mode", None) == "ivr" and tenant.inbound_ivr_options:
+        return True
+    if (getattr(tenant, "inbound_greeting", None) or "").strip():
+        return True
+    if (getattr(tenant, "inbound_prompt", None) or "").strip():
+        return True
+    if getattr(tenant, "inbound_live_transfer_enabled", False):
+        return True
+    return False
 
 
 def _build_stream_twiml(call_id: str, tenant_id: str, call_type: str = "inbound", greeting: str = "") -> str:
@@ -382,20 +573,40 @@ async def inbound_call(request: Request):
 </Response>""")
 
         if not getattr(tenant, "inbound_enabled", False):
-            return _xml_response("""<?xml version="1.0" encoding="UTF-8"?>
+            if _tenant_inbound_configured(tenant):
+                logger.warning(
+                    "Inbound call rejected: outbound-only tenant=%s called=%s "
+                    "(Inbound disabled in Settings)",
+                    tenant.id,
+                    called_number,
+                )
+                return _xml_response("""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Say>Thank you for calling. This number is used for outbound calls only. Please contact us through our website. Goodbye.</Say>
     <Hangup/>
 </Response>""")
+            tenant.inbound_enabled = True
+            db.commit()
+            logger.info(
+                "Inbound call: auto-enabled inbound for tenant=%s (same number as outbound)",
+                tenant.id,
+            )
 
         inbound_mode = getattr(tenant, "inbound_mode", "straight_ai") or "straight_ai"
         use_ivr = inbound_mode == "ivr" and bool(tenant.inbound_ivr_options)
-        voice_feature = "ivr_mode" if use_ivr else "inbound_calling"
-        from app.services.feature_usage_registry import FeatureUsageRegistry
+        from app.services.usage_service import UsageService
 
-        allowed, limit_msg, _, _ = FeatureUsageRegistry(db).check_allowed(tenant.id, voice_feature)
+        allowed, limit_msg, _in_cur, _in_lim = UsageService(db).check_inbound_call_limit(
+            tenant.id,
+            ivr=use_ivr,
+        )
         if not allowed:
-            logger.warning("inbound_call: limit reached tenant=%s feature=%s", tenant.id, voice_feature)
+            logger.warning(
+                "inbound_call: limit reached tenant=%s ivr=%s msg=%s",
+                tenant.id,
+                use_ivr,
+                limit_msg,
+            )
             return _xml_response("""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Say>We are unable to take your call at this time. Please try again later. Goodbye.</Say>
@@ -438,8 +649,6 @@ async def inbound_call(request: Request):
         tenant_id = str(tenant.id)
 
         try:
-            from app.services.usage_service import UsageService
-
             UsageService(db).increment_calls(
                 tenant.id,
                 direction="inbound",

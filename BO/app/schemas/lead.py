@@ -20,6 +20,7 @@ class LeadCreate(BaseModel):
 
 
 class LeadUpdate(BaseModel):
+    campaign_id: Optional[UUID] = None
     name: Optional[str] = None
     phone: Optional[str] = None
     company_phone: Optional[str] = None
@@ -38,6 +39,7 @@ class LeadUpdate(BaseModel):
 class LeadResponse(BaseModel):
     id: UUID
     tenant_id: UUID
+    campaign_id: Optional[UUID] = None
     name: str
     phone: str
     company_phone: Optional[str] = None

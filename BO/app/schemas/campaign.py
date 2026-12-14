@@ -56,6 +56,10 @@ class CampaignResponse(BaseModel):
     max_retries: int
     calls_per_minute: int
     total_leads: int
+    leads_assigned: int = 0
+    leads_callable: int = 0
+    leads_skipped_dial: int = 0
+    lead_status_breakdown: Optional[Dict[str, int]] = None
     completed_calls: int
     successful_calls: int
     meetings_booked: int
@@ -71,3 +75,41 @@ class CampaignResponse(BaseModel):
 class CampaignListResponse(BaseModel):
     campaigns: List[CampaignResponse]
     total: int
+
+
+class CampaignActiveCallRow(BaseModel):
+    call_id: UUID
+    status: str
+    lead_id: Optional[UUID] = None
+    lead_name: Optional[str] = None
+    lead_phone: Optional[str] = None
+    started_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+
+
+class CampaignLeadActivityRow(BaseModel):
+    lead_id: UUID
+    name: str
+    phone: str
+    lead_status: str
+    call_attempts: int
+    last_called_at: Optional[datetime] = None
+    latest_call_id: Optional[UUID] = None
+    latest_call_status: Optional[str] = None
+    latest_call_at: Optional[datetime] = None
+    is_live: bool = False
+    skip_reason: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class CampaignActivityResponse(BaseModel):
+    campaign_id: UUID
+    campaign_status: str
+    total_leads: int
+    leads_assigned: int = 0
+    leads_callable: int = 0
+    leads_skipped_dial: int = 0
+    lead_status_breakdown: Optional[Dict[str, int]] = None
+    completed_calls: int
+    active_calls: List[CampaignActiveCallRow]
+    leads: List[CampaignLeadActivityRow]

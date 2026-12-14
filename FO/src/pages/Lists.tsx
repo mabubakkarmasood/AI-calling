@@ -173,8 +173,20 @@ export default function Lists() {
       return;
     }
     try {
-      await listApi.assignToCampaign(assignListId, campaignId);
-      toast.success('List assigned to campaign');
+      const { data } = await listApi.assignToCampaign(assignListId, campaignId);
+      const skippedDetail =
+        Array.isArray(data.skipped_by_status) && data.skipped_by_status.length > 0
+          ? ` (${data.skipped_by_status
+              .map((s: { status: string; count: number }) => `${s.status.replace(/_/g, ' ')}: ${s.count}`)
+              .join(', ')})`
+          : '';
+      toast.success(
+        data.message ||
+          `Assigned ${data.leads_linked ?? 0}: ${data.leads_callable ?? 0} eligible to call, ${
+            data.leads_skipped ?? 0
+          } not dialed${skippedDetail}`,
+        { duration: 8000 },
+      );
       setShowAssignModal(false);
       setAssignListId(null);
       loadLists();

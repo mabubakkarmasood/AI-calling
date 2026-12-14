@@ -270,6 +270,7 @@ export interface PhoneNumberStatus {
 export interface Lead {
   id: string;
   tenant_id: string;
+  campaign_id?: string | null;
   name: string;
   phone: string;
   company_phone: string | null;
@@ -306,6 +307,44 @@ export interface FollowupLead {
   last_call_notes: string | null;
 }
 
+export interface CampaignActiveCallRow {
+  call_id: string;
+  status: string;
+  lead_id?: string | null;
+  lead_name?: string | null;
+  lead_phone?: string | null;
+  started_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface CampaignLeadActivityRow {
+  lead_id: string;
+  name: string;
+  phone: string;
+  lead_status: string;
+  call_attempts: number;
+  last_called_at?: string | null;
+  latest_call_id?: string | null;
+  latest_call_status?: string | null;
+  latest_call_at?: string | null;
+  is_live: boolean;
+  skip_reason?: string | null;
+  notes?: string | null;
+}
+
+export interface CampaignActivity {
+  campaign_id: string;
+  campaign_status: string;
+  total_leads: number;
+  leads_assigned?: number;
+  leads_callable?: number;
+  leads_skipped_dial?: number;
+  lead_status_breakdown?: Record<string, number>;
+  completed_calls: number;
+  active_calls: CampaignActiveCallRow[];
+  leads: CampaignLeadActivityRow[];
+}
+
 export interface Campaign {
   id: string;
   tenant_id: string;
@@ -325,6 +364,10 @@ export interface Campaign {
   max_retries: number;
   calls_per_minute: number;
   total_leads: number;
+  leads_assigned?: number;
+  leads_callable?: number;
+  leads_skipped_dial?: number;
+  lead_status_breakdown?: Record<string, number>;
   completed_calls: number;
   successful_calls: number;
   meetings_booked: number;
@@ -477,6 +520,25 @@ export interface DashboardAppointmentItem {
   status: string;
   channel: string;
   direction?: string | null;
+}
+
+export interface WorkspaceAppointment {
+  id: string;
+  source: 'campaign' | 'chat' | 'calling';
+  guest_name?: string | null;
+  guest_email?: string | null;
+  guest_phone?: string | null;
+  guest_company?: string | null;
+  start_at?: string | null;
+  status: string;
+  notes?: string | null;
+  campaign_id?: string | null;
+  campaign_name?: string | null;
+  chat_project_id?: string | null;
+  project_name?: string | null;
+  call_id?: string | null;
+  direction?: string | null;
+  channel?: string | null;
 }
 
 export interface DashboardChatActivityItem {

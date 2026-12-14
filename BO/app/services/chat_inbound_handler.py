@@ -30,6 +30,19 @@ _WAITING_REPLY = (
 )
 
 
+def _load_live_agent():
+    try:
+        from app.services import chat_live_agent_service as mod
+
+        return mod
+    except ImportError:
+        logger.error(
+            "app.services.chat_live_agent_service is missing on this host; "
+            "embed chat will continue without the live-agent contact form"
+        )
+        return None
+
+
 def _resolve_geo(project: ChatProject, channel: str, client_ip: str | None) -> dict[str, str | None]:
     if channel != "embed" or not project.analytics_geo_enabled:
         return {}
@@ -125,41 +138,44 @@ async def process_inbound_chat_async(
 
     geo = _resolve_geo(project, channel, client_ip)
 
-    from app.services.chat_live_agent_service import (
-        begin_live_agent_contact_flow,
-        contact_form_pending,
-        handle_live_agent_contact_pending_message,
-        live_agent_available,
-        reply_prompting_contact_form,
-    )
-
-    pending = await handle_live_agent_contact_pending_message(
-        db,
-        conv,
-        channel=channel,
-        tenant=tenant,
-        project=project,
-        message=text_in,
-    )
-    if pending is not None:
-        pending_reply, handoff_active = pending
-        add_message(db, conv, sender_type="ai", body=pending_reply.text)
-        increment_chat_stats(str(project.id), cache_hit=True)
-        return pending_reply, conv, handoff_active
-
-    if wants_handoff(text_in):
-        queue_on = live_agent_available(project)
-        begin_live_agent_contact_flow(
+    live_agent = _load_live_agent()
+    if live_agent is not None:
+        pending = await live_agent.handle_live_agent_contact_pending_message(
             db,
             conv,
-            trigger_message=text_in,
             channel=channel,
-            queue_available=queue_on,
+            tenant=tenant,
+            project=project,
+            message=text_in,
         )
-        form_reply = reply_prompting_contact_form(conv, tenant, project, channel=channel)
-        add_message(db, conv, sender_type="ai", body=form_reply.text)
+        if pending is not None:
+            pending_reply, handoff_active = pending
+            add_message(db, conv, sender_type="ai", body=pending_reply.text)
+            increment_chat_stats(str(project.id), cache_hit=True)
+            return pending_reply, conv, handoff_active
+
+        if wants_handoff(text_in):
+            queue_on = live_agent.live_agent_available(project)
+            live_agent.begin_live_agent_contact_flow(
+                db,
+                conv,
+                trigger_message=text_in,
+                channel=channel,
+                queue_available=queue_on,
+            )
+            form_reply = live_agent.reply_prompting_contact_form(
+                conv, tenant, project, channel=channel
+            )
+            add_message(db, conv, sender_type="ai", body=form_reply.text)
+            increment_chat_stats(str(project.id), cache_hit=True)
+            return form_reply, conv, False
+    elif wants_handoff(text_in):
+        from app.services.chat_conversation_service import request_handoff
+
+        request_handoff(db, conv, text_in)
+        add_message(db, conv, sender_type="ai", body=_WAITING_REPLY)
         increment_chat_stats(str(project.id), cache_hit=True)
-        return form_reply, conv, False
+        return SupportChatReply(text=_WAITING_REPLY), conv, True
 
     if conv.status == "human_active":
         increment_chat_stats(str(project.id))
@@ -194,10 +210,8 @@ async def process_inbound_chat_async(
         image_catalog_search=image_catalog_search,
     )
 
-    from app.services.chat_live_agent_service import contact_form_pending, reply_prompting_contact_form
-
-    if contact_form_pending(conv) and conv.status == "active":
-        reply = reply_prompting_contact_form(conv, tenant, project, channel=channel)
+    if live_agent is not None and live_agent.contact_form_pending(conv) and conv.status == "active":
+        reply = live_agent.reply_prompting_contact_form(conv, tenant, project, channel=channel)
 
     ai_msg = add_message(
         db,

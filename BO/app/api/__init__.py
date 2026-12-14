@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from app.api import auth, tenants, leads, campaigns, calls, documents, voice_webhook, integrations, crm_integrations, billing, cancel_appeal, ws, phone_numbers, lists, notifications, agent_voices, agents, emails, embed, demo_public, contact_public, pricing_public, products, whatsapp, inbound, health_scale, chat_projects, product_projects, chat_conversations, chat_tokens, catalog_api, chat_analysis, mcp_tools, chat_appointments, appointment_public, tenant_dashboard
+from app.api import auth, tenants, leads, campaigns, calls, documents, voice_webhook, integrations, crm_integrations, billing, cancel_appeal, ws, phone_numbers, lists, notifications, agent_voices, agents, emails, embed, demo_public, contact_public, pricing_public, products, whatsapp, inbound, health_scale, chat_projects, product_projects, chat_conversations, chat_tokens, catalog_api, chat_analysis, mcp_tools, chat_appointments, appointment_public, tenant_dashboard, appointments
 from app.utils.subscription_access import require_main_app_access
 
 api_router = APIRouter()
@@ -44,3 +44,4 @@ api_router.include_router(inbound.router, prefix="/inbound", tags=["Inbound Call
 api_router.include_router(mcp_tools.router, prefix="/mcp", tags=["MCP Tools"], dependencies=_app_access)
 api_router.include_router(ws.router, tags=["WebSocket"], dependencies=_app_access)
 api_router.include_router(tenant_dashboard.router, prefix="/dashboard", tags=["Dashboard"], dependencies=_app_access)
+api_router.include_router(appointments.router, prefix="/appointments", tags=["Appointments"], dependencies=_app_access)

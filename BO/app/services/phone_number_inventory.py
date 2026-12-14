@@ -146,6 +146,8 @@ class PhoneNumberInventoryService:
         tenant.outbound_phone_number = phone_number.phone_number
         tenant.phone_number_status = "active"
         tenant.twilio_phone_number_sid = phone_number.provider_sid
+        if getattr(tenant, "inbound_enabled", None) is not True:
+            tenant.inbound_enabled = True
 
         self.db.commit()
         logger.info(f"Assigned phone number {phone_number.phone_number} to tenant {tenant_id}")
@@ -185,11 +187,53 @@ class PhoneNumberInventoryService:
             tenant.outbound_phone_number = None
             tenant.phone_number_status = None
             tenant.twilio_phone_number_sid = None
+            tenant.inbound_enabled = False
 
             logger.info(f"Released phone number {phone_number.phone_number} from tenant {tenant_id}")
 
         self.db.commit()
         return phone_number
+
+    def detach_from_tenant(self, tenant_id: UUID) -> dict:
+        """
+        Unassign the tenant's phone number immediately.
+        Auto-provisioned numbers return to the shared inventory (available for another tenant).
+        Manually assigned numbers stay in the Twilio account but are cleared on the tenant.
+        """
+        tenant = self.db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        if not tenant:
+            raise ValueError("Tenant not found")
+
+        if tenant.auto_provisioned_phone_number_id:
+            released = self.release_from_tenant(tenant_id, grace_period_days=0)
+            if not released:
+                raise ValueError("No auto-provisioned number to detach")
+            return {
+                "mode": "inventory",
+                "phone_number": released.phone_number,
+                "message": (
+                    "Number removed from your account. You can add it again from "
+                    "My phone numbers unless another account claims it first."
+                ),
+            }
+
+        if (tenant.outbound_phone_number or "").strip():
+            number = tenant.outbound_phone_number.strip()
+            tenant.outbound_phone_number = None
+            tenant.twilio_phone_number_sid = None
+            tenant.phone_number_status = None
+            tenant.inbound_enabled = False
+            self.db.commit()
+            return {
+                "mode": "manual",
+                "phone_number": number,
+                "message": (
+                    "Number detached from your account. Find it under My phone numbers "
+                    "to add it back when you are ready."
+                ),
+            }
+
+        raise ValueError("No phone number is assigned to this account")
 
     def get_available_numbers(self, region: str = "US", limit: int = 10) -> List[PhoneNumber]:
         """Get available phone numbers from inventory."""

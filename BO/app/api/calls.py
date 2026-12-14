@@ -88,6 +88,7 @@ def list_active_calls(
             "id": str(c.id),
             "status": c.status,
             "vapi_call_id": c.vapi_call_id,
+            "campaign_id": str(c.campaign_id) if c.campaign_id else None,
             "started_at": _utc_iso(c.started_at),
             "created_at": _utc_iso(c.created_at),
             "lead_id": str(c.lead_id) if c.lead_id else None,
@@ -203,10 +204,15 @@ async def initiate_call(
         status="initiated",
     )
     db.add(call)
-    lead.call_attempts = (lead.call_attempts or 0) + 1
-    lead.last_called_at = datetime.utcnow()
-    if lead.status in ("new", "queued"):
-        lead.status = "calling"
+    if call.campaign_id:
+        from app.services.campaign_membership_state import apply_membership_dial_start
+
+        apply_membership_dial_start(db, call.campaign_id, lead)
+    else:
+        lead.call_attempts = (lead.call_attempts or 0) + 1
+        lead.last_called_at = datetime.utcnow()
+        if lead.status in ("new", "queued"):
+            lead.status = "calling"
     db.commit()
     db.refresh(call)
 

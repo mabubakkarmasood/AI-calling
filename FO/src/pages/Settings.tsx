@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Save, Loader2, Building2, Bot, Key, Phone, Search, CheckCircle, AlertTriangle, Trash2, Bug } from 'lucide-react';
+import { Save, Loader2, Building2, Bot, Key, Phone, Search, CheckCircle, AlertTriangle, Trash2, Bug, Unlink } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { tenantApi, phoneNumberApi, authApi, agentVoicesApi } from '../services/api';
 import { useAuthStore } from '../store/authStore';
@@ -14,6 +14,28 @@ interface TwilioNumber {
   locality?: string;
   region?: string;
   sid?: string;
+  assignment?: 'current' | 'available' | 'taken';
+}
+
+type SettingsModal =
+  | { type: 'detach' }
+  | { type: 'change' }
+  | { type: 'number_taken'; phone: string }
+  | null;
+
+function apiErrorDetail(err: unknown): string | undefined {
+  if (err && typeof err === 'object' && 'response' in err) {
+    return (err as { response?: { data?: { detail?: string }; status?: number } }).response?.data?.detail;
+  }
+  return undefined;
+}
+
+function isNumberTakenError(err: unknown): boolean {
+  if (err && typeof err === 'object' && 'response' in err) {
+    const res = (err as { response?: { status?: number } }).response;
+    return res?.status === 409;
+  }
+  return false;
 }
 
 export default function Settings() {
@@ -39,6 +61,8 @@ export default function Settings() {
   const [buying, setBuying] = useState('');
   const [loadingOwned, setLoadingOwned] = useState(false);
   const [changingNumber, setChangingNumber] = useState(false);
+  const [detachingNumber, setDetachingNumber] = useState(false);
+  const [settingsModal, setSettingsModal] = useState<SettingsModal>(null);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const showFeatureDebug = user?.role === 'admin' || import.meta.env.DEV;
@@ -120,11 +144,37 @@ export default function Settings() {
     setBuying(phoneNumber);
     try {
       const { data } = await phoneNumberApi.buy(phoneNumber);
-      toast.success(`Purchased ${data.phone_number}`);
+      toast.success(`Added ${data.phone_number} to your account`);
       setSearchResults([]);
       loadPhoneStatus();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to buy number');
+    } catch (err: unknown) {
+      if (isNumberTakenError(err)) {
+        setSettingsModal({ type: 'number_taken', phone: phoneNumber });
+      } else {
+        toast.error(apiErrorDetail(err) || 'Failed to add number');
+      }
+    } finally {
+      setBuying('');
+    }
+  };
+
+  const handleClaimOwned = async (num: TwilioNumber) => {
+    if (num.assignment === 'taken') {
+      setSettingsModal({ type: 'number_taken', phone: num.phone_number });
+      return;
+    }
+    setBuying(num.phone_number);
+    try {
+      const { data } = await phoneNumberApi.claim(num.phone_number, num.sid);
+      toast.success(`Added ${data.phone_number} to your account`);
+      setOwnedNumbers([]);
+      loadPhoneStatus();
+    } catch (err: unknown) {
+      if (isNumberTakenError(err)) {
+        setSettingsModal({ type: 'number_taken', phone: num.phone_number });
+      } else {
+        toast.error(apiErrorDetail(err) || 'Failed to add number');
+      }
     } finally {
       setBuying('');
     }
@@ -145,21 +195,25 @@ export default function Settings() {
     }
   };
 
-  const handleSelectOwned = async (sid: string) => {
+  const runDetachNumber = async () => {
+    setSettingsModal(null);
+    setDetachingNumber(true);
     try {
-      const { data } = await phoneNumberApi.set(sid);
-      toast.success(`Set ${data.phone_number} as your outbound number`);
+      const { data } = await phoneNumberApi.detach();
+      toast.success(data.message || 'Phone number detached');
+      setSearchResults([]);
       setOwnedNumbers([]);
       loadPhoneStatus();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to set number');
+      loadTenant();
+    } catch (err: unknown) {
+      toast.error(apiErrorDetail(err) || 'Failed to detach number');
+    } finally {
+      setDetachingNumber(false);
     }
   };
 
-  const handleChangeNumber = async () => {
-    if (!confirm('Are you sure you want to change your phone number? The old number will be released.')) {
-      return;
-    }
+  const runChangeNumber = async () => {
+    setSettingsModal(null);
     setChangingNumber(true);
     try {
       const { data } = await phoneNumberApi.change('US');
@@ -242,12 +296,12 @@ export default function Settings() {
         </p>
 
         {phoneStatus?.phone_number ? (
-          <div className="flex items-center gap-3 p-4 bg-green-50 dark:bg-green-900/40 rounded-lg border border-green-200 dark:border-green-800">
-            <CheckCircle className="w-5 h-5 text-green-600 flex-shrink-0" />
-            <div className="flex-1">
-              <div className="flex items-center gap-2 mb-1">
-                <p className="text-sm font-semibold text-green-800">Active Number</p>
-                {phoneStatus.status === 'active' && (
+          <div className="flex items-start gap-3 p-4 bg-green-50 dark:bg-green-900/40 rounded-lg border border-green-200 dark:border-green-800">
+            <CheckCircle className="w-5 h-5 text-green-600 flex-shrink-0 mt-0.5" />
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2 mb-1 flex-wrap">
+                <p className="text-sm font-semibold text-green-800 dark:text-green-200">Active Number</p>
+                {phoneStatus.is_auto_provisioned && phoneStatus.status === 'active' && (
                   <span className="px-2 py-0.5 text-xs font-medium bg-green-200 dark:bg-green-800/60 text-green-800 dark:text-green-200 rounded">
                     Auto-Provisioned
                   </span>
@@ -269,22 +323,45 @@ export default function Settings() {
                 {phoneStatus.provider && ` • Provider: ${phoneStatus.provider}`}
                 {phoneStatus.region && ` • Region: ${phoneStatus.region}`}
               </p>
-              {phoneStatus.is_auto_provisioned && phoneStatus.status === 'active' && (
-                <button
-                  onClick={handleChangeNumber}
-                  disabled={changingNumber}
-                  className="mt-2 px-3 py-1.5 text-xs font-medium text-green-700 dark:text-green-200 bg-green-100 dark:bg-green-800/50 hover:bg-green-200 dark:hover:bg-green-700/50 rounded border border-green-300 dark:border-green-700 flex items-center gap-1.5"
-                >
-                  {changingNumber ? (
-                    <>
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                      Changing...
-                    </>
-                  ) : (
-                    'Change Number'
-                  )}
-                </button>
-              )}
+              <div className="mt-3 flex flex-wrap gap-2">
+                {phoneStatus.is_auto_provisioned && phoneStatus.status === 'active' && (
+                  <button
+                    type="button"
+                    onClick={() => setSettingsModal({ type: 'change' })}
+                    disabled={changingNumber || detachingNumber}
+                    className="px-3 py-1.5 text-xs font-medium text-green-700 dark:text-green-200 bg-green-100 dark:bg-green-800/50 hover:bg-green-200 dark:hover:bg-green-700/50 rounded border border-green-300 dark:border-green-700 flex items-center gap-1.5"
+                  >
+                    {changingNumber ? (
+                      <>
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        Changing...
+                      </>
+                    ) : (
+                      'Change Number'
+                    )}
+                  </button>
+                )}
+                {phoneStatus.status === 'active' && (
+                  <button
+                    type="button"
+                    onClick={() => setSettingsModal({ type: 'detach' })}
+                    disabled={detachingNumber || changingNumber}
+                    className="px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-200 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 rounded border border-red-200 dark:border-red-800 flex items-center gap-1.5"
+                  >
+                    {detachingNumber ? (
+                      <>
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        Detaching...
+                      </>
+                    ) : (
+                      <>
+                        <Unlink className="w-3 h-3" />
+                        Detach from account
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         ) : phoneStatus?.status === 'pending' ? (
@@ -311,7 +388,7 @@ export default function Settings() {
 
         {/* Search and Buy */}
         <div className="mt-4 p-4 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-600">
-          <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Buy a new phone number from Twilio</p>
+          <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Get a new phone number</p>
           <div className="flex gap-2">
             <input
               type="text"
@@ -327,10 +404,12 @@ export default function Settings() {
             </button>
             <button onClick={handleLoadOwned} disabled={loadingOwned} className="btn-secondary flex items-center gap-2">
               {loadingOwned ? <Loader2 className="w-4 h-4 animate-spin" /> : <Phone className="w-4 h-4" />}
-              My Twilio Numbers
+              My phone numbers
             </button>
           </div>
-          <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">Enter a US area code (e.g. 415, 212, 310). Cost: ~$1.15/month via your Twilio account.</p>
+          <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+            Enter a US area code (e.g. 415, 212, 310). Monthly number fees apply per your plan.
+          </p>
         </div>
 
         {/* Search Results */}
@@ -364,7 +443,7 @@ export default function Settings() {
         {ownedNumbers.length > 0 && (
           <div className="mt-3 border border-gray-200 rounded-lg divide-y divide-gray-100">
             <div className="px-4 py-2 bg-gray-50 rounded-t-lg">
-              <p className="text-xs font-medium text-gray-500 uppercase">Your Twilio Numbers</p>
+              <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Your phone numbers</p>
             </div>
             {ownedNumbers.map((num) => (
               <div key={num.sid} className="flex items-center justify-between px-4 py-3">
@@ -372,20 +451,31 @@ export default function Settings() {
                   <p className="text-sm font-mono font-medium text-gray-900 dark:text-white">{num.phone_number}</p>
                   <p className="text-xs text-gray-500 dark:text-gray-400">{num.friendly_name}</p>
                 </div>
-                <button
-                  onClick={() => handleSelectOwned(num.sid!)}
-                  className={
-                    phoneStatus?.phone_number === num.phone_number
-                      ? 'text-xs font-medium text-green-600 flex items-center gap-1'
-                      : 'btn-secondary text-xs dark:!bg-gray-700 dark:!text-white dark:!border-gray-600'
-                  }
-                >
-                  {phoneStatus?.phone_number === num.phone_number ? (
-                    <><CheckCircle className="w-3.5 h-3.5" /> Current</>
-                  ) : (
-                    'Use This Number'
-                  )}
-                </button>
+                {num.assignment === 'current' || phoneStatus?.phone_number === num.phone_number ? (
+                  <span className="text-xs font-medium text-green-600 dark:text-green-400 flex items-center gap-1">
+                    <CheckCircle className="w-3.5 h-3.5" /> Current
+                  </span>
+                ) : num.assignment === 'taken' ? (
+                  <button
+                    type="button"
+                    onClick={() => setSettingsModal({ type: 'number_taken', phone: num.phone_number })}
+                    className="btn-secondary text-xs opacity-80"
+                  >
+                    Unavailable
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleClaimOwned(num)}
+                    disabled={buying === num.phone_number}
+                    className="btn-primary text-xs flex items-center gap-1"
+                  >
+                    {buying === num.phone_number ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : null}
+                    {buying === num.phone_number ? 'Adding...' : 'Buy This Number'}
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -653,6 +743,92 @@ export default function Settings() {
           </div>
         )}
       </div>
+
+      {settingsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+          role="dialog"
+          aria-modal
+          aria-labelledby="settings-modal-title"
+          onClick={() => setSettingsModal(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl bg-white dark:bg-gray-900 shadow-xl border border-gray-200 dark:border-gray-700 p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {settingsModal.type === 'detach' && (
+              <>
+                <h2 id="settings-modal-title" className="text-lg font-semibold text-gray-900 dark:text-white">
+                  Detach phone number?
+                </h2>
+                <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
+                  <span className="font-mono font-medium text-gray-900 dark:text-white">{phoneStatus?.phone_number}</span>{' '}
+                  will be removed from your account. Outbound and inbound calls will stop until you add a number again.
+                </p>
+                {phoneStatus?.is_auto_provisioned ? (
+                  <p className="mt-2 text-sm text-gray-500 dark:text-gray-500">
+                    This number may be claimed by another account. You can add it again from My phone numbers if it is
+                    still available.
+                  </p>
+                ) : (
+                  <p className="mt-2 text-sm text-gray-500 dark:text-gray-500">
+                    You can add the same number again anytime from My phone numbers.
+                  </p>
+                )}
+                <div className="mt-6 flex justify-end gap-2">
+                  <button type="button" className="btn-secondary" onClick={() => setSettingsModal(null)}>
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="px-4 py-2 text-sm font-medium rounded-lg bg-red-600 text-white hover:bg-red-700"
+                    onClick={runDetachNumber}
+                    disabled={detachingNumber}
+                  >
+                    {detachingNumber ? 'Detaching...' : 'Detach'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {settingsModal.type === 'change' && (
+              <>
+                <h2 id="settings-modal-title" className="text-lg font-semibold text-gray-900 dark:text-white">
+                  Change phone number?
+                </h2>
+                <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
+                  Your current number will be released and a new one will be assigned from the pool.
+                </p>
+                <div className="mt-6 flex justify-end gap-2">
+                  <button type="button" className="btn-secondary" onClick={() => setSettingsModal(null)}>
+                    Cancel
+                  </button>
+                  <button type="button" className="btn-primary" onClick={runChangeNumber} disabled={changingNumber}>
+                    {changingNumber ? 'Changing...' : 'Change number'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {settingsModal.type === 'number_taken' && (
+              <>
+                <h2 id="settings-modal-title" className="text-lg font-semibold text-gray-900 dark:text-white">
+                  Number unavailable
+                </h2>
+                <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
+                  <span className="font-mono font-medium">{settingsModal.phone}</span> is already assigned to another
+                  account. Choose a different number or search for a new one.
+                </p>
+                <div className="mt-6 flex justify-end">
+                  <button type="button" className="btn-primary" onClick={() => setSettingsModal(null)}>
+                    OK
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

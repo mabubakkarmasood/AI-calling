@@ -298,7 +298,6 @@ def _run_client_config(db: Session, arguments: dict[str, Any], ctx: ToolContext)
 def _run_handoff(db: Session, arguments: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     from app.models.chat_conversation import ChatConversation
     from app.models.chat_project import ChatProject
-    from app.services.chat_live_agent_service import begin_live_agent_contact_flow, live_agent_available
 
     conv_id = uuid.UUID(str(arguments["conversation_id"]))
     conv = db.query(ChatConversation).filter(ChatConversation.id == conv_id).first()
@@ -312,14 +311,26 @@ def _run_handoff(db: Session, arguments: dict[str, Any], ctx: ToolContext) -> di
         else None
     )
     trigger = str(arguments.get("trigger_message") or "")
-    queue_on = bool(project and live_agent_available(project))
-    begin_live_agent_contact_flow(
-        db,
-        conv,
-        trigger_message=trigger,
-        channel=conv.channel or "embed",
-        queue_available=queue_on,
-    )
+    try:
+        from app.services.chat_live_agent_service import begin_live_agent_contact_flow, live_agent_available
+
+        queue_on = bool(project and live_agent_available(project))
+        begin_live_agent_contact_flow(
+            db,
+            conv,
+            trigger_message=trigger,
+            channel=conv.channel or "embed",
+            queue_available=queue_on,
+        )
+    except ImportError:
+        from app.services.chat_conversation_service import request_handoff
+
+        request_handoff(db, conv, trigger or "Live agent")
+        return {
+            "status": "handoff_pending",
+            "conversation_id": str(conv_id),
+            "customer_message": "A team member will join this chat shortly. Please stay on this page.",
+        }
     channel = (conv.channel or "embed").strip().lower()
     if channel == "whatsapp":
         customer_message = (

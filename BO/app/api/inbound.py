@@ -86,6 +86,7 @@ async def update_inbound_config(
         tenant.inbound_ivr_options = normalized
     if data.inbound_after_hours_message is not None:
         tenant.inbound_after_hours_message = data.inbound_after_hours_message
+    explicit_inbound_toggle = data.inbound_enabled is not None
     if data.inbound_live_transfer_enabled is not None:
         tenant.inbound_live_transfer_enabled = data.inbound_live_transfer_enabled
     if data.inbound_live_transfer_number is not None:
@@ -108,6 +109,15 @@ async def update_inbound_config(
             status_code=400,
             detail="Live transfer number is required when hot transfer is enabled",
         )
+
+    # Turn on inbound when the tenant configures routing (unless they explicitly disabled).
+    if not explicit_inbound_toggle and not tenant.inbound_enabled:
+        configured = (
+            tenant.inbound_mode == "ivr"
+            and bool(tenant.inbound_ivr_options)
+        ) or bool((tenant.inbound_greeting or "").strip()) or bool((tenant.inbound_prompt or "").strip())
+        if configured or tenant.inbound_live_transfer_enabled:
+            tenant.inbound_enabled = True
 
     db.commit()
     db.refresh(tenant)

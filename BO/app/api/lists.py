@@ -253,15 +253,40 @@ def assign_list_to_campaign(
         raise HTTPException(status_code=404, detail="Campaign not found")
 
     from app.services.campaign_engine import sync_campaign_leads_from_list
+    from app.utils.campaign_lead_rules import skip_reason_for_status
 
     campaign.list_id = list_id
-    updated = sync_campaign_leads_from_list(db, campaign)
+    stats = sync_campaign_leads_from_list(db, campaign)
     db.commit()
+    db.refresh(campaign)
 
+    skipped_details = [
+        {
+            "status": status,
+            "count": count,
+            "reason": skip_reason_for_status(status, campaign.campaign_type) or "",
+        }
+        for status, count in sorted((stats.get("skipped_by_status") or {}).items())
+    ]
+
+    linked = int(stats.get("linked", 0))
+    new_links = int(stats.get("new_links", 0))
+    callable_n = int(stats.get("callable", 0))
+    skipped_n = int(stats.get("skipped", 0))
     return {
-        "message": f"Assigned list '{lst.name}' ({len(lst.leads)} leads) to campaign '{campaign.name}'",
+        "message": (
+            f"Linked {linked} leads to campaign '{campaign.name}' "
+            f"({new_links} newly added; other campaigns keep their roster): "
+            f"{callable_n} eligible to call, {skipped_n} linked only"
+        ),
         "list_id": str(list_id),
         "campaign_id": str(campaign_id),
-        "leads_assigned": updated,
-        "total_leads_in_list": len(lst.leads),
+        "campaign_name": campaign.name,
+        "list_name": lst.name,
+        "total_leads_in_list": stats.get("total_in_list", len(lst.leads)),
+        "leads_linked": stats.get("linked", 0),
+        "leads_callable": stats.get("callable", 0),
+        "leads_skipped": stats.get("skipped", 0),
+        "skipped_by_status": skipped_details,
+        "campaign_total_leads": int(campaign.total_leads or 0),
     }

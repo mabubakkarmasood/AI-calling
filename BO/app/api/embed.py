@@ -155,7 +155,13 @@ def embed_chat(
             customer_label="Website visitor",
             client_ip=client_ip,
         )
-        from app.services.chat_live_agent_service import contact_form_pending
+        form_required = bool(getattr(reply, "live_agent_form_required", False))
+        try:
+            from app.services.chat_live_agent_service import contact_form_pending
+
+            form_required = form_required or contact_form_pending(conv)
+        except ImportError:
+            pass
 
         return EmbedChatResponse(
             answer=reply.text,
@@ -163,9 +169,7 @@ def embed_chat(
             session_id=conv.session_id or "",
             conversation_id=str(conv.id),
             handoff_active=handoff or conv.status in ("handoff_pending", "human_active"),
-            live_agent_form_required=bool(
-                getattr(reply, "live_agent_form_required", False) or contact_form_pending(conv)
-            ),
+            live_agent_form_required=form_required,
         )
 
     except ValueError as e:
@@ -246,7 +250,14 @@ async def embed_live_agent_contact(
     """Public: submit email + phone after a live agent request (embed or WhatsApp link)."""
     from app.models.chat_conversation import ChatConversation
     from app.services.chat_conversation_service import add_message
-    from app.services.chat_live_agent_service import submit_live_agent_contact
+
+    try:
+        from app.services.chat_live_agent_service import submit_live_agent_contact
+    except ImportError:
+        raise HTTPException(
+            status_code=503,
+            detail="Live agent contact is not available on this server. Deploy chat_live_agent_service.py.",
+        )
 
     try:
         tenant_id = PyUUID(body.tenant_id)

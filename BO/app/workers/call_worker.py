@@ -95,9 +95,14 @@ def initiate_single_call_task(self, call_id: str, tenant_id: str, lead_id: str):
             )
             call.vapi_call_id = result.get("id")  # Twilio SID
             call.status = "ringing"
-            lead.status = "calling"
-            lead.call_attempts = (lead.call_attempts or 0) + 1
-            lead.last_called_at = datetime.utcnow()
+            from app.services.campaign_membership_state import apply_membership_dial_start
+
+            if call.campaign_id:
+                apply_membership_dial_start(db, call.campaign_id, lead)
+            else:
+                lead.status = "calling"
+                lead.call_attempts = (lead.call_attempts or 0) + 1
+                lead.last_called_at = datetime.utcnow()
             from app.models.campaign import Campaign
             camp = db.query(Campaign).filter(Campaign.id == call.campaign_id).first()
             if camp:

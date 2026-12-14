@@ -2,6 +2,7 @@ from app.models.tenant import Tenant
 from app.models.user import User
 from app.models.lead import Lead
 from app.models.campaign import Campaign
+from app.models.campaign_lead import CampaignLead
 from app.models.call import Call
 from app.models.document import Document
 from app.models.integration_activity import IntegrationActivity

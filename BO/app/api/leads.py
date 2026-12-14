@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, 
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from app.utils.openai_client import openai_client
 
 from app.config import get_settings
@@ -31,6 +32,32 @@ from app.services.usage_service import UsageService
 logger = logging.getLogger(__name__)
 settings = get_settings()
 router = APIRouter()
+
+
+def _other_lead_with_phone(
+    db: Session,
+    tenant_id: UUID,
+    phone: Optional[str],
+    exclude_lead_id: Optional[UUID] = None,
+) -> Optional[Lead]:
+    raw = (phone or "").strip()
+    if not raw:
+        return None
+    q = db.query(Lead).filter(Lead.tenant_id == tenant_id, Lead.phone == raw)
+    if exclude_lead_id:
+        q = q.filter(Lead.id != exclude_lead_id)
+    return q.first()
+
+
+def _duplicate_phone_http(existing: Lead) -> HTTPException:
+    label = (existing.name or "").strip() or "another lead"
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=(
+            f"Phone {existing.phone} is already used by {label}. "
+            "Each lead must have a unique phone number."
+        ),
+    )
 
 
 def _registry(db: Session):
@@ -465,9 +492,19 @@ def create_lead(
     # Set integration_source to manual if not provided
     if not lead_dict.get("integration_source"):
         lead_dict["integration_source"] = "manual"
+    dup = _other_lead_with_phone(db, tenant_id, lead_dict.get("phone"))
+    if dup:
+        raise _duplicate_phone_http(dup)
     lead = Lead(tenant_id=tenant_id, **lead_dict)
     db.add(lead)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        dup = _other_lead_with_phone(db, tenant_id, lead_dict.get("phone"))
+        if dup:
+            raise _duplicate_phone_http(dup)
+        raise HTTPException(status_code=409, detail="This phone number is already in use.")
     db.refresh(lead)
     return LeadResponse.model_validate(lead)
 
@@ -754,22 +791,28 @@ def assign_leads_to_campaign(
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
 
-    # Update leads: set campaign_id and status to 'queued' so campaign engine picks them up
-    updated = db.query(Lead).filter(
+    from app.services.campaign_lead_membership import assign_leads_to_campaign_membership
+
+    leads = db.query(Lead).filter(
         Lead.id.in_(request.lead_ids),
         Lead.tenant_id == tenant_id,
-    ).update({"campaign_id": request.campaign_id, "status": "queued"}, synchronize_session=False)
+    ).all()
+    stats = assign_leads_to_campaign_membership(db, campaign, leads)
     db.commit()
 
-    # Update campaign total_leads count - only count leads assigned to THIS campaign
-    campaign.total_leads = db.query(func.count(Lead.id)).filter(
-        Lead.campaign_id == campaign.id,
-    ).scalar() or 0
-    db.commit()
+    callable_n = int(stats.get("callable", 0))
+    skipped = int(stats.get("skipped", 0))
+    new_links = int(stats.get("new_links", 0))
 
     return {
-        "message": f"Assigned {updated} leads to campaign '{campaign.name}'",
-        "count": updated,
+        "message": (
+            f"Added {len(leads)} leads to campaign '{campaign.name}' "
+            f"({new_links} new links, {callable_n} eligible to call, {skipped} linked only)"
+        ),
+        "count": len(leads),
+        "new_links": new_links,
+        "queued": callable_n,
+        "skipped_not_callable": skipped,
         "campaign_name": campaign.name,
     }
 
@@ -800,10 +843,46 @@ def update_lead(
         raise HTTPException(status_code=404, detail="Lead not found")
 
     update_dict = update_data.model_dump(exclude_unset=True)
+    if "campaign_id" in update_dict:
+        new_campaign_id = update_dict.pop("campaign_id")
+        lead.campaign_id = new_campaign_id
+        if new_campaign_id:
+            from app.services.campaign_lead_membership import (
+                ensure_campaign_lead_link,
+                refresh_campaign_callable_total,
+            )
+
+            camp = db.query(Campaign).filter(
+                Campaign.id == new_campaign_id,
+                Campaign.tenant_id == tenant_id,
+            ).first()
+            if camp:
+                ensure_campaign_lead_link(
+                    db,
+                    tenant_id=tenant_id,
+                    campaign_id=camp.id,
+                    lead_id=lead.id,
+                )
+                refresh_campaign_callable_total(db, camp)
+
     for key, value in update_dict.items():
         setattr(lead, key, value)
 
-    db.commit()
+    phone_val = lead.phone
+    if "phone" in update_dict:
+        dup = _other_lead_with_phone(db, tenant_id, phone_val, exclude_lead_id=lead.id)
+        if dup:
+            db.rollback()
+            raise _duplicate_phone_http(dup)
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        dup = _other_lead_with_phone(db, tenant_id, phone_val, exclude_lead_id=lead_id)
+        if dup:
+            raise _duplicate_phone_http(dup)
+        raise HTTPException(status_code=409, detail="This phone number is already in use.")
     db.refresh(lead)
     return LeadResponse.model_validate(lead)
 
@@ -836,7 +915,11 @@ async def sync_leads_from_crm(
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
 
-    sync_results = {"imported": 0, "skipped": 0, "errors": []}
+    sync_results = {"imported": 0, "skipped": 0, "errors": [], "skip_reasons": {}}
+
+    def _skip(reason: str) -> None:
+        sync_results["skipped"] += 1
+        sync_results["skip_reasons"][reason] = sync_results["skip_reasons"].get(reason, 0) + 1
     integration_lower = integration.lower()
 
     try:
@@ -926,33 +1009,38 @@ async def sync_leads_from_crm(
         elif integration_lower == "hubspot":
             if not tenant.hubspot_credentials_encrypted:
                 raise HTTPException(status_code=400, detail="HubSpot is not connected")
-            
-            # Fetch contacts from HubSpot
-            hubspot_data = await HubSpotCRMService.get_contacts(tenant.hubspot_credentials_encrypted, limit=100)
-            contacts_list = hubspot_data.get("results", [])
+
             phones_added_in_batch: set[str] = set()
-            
-            for contact in contacts_list:
+
+            async for contact in HubSpotCRMService.iter_contacts(
+                tenant.hubspot_credentials_encrypted, page_size=100
+            ):
                 try:
                     props = contact.get("properties", {})
                     name = f"{props.get('firstname', '')} {props.get('lastname', '')}".strip()
-                    phone = props.get("phone", "")
-                    
+                    phone = (props.get("phone") or "").strip()
+                    hubspot_id = contact.get("id")
+
                     if not name or not phone:
-                        sync_results["skipped"] += 1
+                        _skip("missing_name_or_phone")
                         continue
-                    
+
                     if phone in phones_added_in_batch:
-                        sync_results["skipped"] += 1
+                        _skip("duplicate_in_hubspot_batch")
                         continue
+
                     existing = db.query(Lead).filter(
                         Lead.tenant_id == tenant_id,
-                        Lead.phone == phone
+                        Lead.phone == phone,
                     ).first()
                     if existing:
-                        sync_results["skipped"] += 1
+                        meta = dict(existing.metadata_json or {})
+                        if hubspot_id and meta.get("hubspot_contact_id") != str(hubspot_id):
+                            meta["hubspot_contact_id"] = str(hubspot_id)
+                            existing.metadata_json = meta
+                        _skip("already_in_advancall")
                         continue
-                    
+
                     lead_data = LeadCreate(
                         name=name,
                         phone=phone,
@@ -960,6 +1048,7 @@ async def sync_leads_from_crm(
                         company=props.get("company"),
                         title=props.get("jobtitle"),
                         integration_source="hubspot",
+                        metadata_json={"hubspot_contact_id": str(hubspot_id)} if hubspot_id else None,
                     )
                     lead = Lead(tenant_id=tenant_id, **lead_data.model_dump())
                     db.add(lead)
@@ -1121,6 +1210,7 @@ async def sync_leads_from_crm(
             "integration": integration,
             "imported": sync_results["imported"],
             "skipped": sync_results["skipped"],
+            "skip_reasons": sync_results.get("skip_reasons") or {},
             "errors": sync_results["errors"][:10],  # Limit errors shown
         }
 

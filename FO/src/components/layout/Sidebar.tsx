@@ -11,6 +11,7 @@ import { MAIN_NAV, filterVisibleMainNav, type MainNavItem } from './mainNavConfi
 const FALLBACK_LINKS: { name: string; href: string }[] = [
   { name: 'Dashboard', href: '/app' },
   { name: 'Chat', href: '/app/chat' },
+  { name: 'Appointments', href: '/app/appointments' },
   { name: 'Billing', href: '/app/billing' },
   { name: 'Settings', href: '/app/settings' },
 ];

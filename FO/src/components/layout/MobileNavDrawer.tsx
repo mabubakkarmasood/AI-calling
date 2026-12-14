@@ -10,6 +10,7 @@ import { MAIN_NAV, filterVisibleMainNav, type MainNavItem } from './mainNavConfi
 /** Always reachable while plan features are still loading (sidebar is empty until then). */
 const FALLBACK_LINKS: { name: string; href: string }[] = [
   { name: 'Dashboard', href: '/app' },
+  { name: 'Appointments', href: '/app/appointments' },
   { name: 'Billing', href: '/app/billing' },
   { name: 'Settings', href: '/app/settings' },
 ];

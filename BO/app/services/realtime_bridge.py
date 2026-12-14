@@ -40,10 +40,34 @@ from app.services.chat_orchestrator.voice_orchestrator import (
     resolve_voice_agent,
 )
 from app.utils.live_call_capacity import try_acquire_live_slot, release_live_slot
+from app.utils.openai_errors import is_openai_quota_error
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 settings = get_settings()
+
+# Outbound: OpenAI Realtime handshake started at dial time or on answer (before Media Stream WS).
+_outbound_openai_prewarm: dict[str, asyncio.Task] = {}
+
+
+def schedule_outbound_openai_prewarm(call_id: str, tenant_id: str) -> None:
+    if not call_id or not tenant_id:
+        return
+    existing = _outbound_openai_prewarm.get(call_id)
+    if existing is not None and not existing.done():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _outbound_openai_prewarm[call_id] = loop.create_task(
+        _try_connect_openai_realtime(call_id, tenant_id)
+    )
+    logger.debug("OpenAI prewarm scheduled for outbound call %s", call_id)
+
+
+def take_outbound_openai_prewarm(call_id: str) -> asyncio.Task | None:
+    return _outbound_openai_prewarm.pop(call_id, None)
 
 def _openai_realtime_ws_url() -> str:
     model = (settings.OPENAI_REALTIME_MODEL or "gpt-realtime").strip()
@@ -51,6 +75,18 @@ def _openai_realtime_ws_url() -> str:
 
 # Track active calls for cleanup
 active_sessions: dict = {}
+
+AI_CONNECT_ENDED_REASONS = ("ai_quota", "ai_connect_failed")
+
+
+def _flag_ai_connect_failed(call_id: str, exc: BaseException | str) -> None:
+    """Remember that the AI never started talking so finalize does not mark no_answer."""
+    if not call_id:
+        return
+    sess = active_sessions.setdefault(call_id, {"transcript": []})
+    sess["ai_connect_failed"] = True
+    sess["ai_connect_error"] = str(exc)
+    sess["ai_quota_exhausted"] = is_openai_quota_error(exc)
 
 END_CALL_HANGUP_DELAY_SEC = 5.0
 _END_CALL_REASON_MARKERS = (
@@ -285,6 +321,7 @@ def _get_system_prompt(
     preset_id: str = "",
     campaign_prompt_override: str | None = None,
     profile_prompt_override: str | None = None,
+    campaign_id=None,
 ) -> str:
     """Build the system prompt for the AI agent, including preset style instructions."""
     if preset_id:
@@ -333,10 +370,19 @@ def _get_system_prompt(
         )
     elif call_type == "follow_up" and lead:
         last_call = None
+        lead_status = lead.status or "contacted"
+        last_summary = "No previous call notes available"
+        interest_level = "unknown"
         if db:
-            last_call = db.query(Call).filter(
-                Call.lead_id == lead.id
-            ).order_by(Call.created_at.desc()).first()
+            from app.services.campaign_membership_state import followup_context
+
+            ctx = followup_context(db, campaign_id, lead)
+            lead_status = ctx["status"] or lead_status
+            last_call = ctx.get("last_call")
+            last_summary = ctx.get("summary") or last_summary
+            interest_level = ctx.get("interest_level") or interest_level
+            if ctx.get("notes") and ctx["notes"] not in last_summary:
+                last_summary = (last_summary + "\nNotes: " + ctx["notes"]).strip()
 
         meeting_info = ""
         meeting_context = ""
@@ -348,9 +394,9 @@ def _get_system_prompt(
             company_name=tenant.name,
             agent_name=tenant.agent_name or "Sarah",
             lead_name=lead.name or "there",
-            lead_status=lead.status or "contacted",
-            last_call_summary=last_call.summary if last_call and last_call.summary else "No previous call notes available",
-            interest_level=last_call.interest_level if last_call and last_call.interest_level else "unknown",
+            lead_status=lead_status,
+            last_call_summary=last_summary,
+            interest_level=interest_level,
             meeting_context=meeting_context,
             meeting_info=meeting_info or "the scheduled time",
             company_description=tenant.company_description or "A professional services company.",
@@ -522,6 +568,21 @@ def _get_tools(call_type: str = "cold_call", preset_id: str = "") -> list:
             },
             {
                 "type": "function",
+                "name": "transfer_to_live_agent",
+                "description": (
+                    "Transfer the caller to a live human when they explicitly ask for a person, manager, "
+                    "representative, or live agent."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "reason": {"type": "string", "description": "Why they asked for a human"},
+                    },
+                    "required": ["reason"],
+                },
+            },
+            {
+                "type": "function",
                 "name": "end_call",
                 "description": END_CALL_TOOL_DESCRIPTION,
                 "parameters": {
@@ -625,6 +686,21 @@ def _get_tools(call_type: str = "cold_call", preset_id: str = "") -> list:
                     "notes": {"type": "string", "description": "Key points from the lead"},
                 },
                 "required": ["interest_level", "notes"],
+            },
+        },
+        {
+            "type": "function",
+            "name": "transfer_to_live_agent",
+            "description": (
+                "Transfer to a live human when they explicitly ask for a person, manager, "
+                "representative, live agent, or want to talk to a human (not for normal sales Q&A you can answer)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "reason": {"type": "string", "description": "Why they asked for a human"},
+                },
+                "required": ["reason"],
             },
         },
         {
@@ -787,6 +863,10 @@ def _is_outbound_voice_call(call_type: str, direction: str) -> bool:
     return not _is_inbound_call_type(call_type)
 
 
+def _outbound_wait_for_callee_speech() -> bool:
+    return bool(getattr(settings, "OUTBOUND_WAIT_FOR_CALLEE_SPEECH", True))
+
+
 def _build_greeting_pair(
     *,
     call_type: str,
@@ -818,11 +898,20 @@ def _build_greeting_pair(
             )
         return greeting_instruction, None
 
+    wait_callee = _outbound_wait_for_callee_speech()
+
     if preset_id == "ecommerce_order_taker":
         spoken = (
             f"Hi, this is {agent_name} from {company}. "
             "I'm calling to see if you're interested in our products or would like to place an order."
         )
+        if wait_callee:
+            greeting_instruction = (
+                f"[System: Outbound call connected. You are {agent_name} from {company}. "
+                f"Stay SILENT until the lead says hello or speaks first. "
+                f"When they speak, greet with something like: '{spoken}' You ARE {company}.]"
+            )
+            return greeting_instruction, None
         greeting_instruction = (
             f"[System: Outbound call connected  -  lead just answered. You are {agent_name} from {company}. "
             f"Speak your greeting immediately; do NOT wait for them to say hello. "
@@ -832,6 +921,13 @@ def _build_greeting_pair(
 
     if preset_id == "customer_support":
         spoken = f"Hi, this is {agent_name} from {company}. How can I help you today?"
+        if wait_callee:
+            greeting_instruction = (
+                f"[System: Outbound call connected. You are {agent_name} from {company} customer support. "
+                f"Do NOT speak until the lead says hello or speaks. Then help them. Example opener: '{spoken}' "
+                f"Use get_company_info for questions. You ARE {company}.]"
+            )
+            return greeting_instruction, None
         greeting_instruction = (
             f"[System: Outbound call connected  -  lead just answered. You are {agent_name} from {company} customer support. "
             f"Speak immediately without waiting. Start: '{spoken}' "
@@ -853,6 +949,13 @@ def _build_greeting_pair(
             meeting_hint = " They said no last time. Be gentle and respectful. One soft re-approach only."
         else:
             meeting_hint = " You spoke before. Re-engage naturally and see if they're interested."
+        if wait_callee:
+            greeting_instruction = (
+                f"[System: Follow-up outbound connected. You're {agent_name} calling {lead_name} from {company}. "
+                f"Stay SILENT until they say hello or speak. Then greet warmly, e.g. '{spoken}'{meeting_hint} "
+                f"You ARE {company}.]"
+            )
+            return greeting_instruction, None
         greeting_instruction = (
             f"[System: Follow-up outbound call connected  -  lead just answered. You're {agent_name} calling {lead_name} from {company}. "
             f"Speak your greeting immediately; do NOT wait for hello. "
@@ -862,6 +965,14 @@ def _build_greeting_pair(
         return greeting_instruction, spoken
 
     spoken = f"Hi {lead_name}, this is {agent_name} from {company}. Do you have a quick moment?"
+    if wait_callee:
+        greeting_instruction = (
+            f"[System: Outbound cold call connected. You're {agent_name} calling {lead_name} from {company}. "
+            f"Do NOT speak until the lead says hello, hi, yes, or any clear words (they may still be lifting the phone). "
+            f"After they speak first, introduce yourself naturally, e.g.: '{spoken}' "
+            f"Speak at a calm pace. You ARE {company}.]"
+        )
+        return greeting_instruction, None
     greeting_instruction = (
         f"[System: Outbound cold call connected  -  lead just answered. You're {agent_name} calling {lead_name} from {company}. "
         f"Speak your greeting immediately; do NOT wait for them to say hello. "
@@ -934,10 +1045,12 @@ async def _outbound_greeting_watchdog(
     twilio_ws,
 ) -> None:
     """If no audio reached the callee shortly after answer, force another greeting attempt."""
-    await asyncio.sleep(2.8)
+    await asyncio.sleep(4.0 if use_elevenlabs else 2.0)
     sess = active_sessions.get(call_id)
     if not sess or sess.get("greeting_played"):
         return
+    if use_elevenlabs and (sess.get("el_tts_queued_text") or "").strip():
+        logger.debug("[%s] Outbound greeting watchdog: ElevenLabs still pending", call_id)
     logger.warning("[%s] Outbound greeting stalled; retrying", call_id)
     try:
         await openai_ws.send(
@@ -957,7 +1070,7 @@ async def _outbound_greeting_watchdog(
         )
     except Exception as exc:
         logger.warning("[%s] Outbound greeting retry failed: %s", call_id, exc)
-    if use_elevenlabs:
+    if use_elevenlabs and not (sess.get("el_tts_queued_text") or "").strip():
         _enqueue_elevenlabs_tts(twilio_ws, call_id, spoken_greeting)
 
 
@@ -1016,11 +1129,14 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
             await msg_queue.put(None)
 
     pump_task = asyncio.create_task(_pump_twilio_inbound())
-    early_openai_task = (
+    prewarmed = take_outbound_openai_prewarm(call_id) if call_id else None
+    early_openai_task = prewarmed or (
         asyncio.create_task(_try_connect_openai_realtime(call_id, tenant_id))
         if call_id and tenant_id
         else None
     )
+    if prewarmed:
+        logger.info("[%s] Using pre-warmed OpenAI Realtime connection", call_id)
 
     try:
         # Read until Twilio "start" while a background task keeps draining the socket (OpenAI setup can take 1-2s).
@@ -1115,6 +1231,7 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
                     f"OpenAI Realtime API connection failed for call {call_id}: {e}. "
                     "Check OPENAI_API_KEY and Realtime API access."
                 )
+                _flag_ai_connect_failed(call_id, e)
                 raise
 
         campaign = None
@@ -1183,31 +1300,6 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
         if use_elevenlabs:
             logger.info("[%s] Voice TTS=elevenlabs preset=%s voice_id=%s", call_id, preset_id, el_voice_id)
 
-        session_dict = _build_realtime_session_update(
-            instructions=_get_system_prompt(
-                tenant,
-                call_type=call_type,
-                lead=lead,
-                db=db,
-                preset_id=preset_id,
-                campaign_prompt_override=campaign_prompt_override,
-                profile_prompt_override=profile_prompt_override,
-            ),
-            voice=preset["voice"],
-            tools=_get_tools(call_type, preset_id=preset_id),
-            use_elevenlabs_tts=use_elevenlabs,
-        )
-        session_config = {"type": "session.update", "session": session_dict}
-        try:
-            await openai_ws.send(json.dumps(session_config))
-        except websockets.exceptions.ConnectionClosed as exc:
-            logger.error(
-                "OpenAI Realtime closed during session.update for call %s (check API key / model access): %s",
-                call_id,
-                exc,
-            )
-            raise
-
         company = tenant.name or "our company"
         agent_name = tenant.agent_name or "Sarah"
         greeting_instruction, spoken_greeting = _build_greeting_pair(
@@ -1220,6 +1312,7 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
             lead=lead,
         )
         outbound_call = _is_outbound_voice_call(call_type, direction)
+        wait_callee = outbound_call and _outbound_wait_for_callee_speech()
 
         # Track session. Grace period: don't send lead audio to OpenAI until agent has spoken,
         # so line noise doesn't trigger speech_started and cancel the greeting.
@@ -1241,7 +1334,8 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
             "transcript": [],
             "start_time": datetime.utcnow(),
             "greeting_played": False,
-            "grace_period_active": True,
+            "grace_period_active": not wait_callee,
+            "outbound_wait_for_callee": wait_callee,
             "preset_id": preset_id,
             "knowledge_document_id": campaign_doc_id,
             "catalog_knowledge_document_id": catalog_doc_id,
@@ -1276,25 +1370,46 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
                     el_cfg.output_format,
                 )
             )
-
-        greet_modalities = ["text"] if use_elevenlabs else ["audio"]
-        greet_response: dict = {
-            "output_modalities": greet_modalities,
-            "tool_choice": "none",
-        }
-        if outbound_call and spoken_greeting:
-            if use_elevenlabs:
-                logger.info("[%s] Outbound instant greeting via ElevenLabs", call_id)
+            if outbound_call and spoken_greeting and not wait_callee:
+                logger.info("[%s] Outbound instant greeting (pre-session ElevenLabs)", call_id)
                 _enqueue_elevenlabs_tts(websocket, call_id, spoken_greeting)
-                greet_response["instructions"] = (
-                    "The lead just answered. Your greeting is playing now via text-to-speech. "
-                    "Do not repeat it  -  stay silent on this turn and wait for them to respond."
-                )
-            else:
-                greet_response["instructions"] = (
-                    "The lead just answered. Speak immediately without waiting for them to say hello. "
-                    f"Say exactly: {spoken_greeting}"
-                )
+
+        base_instructions = _get_system_prompt(
+            tenant,
+            call_type=call_type,
+            lead=lead,
+            db=db,
+            preset_id=preset_id,
+            campaign_prompt_override=campaign_prompt_override,
+            profile_prompt_override=profile_prompt_override,
+            campaign_id=campaign.id if campaign else None,
+        )
+        if wait_callee:
+            base_instructions += (
+                "\n\n## OUTBOUND ANSWER ETIQUETTE (MANDATORY)\n"
+                "- Do NOT speak first on this outbound call.\n"
+                "- Wait silently until the lead says hello, hi, yes, or any clear speech.\n"
+                "- Only after they speak, introduce yourself and continue the call.\n"
+                "- Never launch into your pitch while they are silent at pickup."
+            )
+
+        session_dict = _build_realtime_session_update(
+            instructions=base_instructions,
+            voice=preset["voice"],
+            tools=_get_tools(call_type, preset_id=preset_id),
+            use_elevenlabs_tts=use_elevenlabs,
+        )
+        session_config = {"type": "session.update", "session": session_dict}
+        try:
+            await openai_ws.send(json.dumps(session_config))
+        except websockets.exceptions.ConnectionClosed as exc:
+            logger.error(
+                "OpenAI Realtime closed during session.update for call %s (check API key / model access): %s",
+                call_id,
+                exc,
+            )
+            _flag_ai_connect_failed(call_id, exc)
+            raise
 
         await openai_ws.send(json.dumps({
             "type": "conversation.item.create",
@@ -1304,12 +1419,29 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
                 "content": [{"type": "input_text", "text": greeting_instruction}],
             },
         }))
-        await openai_ws.send(json.dumps({
-            "type": "response.create",
-            "response": greet_response,
-        }))
 
-        if outbound_call and spoken_greeting:
+        if wait_callee:
+            logger.info("[%s] Outbound: waiting for callee speech before agent speaks", call_id)
+        elif outbound_call and spoken_greeting:
+            greet_modalities = ["text"] if use_elevenlabs else ["audio"]
+            greet_response: dict = {
+                "output_modalities": greet_modalities,
+                "tool_choice": "none",
+            }
+            if use_elevenlabs:
+                greet_response["instructions"] = (
+                    "The lead just answered. Your greeting is playing now via text-to-speech. "
+                    "Do not repeat it  -  stay silent on this turn and wait for them to respond."
+                )
+            else:
+                greet_response["instructions"] = (
+                    "The lead just answered. Speak immediately without waiting for them to say hello. "
+                    f"Say exactly: {spoken_greeting}"
+                )
+            await openai_ws.send(json.dumps({
+                "type": "response.create",
+                "response": greet_response,
+            }))
             asyncio.create_task(
                 _outbound_greeting_watchdog(
                     call_id,
@@ -1320,6 +1452,15 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
                     websocket,
                 )
             )
+        elif not outbound_call:
+            greet_modalities = ["text"] if use_elevenlabs else ["audio"]
+            await openai_ws.send(json.dumps({
+                "type": "response.create",
+                "response": {
+                    "output_modalities": greet_modalities,
+                    "tool_choice": "none",
+                },
+            }))
 
         twilio_stream = _TwilioQueuedStream(replay, msg_queue)
 
@@ -1329,10 +1470,16 @@ async def handle_twilio_stream(websocket, call_id: str, tenant_id: str):
             _listen_openai(openai_ws, websocket, call_id, tenant_id, db),
         )
 
-    except websockets.exceptions.ConnectionClosed:
+    except websockets.exceptions.ConnectionClosed as exc:
         logger.info(f"WebSocket closed for call {call_id}")
+        sess = active_sessions.get(call_id) or {}
+        if not sess.get("transcript") and not sess.get("greeting_played"):
+            _flag_ai_connect_failed(call_id, exc)
     except Exception as e:
         logger.error(f"Error in call {call_id}: {e}", exc_info=True)
+        sess = active_sessions.get(call_id) or {}
+        if not sess.get("transcript") and not sess.get("greeting_played"):
+            _flag_ai_connect_failed(call_id, e)
     finally:
         # Cleanup
         if early_openai_task is not None and not early_openai_task.done():
@@ -1397,16 +1544,22 @@ async def _send_mulaw_chunk_to_twilio(twilio_ws, call_id: str, audio_delta: str)
         return
     sess = active_sessions[call_id]
     stream_sid = sess.get("stream_sid")
+    if sess.get("twilio_stream_closed"):
+        return
     if stream_sid:
-        await twilio_ws.send_text(
-            json.dumps(
-                {
-                    "event": "media",
-                    "streamSid": stream_sid,
-                    "media": {"payload": audio_delta},
-                }
+        try:
+            await twilio_ws.send_text(
+                json.dumps(
+                    {
+                        "event": "media",
+                        "streamSid": stream_sid,
+                        "media": {"payload": audio_delta},
+                    }
+                )
             )
-        )
+        except RuntimeError:
+            sess["twilio_stream_closed"] = True
+            sess["elevenlabs_tts_cancel"] = True
     else:
         sess["pending_twilio_audio"].append(audio_delta)
 
@@ -1589,6 +1742,13 @@ async def _synthesize_agent_text_to_twilio(twilio_ws, call_id: str, text: str) -
         if sent_audio:
             sess["greeting_played"] = True
             sess["grace_period_active"] = False
+    except RuntimeError as e:
+        if "websocket.send" in str(e):
+            sess["twilio_stream_closed"] = True
+            sess["elevenlabs_tts_cancel"] = True
+            logger.debug("[%s] ElevenLabs TTS stopped (Twilio stream closed)", call_id)
+        else:
+            logger.error("[%s] ElevenLabs TTS failed: %s", call_id, e, exc_info=True)
     except Exception as e:
         logger.error("[%s] ElevenLabs TTS failed: %s", call_id, e, exc_info=True)
 
@@ -1625,9 +1785,9 @@ async def _listen_twilio(twilio_ws, openai_ws, call_id: str, twilio_out_ws=None)
                 # Forward audio from Twilio to OpenAI
                 # Skip during grace period: line noise can trigger speech_started and cancel the greeting
                 if call_id in active_sessions and active_sessions[call_id].get("grace_period_active"):
-                    # Safety: end grace period after 10s in case agent never responds
                     start = active_sessions[call_id].get("start_time")
-                    if start and (datetime.utcnow() - start).total_seconds() > 10:
+                    max_grace = 4.0
+                    if start and (datetime.utcnow() - start).total_seconds() > max_grace:
                         active_sessions[call_id]["grace_period_active"] = False
                     else:
                         continue
@@ -1673,8 +1833,11 @@ async def _listen_openai(openai_ws, twilio_ws, call_id: str, tenant_id: str, db:
                 # BUT: Skip during greeting grace period. Line noise can trigger speech_started
                 # before the agent speaks, which would clear/cancel the greeting. Let greeting play first.
                 if call_id in active_sessions:
-                    if not active_sessions[call_id].get("greeting_played"):
+                    sess_sp = active_sessions[call_id]
+                    if not sess_sp.get("greeting_played") and not sess_sp.get("outbound_wait_for_callee"):
                         logger.debug(f"[{call_id}] Ignoring speech_started during greeting grace period")
+                    elif not sess_sp.get("greeting_played") and sess_sp.get("outbound_wait_for_callee"):
+                        logger.debug(f"[{call_id}] Callee speech detected (outbound wait-for-hello mode)")
                     else:
                         _cancel_elevenlabs_tts_playback(call_id)
                         stream_sid = active_sessions[call_id].get("stream_sid")
@@ -2114,8 +2277,8 @@ async def _handle_tool_call(response: dict, openai_ws, call_id: str, tenant_id: 
             sess = active_sessions.get(call_id) or {}
             if sess.get("transfer_completed") or sess.get("transfer_in_progress"):
                 result = "Transfer is already in progress."
-            elif not call or (call.direction or "outbound") != "inbound":
-                result = "Live transfer applies to inbound callers only."
+            elif not call:
+                result = "Could not transfer - call not found."
             elif not tenant_row:
                 result = "Could not transfer - configuration missing."
             else:
@@ -2444,7 +2607,26 @@ async def _finalize_call(call_id: str, tenant_id: str):
             call.duration = int(duration)
 
         call.ended_at = datetime.utcnow()
-        if call.status in ("initiated", "ringing", "in_progress"):
+        ai_connect_failed = bool(session.get("ai_connect_failed"))
+        ai_quota = bool(session.get("ai_quota_exhausted"))
+        if not ai_quota and session.get("ai_connect_error"):
+            ai_quota = is_openai_quota_error(session.get("ai_connect_error") or "")
+        if ai_connect_failed:
+            call.status = "failed"
+            call.ended_reason = "ai_quota" if ai_quota else "ai_connect_failed"
+            err = (session.get("ai_connect_error") or "").strip()
+            meta = dict(call.call_data or {})
+            meta["ai_connect_failed"] = True
+            if err:
+                meta["ai_connect_error"] = err[:500]
+            call.call_data = meta
+            if not (call.summary or "").strip():
+                call.summary = (
+                    "AI voice failed: OpenAI quota exhausted. Add billing credits and restart the campaign."
+                    if ai_quota
+                    else "AI voice failed to start. The lead was connected but heard silence."
+                )
+        elif call.status in ("initiated", "ringing", "in_progress"):
             call.status = "completed" if call.started_at else "no_answer"
 
         db.commit()
@@ -2463,7 +2645,7 @@ async def _finalize_call(call_id: str, tenant_id: str):
             db.commit()
 
         # Generate summary + structured AI notes using OpenAI
-        if transcript_text.strip():
+        if transcript_text.strip() and not ai_connect_failed:
             try:
                 from app.utils.openai_client import openai_client
                 client = openai_client()
@@ -2544,32 +2726,51 @@ Return ONLY valid JSON. For empty arrays use []. For null strings use null. Be s
                 except Exception:
                     pass
 
-        # Update lead status
+        # Update campaign membership (this campaign only)
         lead = None
         tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
         if call.lead_id:
             lead = db.query(Lead).filter(Lead.id == call.lead_id).first()
             if lead:
-                lead.last_called_at = datetime.utcnow()
-                lead.call_attempts = (lead.call_attempts or 0) + 1
-                if call.status in ("no_answer", "busy", "voicemail"):
-                    lead.status = "no_answer"
-                elif call.status == "failed":
-                    lead.status = "failed"
-                elif call.meeting_time:
-                    lead.status = "meeting_scheduled"
-                    lead.meeting_time = call.meeting_time
-                elif call.interest_level == "hot":
-                    lead.status = "interested"
-                elif call.interest_level in ("warm", "cold"):
-                    lead.status = "contacted"
-                elif call.interest_level == "not_interested":
-                    lead.status = "not_interested"
-                elif call.started_at:
-                    lead.status = "contacted"
+                from app.services.campaign_membership_state import apply_membership_outcome
+
+                if ai_connect_failed:
+                    skip = (
+                        "AI voice failed (OpenAI quota exhausted)"
+                        if ai_quota
+                        else "AI voice failed to start"
+                    )
+                    new_st = apply_membership_outcome(
+                        db,
+                        call,
+                        lead,
+                        status_override="queued",
+                        skip_reason=skip,
+                        touch_last_called=False,
+                    )
+                    if ai_quota and call.campaign_id:
+                        from app.models.campaign import Campaign
+
+                        camp = (
+                            db.query(Campaign)
+                            .filter(Campaign.id == call.campaign_id)
+                            .first()
+                        )
+                        if camp and camp.status == "active":
+                            camp.status = "paused"
+                            camp.is_active = False
+                            logger.warning(
+                                "Paused campaign %s after OpenAI quota failure on call %s",
+                                camp.id,
+                                call.id,
+                            )
                 else:
-                    lead.status = "no_answer"
-                logger.info(f"Lead {lead.id} status updated to: {lead.status}")
+                    new_st = apply_membership_outcome(db, call, lead)
+                logger.info(
+                    "Call %s membership/lead status updated to: %s",
+                    call.id,
+                    new_st,
+                )
                 db.commit()
 
         # WebSocket notification
@@ -2801,7 +3002,45 @@ async def _sync_lead_to_crm(call: Call, lead: Lead | None, tenant: Tenant | None
 
         elif source == "hubspot" and tenant.hubspot_credentials_encrypted:
             from app.services.crm.hubspot import HubSpotCRMService
-            await HubSpotCRMService.push_contact(tenant.hubspot_credentials_encrypted, lead_data)
+
+            meta = dict(lead.metadata_json or {})
+            hs_id = meta.get("hubspot_contact_id")
+            if not hs_id and lead.phone:
+                hs_id = await HubSpotCRMService.search_contact_by_phone(
+                    tenant.hubspot_credentials_encrypted, lead.phone
+                )
+            if hs_id:
+                meta["hubspot_contact_id"] = str(hs_id)
+                lead.metadata_json = meta
+                db.commit()
+                await HubSpotCRMService.patch_contact(
+                    tenant.hubspot_credentials_encrypted, str(hs_id), lead_data
+                )
+                outcome_payload = {
+                    **call_outcome,
+                    "status": lead.status or call.status or "completed",
+                    "summary": call.summary or call.client_response or call_outcome.get("description"),
+                }
+                await HubSpotCRMService.push_call_outcome(
+                    tenant.hubspot_credentials_encrypted, str(hs_id), outcome_payload
+                )
+            else:
+                created = await HubSpotCRMService.push_contact(
+                    tenant.hubspot_credentials_encrypted, lead_data
+                )
+                new_id = created.get("id")
+                if new_id:
+                    meta["hubspot_contact_id"] = str(new_id)
+                    lead.metadata_json = meta
+                    db.commit()
+                    outcome_payload = {
+                        **call_outcome,
+                        "status": lead.status or call.status or "completed",
+                        "summary": call.summary or call.client_response or call_outcome.get("description"),
+                    }
+                    await HubSpotCRMService.push_call_outcome(
+                        tenant.hubspot_credentials_encrypted, str(new_id), outcome_payload
+                    )
             logger.info(f"Synced lead {lead.id} back to HubSpot")
 
         elif source == "salesforce" and tenant.salesforce_credentials_encrypted:

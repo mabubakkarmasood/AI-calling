@@ -298,10 +298,26 @@ export const dashboardApi = {
     ),
 };
 
+export const appointmentApi = {
+  list: (params?: {
+    source?: 'all' | 'campaign' | 'chat' | 'calling';
+    campaign_id?: string;
+    channel?: 'embed' | 'whatsapp';
+    direction?: 'inbound' | 'outbound';
+    search?: string;
+  }) =>
+    api.get<{
+      appointments: import('../types').WorkspaceAppointment[];
+      total: number;
+      counts: { campaign: number; chat: number; calling: number };
+    }>('/appointments', { params }),
+};
+
 export const campaignApi = {
   list: (params?: { status?: string }) => api.get('/campaigns', { params }),
   create: (data: Record<string, unknown>) => api.post('/campaigns', data),
   get: (id: string) => api.get(`/campaigns/${id}`),
+  getActivity: (id: string) => api.get(`/campaigns/${id}/activity`),
   update: (id: string, data: Record<string, unknown>) => api.put(`/campaigns/${id}`, data),
   start: (id: string) => api.post(`/campaigns/${id}/start`),
   pause: (id: string) => api.post(`/campaigns/${id}/pause`),
@@ -757,6 +773,12 @@ export const phoneNumberApi = {
   set: (phoneNumberSid: string) => api.post('/phone-numbers/set', { phone_number_sid: phoneNumberSid }),
   change: (region: string = 'US', areaCode?: string) =>
     api.post('/phone-numbers/change', { region, area_code: areaCode }),
+  detach: () => api.post<{ message: string; phone_number?: string; mode?: string }>('/phone-numbers/detach'),
+  claim: (phoneNumber: string, phoneNumberSid?: string) =>
+    api.post<{ message: string; phone_number: string; sid: string }>('/phone-numbers/claim', {
+      phone_number: phoneNumber,
+      ...(phoneNumberSid ? { phone_number_sid: phoneNumberSid } : {}),
+    }),
 };
 
 // Billing

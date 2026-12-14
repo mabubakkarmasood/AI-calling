@@ -34,6 +34,7 @@ from app.services.feature_usage_catalog import (
     MeasureType,
 )
 from app.utils.full_platform import user_has_full_platform_access
+from app.services.call_reconcile import ACTIVE_CALL_STATUSES
 from app.utils.plan_limits import (
     effective_max_calls_per_month,
     feature_limit_unit,
@@ -41,6 +42,7 @@ from app.utils.plan_limits import (
     is_minute_metered_voice,
     merge_feature_limits_from_builder,
 )
+from app.utils.voice_billing_rules import rules_for_call_direction
 
 logger = logging.getLogger(__name__)
 
@@ -341,6 +343,45 @@ class FeatureUsageRegistry:
             .scalar()
         )
         return max(0, int(secs or 0))
+
+    def _inbound_active_talk_seconds(
+        self,
+        tenant: Tenant,
+        *,
+        snap: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        """Elapsed talk time on non-terminal inbound calls (entitlement window)."""
+        start, end = self._measure_period_window(tenant, snap)
+        now = datetime.utcnow()
+        rows = (
+            self.db.query(Call)
+            .filter(
+                Call.tenant_id == tenant.id,
+                Call.direction == "inbound",
+                Call.status.in_(ACTIVE_CALL_STATUSES),
+                Call.created_at >= start,
+                Call.created_at < end,
+            )
+            .all()
+        )
+        total = 0
+        for call in rows:
+            if call.started_at:
+                total += max(0, int((now - call.started_at).total_seconds()))
+            elif call.created_at:
+                total += max(0, int((now - call.created_at).total_seconds()))
+        return total
+
+    def _inbound_minute_meter_seconds(
+        self,
+        tenant: Tenant,
+        *,
+        snap: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        """Terminal billable + in-flight inbound talk for per-minute cap checks."""
+        return self._voice_seconds_used(tenant, "inbound", snap=snap) + self._inbound_active_talk_seconds(
+            tenant, snap=snap
+        )
 
     def _voice_split(
         self,
@@ -828,6 +869,62 @@ class FeatureUsageRegistry:
             )
         return True, None, total, max_calls if max_calls > 0 else lim
 
+    def check_inbound_call_limit(
+        self,
+        tenant_id: UUID,
+        *,
+        ivr: bool = False,
+    ) -> Tuple[bool, Optional[str], Optional[int], Optional[int]]:
+        """Inbound voice cap before answering Twilio (no outbound pool fallback)."""
+        tenant = self.db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        if not tenant:
+            return False, "Tenant not found", None, None
+        if self._tenant_bypasses_limits(tenant_id):
+            cur = self.measure_usage(tenant, "inbound_calling")
+            return True, None, cur, None
+
+        if not tenant_has_active_paid_plan(tenant):
+            return (
+                False,
+                "Your subscription is not active. Subscribe on Billing to receive calls.",
+                0,
+                0,
+            )
+
+        plan = _resolve_plan_data(tenant, self.db)
+        if is_minute_metered_voice(plan, "inbound_calling"):
+            secs = self._inbound_minute_meter_seconds(tenant)
+            allowed, msg, cur, lim = self.check_allowed(
+                tenant_id,
+                "inbound_calling",
+                current_override=secs,
+            )
+            if not allowed:
+                return allowed, msg, cur, lim
+            if lim is not None and lim > 0:
+                rules = rules_for_call_direction(self.db, "inbound")
+                min_sec = max(1, int(rules.min_billable_sec))
+                if secs + min_sec > int(lim):
+                    lim_min = max(1, int(lim) // 60)
+                    return (
+                        False,
+                        (
+                            f"Your inbound calling allowance is used up "
+                            f"({secs}s of {lim_min} min). Please upgrade your plan."
+                        ),
+                        secs,
+                        lim,
+                    )
+            if ivr:
+                allowed_ivr, msg_ivr, cur_ivr, lim_ivr = self.check_allowed(tenant_id, "ivr_mode")
+                if not allowed_ivr:
+                    return allowed_ivr, msg_ivr, cur_ivr, lim_ivr
+            return True, None, secs, lim
+
+        voice_feature = "ivr_mode" if ivr else "inbound_calling"
+        allowed, msg, cur, lim = self.check_allowed(tenant_id, voice_feature)
+        return allowed, msg, cur, lim
+
     def check_document_limit(self, tenant_id: UUID) -> Tuple[bool, Optional[str], Optional[int], Optional[int]]:
         tenant = self.db.query(Tenant).filter(Tenant.id == tenant_id).first()
         if not tenant:
@@ -983,10 +1080,16 @@ class FeatureUsageRegistry:
             plan = _resolve_plan_data(tenant, self.db)
             if is_minute_metered_voice(plan, feature_key):
                 lim_min = max(1, int(limit) // 60)
-                msg = (
-                    f"Your outbound calling allowance is used up "
-                    f"({current}s of {lim_min} min). Please upgrade your plan."
-                )
+                if feature_key == "inbound_calling":
+                    msg = (
+                        f"Your inbound calling allowance is used up "
+                        f"({current}s of {lim_min} min). Please upgrade your plan."
+                    )
+                else:
+                    msg = (
+                        f"Your outbound calling allowance is used up "
+                        f"({current}s of {lim_min} min). Please upgrade your plan."
+                    )
             else:
                 unit = feature_limit_unit(plan, feature_key)
                 msg = (

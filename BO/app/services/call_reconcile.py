@@ -86,15 +86,17 @@ def apply_terminal_status_from_twilio(
 ) -> None:
     """Map Twilio terminal status to our Call row (mutates call, does not commit)."""
     twilio_status = (twilio_status or "").lower()
-    if twilio_status == "completed":
-        if call.started_at:
-            call.status = "completed"
-        else:
+    ai_infra_fail = (call.ended_reason or "") in ("ai_quota", "ai_connect_failed")
+    if not ai_infra_fail:
+        if twilio_status == "completed":
+            if call.started_at:
+                call.status = "completed"
+            else:
+                call.status = "no_answer"
+        elif twilio_status in ("busy", "no-answer"):
             call.status = "no_answer"
-    elif twilio_status in ("busy", "no-answer"):
-        call.status = "no_answer"
-    elif twilio_status in ("failed", "canceled"):
-        call.status = "failed"
+        elif twilio_status in ("failed", "canceled"):
+            call.status = "failed"
     if not call.ended_at:
         call.ended_at = datetime.utcnow()
     had_connection = bool(call.started_at)

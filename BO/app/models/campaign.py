@@ -57,4 +57,7 @@ class Campaign(Base):
     tenant = relationship("Tenant", back_populates="campaigns")
     list = relationship("List", back_populates="campaigns")
     leads = relationship("Lead", back_populates="campaign", foreign_keys="Lead.campaign_id")
+    campaign_lead_links = relationship(
+        "CampaignLead", back_populates="campaign", cascade="all, delete-orphan"
+    )
     calls = relationship("Call", back_populates="campaign", cascade="all, delete-orphan")

@@ -97,6 +97,14 @@ class UsageService:
     ) -> Tuple[bool, Optional[str], Optional[int], Optional[int]]:
         return self._registry().check_call_limit(tenant_id)
 
+    def check_inbound_call_limit(
+        self,
+        tenant_id: UUID,
+        *,
+        ivr: bool = False,
+    ) -> Tuple[bool, Optional[str], Optional[int], Optional[int]]:
+        return self._registry().check_inbound_call_limit(tenant_id, ivr=ivr)
+
     def check_document_limit(
         self, tenant_id: UUID
     ) -> Tuple[bool, Optional[str], Optional[int], Optional[int]]:

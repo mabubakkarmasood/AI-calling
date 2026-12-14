@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Plus,
   Play,
@@ -7,11 +7,13 @@ import {
   X,
   Megaphone,
   Phone,
-  MailCheck,
+  PhoneForwarded,
   Pencil,
   Clock,
   Bot,
   FileText,
+  ExternalLink,
+  Eye,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { agentVoicesApi, campaignApi, documentApi, productProjectApi } from '../services/api';
@@ -20,6 +22,7 @@ import { handleApiError } from '../utils/limitReached';
 import { cn, formatDate, getStatusColor } from '../lib/utils';
 import { usePlanFeatures } from '../hooks/usePlanFeatures';
 import type { AgentVoicePreset, Campaign, Document, ProductProject } from '../types';
+import { deriveCampaignStats, statsFromActivity } from '../lib/campaignStats';
 
 const WEEKDAYS = [
   { value: 0, label: 'Mon' },
@@ -136,6 +139,10 @@ function formToPayload(form: CampaignFormState, opts: { scheduling: boolean; cus
   return payload;
 }
 
+function openCampaignInNewTab(id: string) {
+  window.open(`${window.location.origin}/app/campaigns/${id}/view`, '_blank', 'noopener,noreferrer');
+}
+
 function formatScheduleSummary(cfg: Record<string, unknown> | null): string | null {
   if (!cfg || Object.keys(cfg).length === 0) return null;
   const days = Array.isArray(cfg.days) ? (cfg.days as number[]) : [0, 1, 2, 3, 4];
@@ -164,9 +171,39 @@ export default function Campaigns() {
   const [callingDocuments, setCallingDocuments] = useState<Document[]>([]);
   const [catalogs, setCatalogs] = useState<ProductProject[]>([]);
   const [catalogDocuments, setCatalogDocuments] = useState<Document[]>([]);
+  const [statsEnriching, setStatsEnriching] = useState(false);
 
   useEffect(() => {
     loadCampaigns();
+  }, []);
+
+  const enrichCampaignStats = useCallback(async (items: Campaign[]) => {
+    if (items.length === 0) return;
+    const needsEnrich = items.filter((c) => {
+      const assigned = c.leads_assigned ?? 0;
+      const fromBd = c.lead_status_breakdown
+        ? Object.values(c.lead_status_breakdown).reduce((s, n) => s + (n || 0), 0)
+        : 0;
+      return assigned <= 0 && fromBd <= 0;
+    });
+    if (needsEnrich.length === 0) return;
+
+    setStatsEnriching(true);
+    const patches: Record<string, Partial<Campaign>> = {};
+    await Promise.all(
+      needsEnrich.map(async (c) => {
+        try {
+          const { data } = await campaignApi.getActivity(c.id);
+          patches[c.id] = statsFromActivity(data);
+        } catch {
+          // ignore per-row failures
+        }
+      }),
+    );
+    if (Object.keys(patches).length > 0) {
+      setCampaigns((prev) => prev.map((c) => (patches[c.id] ? { ...c, ...patches[c.id] } : c)));
+    }
+    setStatsEnriching(false);
   }, []);
 
   useEffect(() => {
@@ -211,7 +248,9 @@ export default function Campaigns() {
   const loadCampaigns = async () => {
     try {
       const { data } = await campaignApi.list();
-      setCampaigns(data.campaigns || []);
+      const list = data.campaigns || [];
+      setCampaigns(list);
+      void enrichCampaignStats(list);
     } catch (err: unknown) {
       console.error('Failed to load campaigns:', err);
       const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
@@ -280,7 +319,7 @@ export default function Campaigns() {
   const handleStart = async (id: string) => {
     try {
       await campaignApi.start(id);
-      toast.success('Campaign started');
+      toast.success('Campaign is calling now.');
       loadCampaigns();
     } catch (err: unknown) {
       const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
@@ -339,123 +378,136 @@ export default function Campaigns() {
           <p className="text-gray-500">No campaigns yet. Create your first campaign to start calling leads.</p>
         </div>
       ) : (
-        <div className="grid gap-4">
-          {campaigns.map((campaign) => {
-            const scheduleSummary = formatScheduleSummary(campaign.schedule_config);
-            return (
-              <div key={campaign.id} className="card">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <div className="flex items-center gap-3 mb-2 flex-wrap">
-                      <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{campaign.name}</h3>
-                      {campaign.campaign_type === 'followup' ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400">
-                          <MailCheck className="w-3 h-3" /> Follow-up
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
-                          <Phone className="w-3 h-3" /> Cold Calling
-                        </span>
-                      )}
-                      <span className={cn('badge', getStatusColor(campaign.status))}>{campaign.status}</span>
-                    </div>
-                    {campaign.description && (
-                      <p className="text-sm text-gray-500 mb-3">{campaign.description}</p>
-                    )}
-                    {(scheduleSummary || campaign.agent_prompt_override) && (
-                      <div className="flex flex-wrap gap-3 mb-3 text-xs">
-                        {scheduleSummary && (
-                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-50 text-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
-                            <Clock className="w-3 h-3" /> {scheduleSummary}
+        <div className="card p-0 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-sm">
+              <thead className="bg-gray-50 dark:bg-gray-900/60 border-b border-gray-100 dark:border-gray-700 text-left text-xs text-gray-500 uppercase tracking-wide">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Campaign</th>
+                  <th className="px-4 py-3 font-medium">Type</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="px-4 py-3 font-medium text-right">Assigned</th>
+                  <th className="px-4 py-3 font-medium text-right">Eligible</th>
+                  <th className="px-4 py-3 font-medium text-right">Not dialed</th>
+                  <th className="px-4 py-3 font-medium text-right">Calls</th>
+                  <th className="px-4 py-3 font-medium text-right">Meetings</th>
+                  <th className="px-4 py-3 font-medium text-right">Progress</th>
+                  <th className="px-4 py-3 font-medium">Created</th>
+                  <th className="px-4 py-3 font-medium text-right w-56">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
+                {campaigns.map((campaign) => {
+                  const { assigned, callable, skipped, dialed } = deriveCampaignStats(campaign);
+                  const progressDenom = assigned;
+                  const progressPct =
+                    progressDenom > 0 ? Math.min(100, Math.round((dialed / progressDenom) * 100)) : 0;
+                  return (
+                    <tr key={campaign.id} className="hover:bg-gray-50/80 dark:hover:bg-gray-800/40">
+                      <td className="px-4 py-3">
+                        <span className="font-semibold text-gray-900 dark:text-white">{campaign.name}</span>
+                        {campaign.description && (
+                          <p className="text-xs text-gray-400 truncate max-w-[200px]">{campaign.description}</p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {campaign.campaign_type === 'followup' ? (
+                          <span className="inline-flex items-center gap-1 text-xs text-purple-700 dark:text-purple-300">
+                            <PhoneForwarded className="w-3 h-3" /> Follow-up
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-xs text-blue-700 dark:text-blue-300">
+                            <Phone className="w-3 h-3" /> Cold
                           </span>
                         )}
-                        {campaign.agent_prompt_override && (
-                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-50 text-indigo-800 dark:bg-indigo-900/20 dark:text-indigo-300">
-                            <Bot className="w-3 h-3" /> Custom AI prompt
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    <div className="flex flex-wrap gap-6 text-sm">
-                      <div>
-                        <span className="text-gray-500">Total Leads:</span>
-                        <span className="ml-1 font-medium text-gray-700">{campaign.total_leads}</span>
-                      </div>
-                      <div>
-                        <span className="text-gray-500">Calls Made:</span>
-                        <span className="ml-1 font-medium text-gray-700">{campaign.completed_calls}</span>
-                      </div>
-                      <div>
-                        <span className="text-gray-500">Meetings:</span>
-                        <span className="ml-1 font-medium text-emerald-600">{campaign.meetings_booked}</span>
-                      </div>
-                      <div>
-                        <span className="text-gray-500">Max/Day:</span>
-                        <span className="ml-1 font-medium text-gray-700">{campaign.max_calls_per_day}</span>
-                      </div>
-                      <div>
-                        <span className="text-gray-500">Created:</span>
-                        <span className="ml-1 font-medium text-gray-700">{formatDate(campaign.created_at)}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 ml-4">
-                    {campaign.status !== 'active' && (
-                      <button
-                        onClick={() => openEdit(campaign)}
-                        className="p-2 text-gray-600 hover:bg-gray-50 rounded-lg transition-colors"
-                        title="Edit campaign"
-                      >
-                        <Pencil className="w-5 h-5" />
-                      </button>
-                    )}
-                    {(campaign.status === 'draft' || campaign.status === 'paused') && (
-                      <button
-                        onClick={() => handleStart(campaign.id)}
-                        className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors"
-                        title="Start campaign"
-                      >
-                        <Play className="w-5 h-5" />
-                      </button>
-                    )}
-                    {campaign.status === 'active' && (
-                      <button
-                        onClick={() => handlePause(campaign.id)}
-                        className="p-2 text-yellow-600 hover:bg-yellow-50 rounded-lg transition-colors"
-                        title="Pause campaign"
-                      >
-                        <Pause className="w-5 h-5" />
-                      </button>
-                    )}
-                    {campaign.status !== 'active' && (
-                      <button
-                        onClick={() => handleDelete(campaign.id)}
-                        className="p-2 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
-                        title="Delete campaign"
-                      >
-                        <Trash2 className="w-5 h-5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {campaign.total_leads > 0 && (
-                  <div className="mt-4">
-                    <div className="flex justify-between text-xs text-gray-500 mb-1">
-                      <span>Progress</span>
-                      <span>{Math.round((campaign.completed_calls / campaign.total_leads) * 100)}%</span>
-                    </div>
-                    <div className="w-full bg-gray-100 rounded-full h-2">
-                      <div
-                        className="bg-primary-500 h-2 rounded-full transition-all"
-                        style={{ width: `${Math.min(100, (campaign.completed_calls / campaign.total_leads) * 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className={cn('badge text-xs', getStatusColor(campaign.status))}>{campaign.status}</span>
+                      </td>
+                      <td className="px-4 py-3 text-right font-medium tabular-nums">
+                        {assigned > 0 ? assigned : statsEnriching ? '…' : 0}
+                      </td>
+                      <td className="px-4 py-3 text-right font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {statsEnriching && assigned === 0 ? '…' : callable}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums text-gray-500">
+                        {statsEnriching && assigned === 0 ? '…' : skipped}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums">{campaign.completed_calls}</td>
+                      <td className="px-4 py-3 text-right tabular-nums">{campaign.meetings_booked}</td>
+                      <td className="px-4 py-3 text-right text-xs tabular-nums text-gray-500">
+                        {progressDenom > 0 ? `${progressPct}%` : '—'}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-gray-500 whitespace-nowrap">{formatDate(campaign.created_at)}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center justify-end gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => openCampaignInNewTab(campaign.id)}
+                            className="p-2 text-primary-600 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg"
+                            title="Open full view in new tab"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openCampaignInNewTab(campaign.id)}
+                            className="p-2 text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg text-xs font-medium hidden sm:inline-flex items-center gap-1"
+                            title="View details"
+                          >
+                            <Eye className="w-4 h-4" />
+                            View
+                          </button>
+                          {campaign.status !== 'active' && (
+                            <button
+                              type="button"
+                              onClick={() => openEdit(campaign)}
+                              className="p-2 text-gray-600 hover:bg-gray-50 rounded-lg"
+                              title="Edit"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                          )}
+                          {(campaign.status === 'draft' || campaign.status === 'paused' || campaign.status === 'completed') && (
+                            <button
+                              type="button"
+                              onClick={() => handleStart(campaign.id)}
+                              className="p-2 rounded-full bg-green-600 text-white hover:bg-green-700"
+                              aria-label={campaign.status === 'completed' ? 'Play again' : 'Start campaign'}
+                              title={campaign.status === 'completed' ? 'Play again' : 'Start'}
+                            >
+                              <Play className="w-4 h-4 fill-current" />
+                            </button>
+                          )}
+                          {campaign.status === 'active' && (
+                            <button
+                              type="button"
+                              onClick={() => handlePause(campaign.id)}
+                              className="p-2 rounded-full bg-yellow-100 text-yellow-800 hover:bg-yellow-200"
+                              aria-label="Pause campaign"
+                              title="Pause"
+                            >
+                              <Pause className="w-4 h-4 fill-current" />
+                            </button>
+                          )}
+                          {campaign.status !== 'active' && (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(campaign.id)}
+                              className="p-2 text-red-500 hover:bg-red-50 rounded-lg"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -488,12 +540,12 @@ export default function Campaigns() {
                 className="flex flex-col items-center gap-3 p-6 border-2 border-gray-200 dark:border-gray-600 rounded-xl hover:border-purple-500 dark:hover:border-purple-500 hover:bg-purple-50 dark:hover:bg-purple-900/10 transition-all group"
               >
                 <div className="w-14 h-14 rounded-full bg-purple-100 dark:bg-purple-900/30 flex items-center justify-center group-hover:scale-110 transition-transform">
-                  <MailCheck className="w-7 h-7 text-purple-600 dark:text-purple-400" />
+                  <PhoneForwarded className="w-7 h-7 text-purple-600 dark:text-purple-400" />
                 </div>
                 <div className="text-center">
-                  <h4 className="font-semibold text-gray-900 dark:text-white">Lead Follow-up</h4>
+                  <h4 className="font-semibold text-gray-900 dark:text-white">Follow-up Calls</h4>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                    Send follow-up emails to leads you&apos;ve already called
+                    Call leads you&apos;ve already spoken with (contacted, interested, no answer, and more)
                   </p>
                 </div>
               </button>

@@ -3,6 +3,7 @@ import logging
 from typing import Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status, BackgroundTasks
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from datetime import datetime
 
@@ -11,13 +12,63 @@ from app.models.campaign import Campaign
 from app.models.lead import Lead
 from app.models.call import Call
 from app.models.user import User
-from app.schemas.campaign import CampaignCreate, CampaignUpdate, CampaignResponse, CampaignListResponse
+from app.schemas.campaign import (
+    CampaignCreate,
+    CampaignUpdate,
+    CampaignResponse,
+    CampaignListResponse,
+    CampaignActivityResponse,
+    CampaignActiveCallRow,
+    CampaignLeadActivityRow,
+)
 from app.utils.auth_utils import get_current_user
 from app.utils.tenant_context import get_current_tenant_id
 from app.services.usage_service import UsageService
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _campaign_response(campaign: Campaign, db: Session) -> CampaignResponse:
+    from app.utils.campaign_lead_rules import compute_campaign_lead_stats
+
+    stats = compute_campaign_lead_stats(db, campaign.tenant_id, campaign.id, campaign.campaign_type)
+    callable_count = int(stats["leads_callable"])
+    assigned = int(stats["leads_assigned"])
+    if assigned <= 0:
+        from app.utils.campaign_lead_compat import campaign_leads_table_exists
+
+        if campaign_leads_table_exists(db):
+            from app.models.campaign_lead import CampaignLead
+
+            assigned = (
+                db.query(func.count(CampaignLead.id))
+                .filter(
+                    CampaignLead.campaign_id == campaign.id,
+                    CampaignLead.tenant_id == campaign.tenant_id,
+                )
+                .scalar()
+                or 0
+            )
+        else:
+            assigned = (
+                db.query(func.count(Lead.id))
+                .filter(Lead.tenant_id == campaign.tenant_id, Lead.campaign_id == campaign.id)
+                .scalar()
+                or 0
+            )
+    skipped_dial = max(0, int(assigned) - callable_count)
+    payload = CampaignResponse.model_validate(campaign).model_dump()
+    payload.update(
+        {
+            "leads_assigned": int(assigned),
+            "leads_callable": callable_count,
+            "leads_skipped_dial": skipped_dial if assigned else int(stats["leads_skipped_dial"]),
+            "lead_status_breakdown": stats["lead_status_breakdown"] or None,
+            "total_leads": callable_count if assigned else int(campaign.total_leads or 0),
+        }
+    )
+    return CampaignResponse(**payload)
 
 
 def _validate_campaign_catalog(
@@ -97,7 +148,7 @@ def list_campaigns(
 
     campaigns = query.order_by(Campaign.created_at.desc()).all()
     return CampaignListResponse(
-        campaigns=[CampaignResponse.model_validate(c) for c in campaigns],
+        campaigns=[_campaign_response(c, db) for c in campaigns],
         total=len(campaigns),
     )
 
@@ -151,7 +202,7 @@ def create_campaign(
     db.add(campaign)
     db.commit()
     db.refresh(campaign)
-    return CampaignResponse.model_validate(campaign)
+    return _campaign_response(campaign, db)
 
 
 @router.get("/{campaign_id}", response_model=CampaignResponse)
@@ -166,7 +217,138 @@ def get_campaign(
     ).first()
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
-    return CampaignResponse.model_validate(campaign)
+    return _campaign_response(campaign, db)
+
+
+ACTIVE_CALL_STATUSES = ("initiated", "ringing", "in_progress")
+
+
+@router.get("/{campaign_id}/activity", response_model=CampaignActivityResponse)
+def get_campaign_activity(
+    campaign_id: UUID,
+    tenant_id: UUID = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    """Leads in the campaign, latest call per lead, and ongoing calls."""
+    campaign = db.query(Campaign).filter(
+        Campaign.id == campaign_id, Campaign.tenant_id == tenant_id
+    ).first()
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+
+    active_rows = (
+        db.query(Call, Lead)
+        .outerjoin(Lead, Call.lead_id == Lead.id)
+        .filter(
+            Call.tenant_id == tenant_id,
+            Call.campaign_id == campaign_id,
+            Call.status.in_(ACTIVE_CALL_STATUSES),
+        )
+        .order_by(Call.created_at.desc())
+        .limit(50)
+        .all()
+    )
+    active_calls = [
+        CampaignActiveCallRow(
+            call_id=c.id,
+            status=c.status,
+            lead_id=c.lead_id,
+            lead_name=lead.name if lead else None,
+            lead_phone=lead.phone if lead else None,
+            started_at=c.started_at,
+            created_at=c.created_at,
+        )
+        for c, lead in active_rows
+    ]
+    live_lead_ids = {c.lead_id for c, _ in active_rows if c.lead_id}
+
+    from app.services.campaign_lead_membership import campaign_leads_query
+
+    from app.utils.campaign_lead_compat import campaign_leads_table_exists
+
+    membership_by_lead = {}
+    if campaign_leads_table_exists(db):
+        from app.models.campaign_lead import CampaignLead
+
+        for m in (
+            db.query(CampaignLead)
+            .filter(CampaignLead.campaign_id == campaign_id, CampaignLead.tenant_id == tenant_id)
+            .all()
+        ):
+            membership_by_lead[m.lead_id] = m
+
+    leads = (
+        campaign_leads_query(db, campaign_id, tenant_id)
+        .limit(200)
+        .all()
+    )
+    if not leads:
+        leads = (
+            db.query(Lead)
+            .filter(Lead.tenant_id == tenant_id, Lead.campaign_id == campaign_id)
+            .limit(200)
+            .all()
+        )
+    campaign_calls = (
+        db.query(Call)
+        .filter(Call.tenant_id == tenant_id, Call.campaign_id == campaign_id)
+        .order_by(Call.created_at.desc())
+        .all()
+    )
+    latest_by_lead: dict = {}
+    for call in campaign_calls:
+        if call.lead_id and call.lead_id not in latest_by_lead:
+            latest_by_lead[call.lead_id] = call
+
+    def _member_sort_key(lead):
+        m = membership_by_lead.get(lead.id)
+        last = (m.last_called_at if m else None) or lead.last_called_at
+        return (last is None, -(last.timestamp() if last else 0), lead.created_at or datetime.utcnow())
+
+    leads = sorted(leads, key=_member_sort_key)
+
+    lead_rows = []
+    for lead in leads:
+        latest = latest_by_lead.get(lead.id)
+        m = membership_by_lead.get(lead.id)
+        lead_rows.append(
+            CampaignLeadActivityRow(
+                lead_id=lead.id,
+                name=lead.name,
+                phone=lead.phone,
+                lead_status=(m.status if m else lead.status) or "new",
+                call_attempts=int((m.call_attempts if m else lead.call_attempts) or 0),
+                last_called_at=(m.last_called_at if m else lead.last_called_at),
+                latest_call_id=latest.id if latest else None,
+                latest_call_status=latest.status if latest else None,
+                latest_call_at=latest.created_at if latest else None,
+                is_live=lead.id in live_lead_ids,
+                skip_reason=m.skip_reason if m else None,
+                notes=m.notes if m else None,
+            )
+        )
+
+    from app.utils.campaign_lead_rules import compute_campaign_lead_stats
+
+    stats = compute_campaign_lead_stats(db, tenant_id, campaign_id, campaign.campaign_type)
+    callable_count = int(stats["leads_callable"])
+    assigned = int(stats["leads_assigned"])
+    if assigned <= 0 and lead_rows:
+        assigned = len(lead_rows)
+    skipped_dial = max(int(stats["leads_skipped_dial"]), max(0, assigned - callable_count))
+
+    return CampaignActivityResponse(
+        campaign_id=campaign.id,
+        campaign_status=campaign.status,
+        total_leads=callable_count,
+        leads_assigned=assigned,
+        leads_callable=callable_count,
+        leads_skipped_dial=skipped_dial,
+        lead_status_breakdown=stats["lead_status_breakdown"] or None,
+        completed_calls=int(campaign.completed_calls or 0),
+        active_calls=active_calls,
+        leads=lead_rows,
+    )
 
 
 @router.put("/{campaign_id}", response_model=CampaignResponse)
@@ -210,7 +392,7 @@ def update_campaign(
 
     db.commit()
     db.refresh(campaign)
-    return CampaignResponse.model_validate(campaign)
+    return _campaign_response(campaign, db)
 
 
 @router.post("/{campaign_id}/start", response_model=CampaignResponse)
@@ -243,7 +425,7 @@ async def start_campaign(
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
 
-    if campaign.status not in ("draft", "paused"):
+    if campaign.status not in ("draft", "paused", "completed"):
         raise HTTPException(status_code=400, detail=f"Cannot start campaign with status: {campaign.status}")
 
     if campaign.list_id:
@@ -253,18 +435,37 @@ async def start_campaign(
         db.commit()
         db.refresh(campaign)
 
-    # Count assigned leads
-    assigned = db.query(Lead).filter(
-        Lead.campaign_id == campaign_id,
-        Lead.status.in_(["new", "queued", "no_answer"]),
-    ).count()
+    from app.services.campaign_membership_state import prepare_memberships_for_start
+
+    prepare_memberships_for_start(db, campaign)
+    db.commit()
+    db.refresh(campaign)
+
+    from app.utils.campaign_lead_rules import compute_campaign_lead_stats
+
+    stats = compute_campaign_lead_stats(db, tenant_id, campaign_id, campaign.campaign_type)
+    assigned_total = int(stats["leads_assigned"])
+    assigned = int(stats["leads_callable"])
     if assigned == 0:
-        raise HTTPException(status_code=400, detail="No leads assigned to this campaign. Assign leads first.")
+        if assigned_total > 0:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{assigned_total} leads are on this campaign, but none are eligible to dial "
+                    f"(already contacted, interested, or opted out). Assign more leads from Lists, "
+                    f"or start a follow-up campaign for people you already spoke with."
+                ),
+            )
+        raise HTTPException(
+            status_code=400,
+            detail="No leads assigned. Open Lists, assign a list to this campaign, then Start / Run again.",
+        )
 
     campaign.status = "active"
     campaign.is_active = True
     campaign.total_leads = assigned
     campaign.started_at = campaign.started_at or datetime.utcnow()
+    campaign.completed_at = None
     db.commit()
     db.refresh(campaign)
 
@@ -292,134 +493,91 @@ async def start_campaign(
         )
         asyncio.create_task(_run_campaign_background(campaign_id_str, tenant_id_str))
 
-    return CampaignResponse.model_validate(campaign)
+    return _campaign_response(campaign, db)
 
 
 async def _run_campaign_background(campaign_id: str, tenant_id: str):
     """Fallback campaign loop for deployments without a Celery worker."""
     from app.services.calling_service import CallingService
+    from app.services.campaign_engine import CampaignEngine, REQUEUE_COUNTDOWN_SEC
+    from app.services.campaign_membership_state import apply_membership_dial_start
+    from app.services.usage_service import UsageService
+    from app.utils.follow_up_call_metering import call_qualifies_as_follow_up
 
     db = SessionLocal()
     try:
-        campaign = db.query(Campaign).filter(Campaign.id == campaign_id).first()
-        if not campaign or not campaign.is_active:
-            return
-
+        engine = CampaignEngine(db)
         svc = CallingService()
-        cpm = max(1, min(campaign.calls_per_minute or 2, 60))
-        interval_sec = 60.0 / cpm
+        usage_service = UsageService(db)
 
         while True:
-            db.refresh(campaign)
-            if not campaign.is_active:
+            campaign = db.query(Campaign).filter(Campaign.id == campaign_id).first()
+            if not campaign or not campaign.is_active:
                 logger.info(f"Campaign {campaign_id} paused/stopped")
                 break
 
-            from sqlalchemy import func as sa_func
-
-            # Subquery: count calls made to each lead in THIS campaign
-            campaign_attempts = (
-                db.query(Call.lead_id, sa_func.count(Call.id).label("camp_attempts"))
-                .filter(Call.campaign_id == campaign.id)
-                .group_by(Call.lead_id)
-                .subquery()
-            )
-
-            eligible = (
-                db.query(Lead)
-                .outerjoin(campaign_attempts, Lead.id == campaign_attempts.c.lead_id)
-                .filter(
-                    Lead.campaign_id == campaign.id,
-                    Lead.status.in_(["new", "queued", "no_answer"]),
-                    sa_func.coalesce(campaign_attempts.c.camp_attempts, 0) < campaign.max_retries,
-                )
-                .order_by(sa_func.coalesce(campaign_attempts.c.camp_attempts, 0).asc(), Lead.created_at.asc())
-                .first()
-            )
-
-            if not eligible:
-                logger.info(f"Campaign {campaign_id} completed - no more leads")
-                campaign.status = "completed"
-                campaign.is_active = False
-                campaign.completed_at = datetime.utcnow()
-                db.commit()
+            work_items, has_more, completed = engine.run_campaign_chunk(campaign_id, tenant_id)
+            if completed and not work_items:
                 break
 
-            lead = eligible
-
-            # Daily cap check
-            today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-            today_calls = db.query(Call).filter(
-                Call.campaign_id == campaign.id,
-                Call.created_at >= today_start,
-            ).count()
-            if today_calls >= (campaign.max_calls_per_day or 999999):
-                logger.info(f"Campaign {campaign_id} hit daily cap ({today_calls})")
-                break
-
-            try:
-                from app.utils.follow_up_call_metering import (
-                    default_call_type_for_campaign,
-                    is_follow_up_call_request,
-                )
-                from app.services.usage_service import UsageService
-
-                usage_service = UsageService(db)
-                call_type = default_call_type_for_campaign(campaign)
-                if is_follow_up_call_request(call_type, campaign.id, db, campaign.tenant_id):
-                    fu_allowed, fu_msg, _, _ = usage_service.check_follow_up_call_limit(campaign.tenant_id)
-                    if not fu_allowed:
-                        logger.warning("Campaign %s: follow-up call limit reached: %s", campaign_id, fu_msg)
-                        break
-                ob_allowed, ob_msg, _, _ = usage_service.check_call_limit(campaign.tenant_id)
-                if not ob_allowed:
-                    logger.warning("Campaign %s: outbound call limit reached: %s", campaign_id, ob_msg)
+            if not work_items:
+                if not has_more:
                     break
+                await asyncio.sleep(REQUEUE_COUNTDOWN_SEC)
+                continue
 
-                call = Call(
-                    tenant_id=campaign.tenant_id,
-                    campaign_id=campaign.id,
-                    lead_id=lead.id,
-                    call_type=call_type,
-                    status="initiated",
-                )
-                db.add(call)
-                db.commit()
-                db.refresh(call)
-
-                twilio_result = await svc.create_outbound_call(
-                    tenant_id=str(tenant_id),
-                    lead_phone=lead.phone,
-                    lead_name=lead.name,
-                    call_id=str(call.id),
-                    db=db,
-                )
-
-                call.vapi_call_id = twilio_result.get("id")
-                call.status = "ringing"
-                lead.status = "calling"
-                lead.call_attempts = (lead.call_attempts or 0) + 1
-                lead.last_called_at = datetime.utcnow()
-                campaign.completed_calls = (campaign.completed_calls or 0) + 1
-                db.commit()
-
+            for i, (call_id, tid, lead_id, _delay) in enumerate(work_items):
+                db.refresh(campaign)
+                if not campaign.is_active:
+                    break
+                if i:
+                    cpm = max(1, min(campaign.calls_per_minute or 2, 60))
+                    await asyncio.sleep(60.0 / cpm)
+                call = db.query(Call).filter(Call.id == call_id).first()
+                lead = db.query(Lead).filter(Lead.id == lead_id).first()
+                if not call or not lead:
+                    continue
                 try:
-                    usage_service.increment_calls(campaign.tenant_id)
-                    usage_service.record_follow_up_call_placed(campaign.tenant_id, call)
-                except Exception as _ue:
-                    logger.warning("Campaign %s: failed to increment call usage: %s", campaign_id, _ue)
+                    if call_qualifies_as_follow_up(call, db):
+                        fu_allowed, fu_msg, _, _ = usage_service.check_follow_up_call_limit(tenant_id)
+                        if not fu_allowed:
+                            logger.warning("Campaign %s: follow-up call limit: %s", campaign_id, fu_msg)
+                            call.status = "failed"
+                            db.commit()
+                            return
+                    ob_allowed, ob_msg, _, _ = usage_service.check_call_limit(tenant_id)
+                    if not ob_allowed:
+                        logger.warning("Campaign %s: outbound call limit: %s", campaign_id, ob_msg)
+                        call.status = "failed"
+                        db.commit()
+                        return
 
-                logger.info(f"Campaign {campaign_id}: called {lead.name} ({lead.phone})")
-
-                # Wait between calls based on calls_per_minute
-                await asyncio.sleep(interval_sec)
-
-            except Exception as e:
-                logger.error(f"Campaign {campaign_id}: failed to call {lead.name}: {e}")
-                if call:
+                    twilio_result = await svc.create_outbound_call(
+                        tenant_id=str(tenant_id),
+                        lead_phone=lead.phone,
+                        lead_name=lead.name,
+                        call_id=str(call.id),
+                        db=db,
+                    )
+                    call.vapi_call_id = twilio_result.get("id")
+                    call.status = "ringing"
+                    apply_membership_dial_start(db, campaign.id, lead)
+                    campaign.completed_calls = (campaign.completed_calls or 0) + 1
+                    db.commit()
+                    try:
+                        usage_service.increment_calls(campaign.tenant_id)
+                        usage_service.record_follow_up_call_placed(campaign.tenant_id, call)
+                    except Exception as _ue:
+                        logger.warning("Campaign %s: failed to increment call usage: %s", campaign_id, _ue)
+                    logger.info("Campaign %s: called %s (%s)", campaign_id, lead.name, lead.phone)
+                except Exception as e:
+                    logger.error("Campaign %s: failed to call %s: %s", campaign_id, lead.name, e)
                     call.status = "failed"
                     db.commit()
-                await asyncio.sleep(5)
+                    await asyncio.sleep(5)
+
+            if not has_more:
+                break
 
     except Exception as e:
         logger.error(f"Campaign {campaign_id} background task error: {e}", exc_info=True)
@@ -447,7 +605,7 @@ def pause_campaign(
     campaign.is_active = False
     db.commit()
     db.refresh(campaign)
-    return CampaignResponse.model_validate(campaign)
+    return _campaign_response(campaign, db)
 
 
 @router.delete("/{campaign_id}", status_code=status.HTTP_204_NO_CONTENT)

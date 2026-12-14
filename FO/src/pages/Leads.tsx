@@ -72,7 +72,7 @@ export default function Leads() {
   const [editingLead, setEditingLead] = useState<Lead | null>(null);
   const [editForm, setEditForm] = useState({
     name: '', phone: '', company_phone: '', email: '', company: '', title: '',
-    industry: '', address: '', status: '', notes: '',
+    industry: '', address: '', status: '', notes: '', campaign_id: '' as string,
   });
   const [editCustomIndustry, setEditCustomIndustry] = useState('');
 
@@ -171,9 +171,15 @@ export default function Leads() {
     setSyncing({ ...syncing, [integration]: true });
     try {
       const { data } = await leadApi.syncFromCRM(integration);
+      const reasons =
+        data.skip_reasons && Object.keys(data.skip_reasons).length > 0
+          ? ` — ${Object.entries(data.skip_reasons as Record<string, number>)
+              .map(([k, v]) => `${k}: ${v}`)
+              .join(', ')}`
+          : '';
       toast.success(
-        `Synced ${data.imported} leads from ${integration}${data.skipped > 0 ? ` (${data.skipped} skipped)` : ''}`,
-        { duration: 5000 }
+        `Synced ${data.imported} leads from ${integration}${data.skipped > 0 ? ` (${data.skipped} skipped${reasons})` : ''}`,
+        { duration: 7000 },
       );
       loadLeads();
       loadIndustries();
@@ -256,6 +262,7 @@ export default function Leads() {
       address: lead.address || '',
       status: lead.status,
       notes: lead.notes || '',
+      campaign_id: lead.campaign_id || '',
     });
     setEditCustomIndustry('');
   };
@@ -268,6 +275,7 @@ export default function Leads() {
       await leadApi.update(editingLead.id, {
         ...editForm,
         industry: finalIndustry === '__custom__' ? editCustomIndustry.trim() : finalIndustry || undefined,
+        campaign_id: editForm.campaign_id || null,
       });
       toast.success('Lead updated');
       setEditingLead(null);
@@ -1107,6 +1115,26 @@ export default function Leads() {
                 <input type="text" value={editForm.address} onChange={(e) => setEditForm({ ...editForm, address: e.target.value })} className="input-field" />
               </div>
 
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Campaign</label>
+                <select
+                  value={editForm.campaign_id}
+                  onChange={(e) => setEditForm({ ...editForm, campaign_id: e.target.value })}
+                  className="input-field"
+                >
+                  <option value="">No campaign</option>
+                  {campaigns.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                      {c.campaign_type === 'followup' ? ' (follow-up)' : ''}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs text-gray-400 mt-1">
+                  Eligible statuses may be queued automatically for dialing.
+                </p>
+              </div>
+
               {/* Status */}
               <div>
                 <label className="block text-xs font-medium text-gray-500 mb-1">Status</label>
@@ -1153,9 +1181,13 @@ export default function Leads() {
               </button>
             </div>
 
+            <p className="mb-4 text-sm text-amber-900 bg-amber-50 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-100 dark:border-amber-800 rounded-lg px-3 py-2">
+              Each row must have a <span className="font-medium">unique phone number</span>. Duplicate phones in the file (or numbers you already have) may be skipped or merged on import.
+            </p>
+
             {/* File Upload */}
             <div className="mb-5">
-              <p className="text-sm font-medium text-gray-700 mb-2">Upload a file (CSV or XLSX)</p>
+              <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Upload a file (CSV or XLSX)</p>
               <input
                 type="file"
                 ref={fileInputRef}

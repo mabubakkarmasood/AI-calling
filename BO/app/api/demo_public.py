@@ -295,6 +295,15 @@ async def demo_call(
         if lead.status in ("new", "queued", "no_answer"):
             lead.status = "calling"
 
+    from app.services.campaign_lead_membership import ensure_campaign_lead_link
+
+    ensure_campaign_lead_link(
+        db,
+        tenant_id=tenant.id,
+        campaign_id=campaign.id,
+        lead_id=lead.id,
+    )
+
     call = Call(
         tenant_id=tenant.id,
         campaign_id=campaign.id,

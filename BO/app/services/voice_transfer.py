@@ -16,7 +16,7 @@ def _xml_escape(text: str) -> str:
 
 
 def live_transfer_target(tenant: "Tenant") -> tuple[bool, str]:
-    """Return (enabled, E.164 or empty)."""
+    """Return (enabled, E.164 or empty). Used for inbound IVR, inbound AI, and outbound AI transfers."""
     enabled = bool(getattr(tenant, "inbound_live_transfer_enabled", False))
     raw = (getattr(tenant, "inbound_live_transfer_number", None) or "").strip()
     if not enabled or not raw:

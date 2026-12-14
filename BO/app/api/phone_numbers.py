@@ -3,6 +3,7 @@ Phone number management using Twilio directly.
 Companies buy or select a Twilio phone number that the AI agent calls FROM.
 """
 import re
+from typing import Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -16,6 +17,8 @@ from app.utils.tenant_context import get_current_tenant_id
 
 router = APIRouter()
 
+_NUMBER_TAKEN_MESSAGE = "This phone number is already assigned to another account."
+
 
 class SearchNumbersRequest(BaseModel):
     area_code: str = "415"
@@ -28,6 +31,11 @@ class BuyNumberRequest(BaseModel):
 
 class SetNumberRequest(BaseModel):
     phone_number_sid: str  # Twilio Phone Number SID
+
+
+class ClaimNumberRequest(BaseModel):
+    phone_number: str
+    phone_number_sid: Optional[str] = None
 
 
 @router.get("/current")
@@ -145,6 +153,8 @@ def buy_phone_number(
 
     tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
     svc = CallingService(tenant)
+    from app.services.phone_number_claim import PhoneNumberTakenError
+
     try:
         result = svc.buy_phone_number(
             phone_number=request.phone_number,
@@ -152,24 +162,26 @@ def buy_phone_number(
             db=db,
         )
         return {
-            "message": "Phone number purchased and assigned",
+            "message": "Phone number added to your account",
             "phone_number": result["phone_number"],
             "sid": result["sid"],
         }
+    except PhoneNumberTakenError:
+        raise HTTPException(status_code=409, detail=_NUMBER_TAKEN_MESSAGE)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except TwilioRestException as e:
-        # Error 21404: Trial accounts cannot purchase phone numbers
         if getattr(e, "code", None) in (21404, "21404"):
             raise HTTPException(
                 status_code=400,
-                detail="Your Twilio account is a Trial account. Trial accounts cannot purchase phone numbers. Please upgrade your account at twilio.com/console/billing to buy numbers.",
+                detail="Your telephony account is in trial mode and cannot purchase numbers. Please upgrade billing to continue.",
             )
-        # Strip ANSI escape codes from Twilio error messages
         raw = getattr(e, "msg", None) or getattr(e, "message", "") or str(e)
         msg = re.sub(r"\x1b\[[0-9;]*m", "", str(raw))
-        raise HTTPException(status_code=400, detail=f"Twilio error: {msg}")
+        raise HTTPException(status_code=400, detail=msg)
     except Exception as e:
         msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
-        raise HTTPException(status_code=500, detail=f"Failed to buy number: {msg}")
+        raise HTTPException(status_code=500, detail=f"Failed to add number: {msg}")
 
 
 @router.get("/owned")
@@ -204,6 +216,8 @@ def set_phone_number(
     from app.services.calling_service import CallingService
     tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
     svc = CallingService(tenant)
+    from app.services.phone_number_claim import PhoneNumberTakenError
+
     try:
         result = svc.set_phone_number(
             phone_number_sid=request.phone_number_sid,
@@ -215,8 +229,70 @@ def set_phone_number(
             "phone_number": result["phone_number"],
             "sid": result["sid"],
         }
+    except PhoneNumberTakenError:
+        raise HTTPException(status_code=409, detail=_NUMBER_TAKEN_MESSAGE)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to set number: {str(e)}")
+
+
+@router.post("/claim")
+def claim_phone_number(
+    request: ClaimNumberRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Assign a number from your account or the shared pool to this tenant."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can manage phone numbers")
+
+    from app.services.calling_service import CallingService
+    from app.services.phone_number_claim import PhoneNumberTakenError
+
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    svc = CallingService(tenant)
+    try:
+        result = svc.claim_phone_number(
+            str(current_user.tenant_id),
+            db,
+            phone_number=request.phone_number,
+            phone_number_sid=request.phone_number_sid,
+        )
+        return {
+            "message": "Phone number added to your account",
+            "phone_number": result["phone_number"],
+            "sid": result["sid"],
+        }
+    except PhoneNumberTakenError:
+        raise HTTPException(status_code=409, detail=_NUMBER_TAKEN_MESSAGE)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to add number: {str(e)}")
+
+
+@router.post("/detach")
+def detach_phone_number(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove the assigned phone number from this tenant (does not delete from Twilio)."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can detach phone numbers")
+
+    from app.services.phone_number_inventory import PhoneNumberInventoryService
+
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    inventory = PhoneNumberInventoryService(db)
+    try:
+        result = inventory.detach_from_tenant(tenant.id)
+        return {"message": result["message"], **result}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to detach number: {e}")
 
 
 @router.post("/change")

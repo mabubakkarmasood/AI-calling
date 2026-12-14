@@ -108,39 +108,67 @@ class CallingService:
                 "or a deployed HTTPS base URL for voice."
             )
         status_url = f"{webhook_base}/api/voice/status?call_id={call_id}"
-        host = webhook_base.replace("https://", "wss://").replace("http://", "ws://")
-        stream_url = f"{host}/api/voice/media-stream?call_id={call_id}&tenant_id={tenant_id}"
-        # TwiML attribute values must escape & or Twilio rejects the document ("application error").
-        stream_url_escaped = stream_url.replace("&", "&amp;")
-        status_cb = f"{webhook_base}/api/voice/stream-status?call_id={call_id}"
-        status_cb_escaped = status_cb.replace("&", "&amp;")
-        twiml = (
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<Response>'
-            '<Connect>'
-            f'<Stream url="{stream_url_escaped}" statusCallback="{status_cb_escaped}">'
-            f'<Parameter name="call_id" value="{call_id}"/>'
-            f'<Parameter name="tenant_id" value="{tenant_id}"/>'
-            "</Stream></Connect></Response>"
-        )
-        logger.info(f"Call {call_id}: stream_url={stream_url}")
+        from app.services.outbound_twiml import build_outbound_media_stream_twiml
 
+        use_amd = bool(getattr(settings, "TWILIO_OUTBOUND_AMD_ENABLED", True))
         twilio = self._client_for_tenant(tenant)
         from app.utils.phone import normalize_phone_e164
         lead_phone_e164 = normalize_phone_e164(lead_phone)
         if not lead_phone_e164:
             raise ValueError(f"Invalid phone number: {lead_phone}")
         try:
-            twilio_call = twilio.calls.create(
-                to=lead_phone_e164,
-                from_=tenant.outbound_phone_number,
-                twiml=twiml,
-                status_callback=status_url,
-                status_callback_event=["initiated", "ringing", "answered", "completed"],
-                status_callback_method="POST",
-                record=True,
-                recording_status_callback=f"{webhook_base}/api/voice/recording?call_id={call_id}",
-            )
+            create_kwargs: dict = {
+                "to": lead_phone_e164,
+                "from_": tenant.outbound_phone_number,
+                "status_callback": status_url,
+                "status_callback_event": ["initiated", "ringing", "answered", "completed"],
+                "status_callback_method": "POST",
+                "record": True,
+                "recording_status_callback": f"{webhook_base}/api/voice/recording?call_id={call_id}",
+            }
+            if use_amd:
+                answer_url = (
+                    f"{webhook_base}/api/voice/outbound-answer"
+                    f"?call_id={call_id}&tenant_id={tenant_id}"
+                )
+                amd_url = (
+                    f"{webhook_base}/api/voice/amd-callback"
+                    f"?call_id={call_id}&tenant_id={tenant_id}"
+                )
+                gate = bool(getattr(settings, "TWILIO_OUTBOUND_AMD_GATE_STREAM", False))
+                create_kwargs.update(
+                    {
+                        "url": answer_url,
+                        "method": "POST",
+                        "machine_detection": "Enable",
+                        "async_amd": "true",
+                        "async_amd_status_callback": amd_url,
+                        "async_amd_status_callback_method": "POST",
+                        "machine_detection_timeout": 25,
+                        "machine_detection_speech_threshold": 1800 if not gate else 2400,
+                        "machine_detection_speech_end_threshold": 1000 if not gate else 1200,
+                        "machine_detection_silence_timeout": 4000 if not gate else 5000,
+                    }
+                )
+                logger.info(
+                    "Call %s: outbound AMD enabled gate_stream=%s answer_url=%s",
+                    call_id,
+                    gate,
+                    answer_url,
+                )
+            else:
+                twiml = build_outbound_media_stream_twiml(call_id, tenant_id, webhook_base)
+                create_kwargs["twiml"] = twiml
+                logger.info("Call %s: direct media stream (AMD disabled)", call_id)
+
+            twilio_call = twilio.calls.create(**create_kwargs)
+
+            try:
+                from app.services.realtime_bridge import schedule_outbound_openai_prewarm
+
+                schedule_outbound_openai_prewarm(call_id, tenant_id)
+            except Exception:
+                pass
 
             logger.info(
                 f"Outbound call created: SID={twilio_call.sid} "
@@ -170,6 +198,21 @@ class CallingService:
         call_resource = twilio.calls(twilio_call_sid)
         call_resource.update(status="completed")
         logger.info(f"Hung up call {twilio_call_sid}")
+
+    def connect_outbound_ai_stream(
+        self,
+        twilio_call_sid: str,
+        tenant: Tenant,
+        call_id: str,
+        tenant_id: str,
+    ) -> None:
+        """After AMD detects a human, attach the Media Stream TwiML to start the AI."""
+        from app.services.outbound_twiml import build_outbound_media_stream_twiml
+
+        webhook_base = settings.WEBHOOK_BASE_URL.strip().rstrip("/")
+        twiml = build_outbound_media_stream_twiml(call_id, tenant_id, webhook_base)
+        self._client_for_tenant(tenant).calls(twilio_call_sid).update(twiml=twiml)
+        logger.info("Call %s: AMD human - connected media stream (SID %s)", call_id, twilio_call_sid)
 
     def redirect_call_to_live_agent(
         self,
@@ -248,10 +291,66 @@ class CallingService:
 
         return out[:limit]
 
+    def claim_phone_number(
+        self,
+        tenant_id: str,
+        db: Session,
+        *,
+        phone_number: str,
+        phone_number_sid: str | None = None,
+    ) -> dict:
+        """Assign a number already in the telephony account or shared pool to this tenant."""
+        from uuid import UUID
+        from app.models.phone_number import PhoneNumber, PhoneNumberStatus
+        from app.services.phone_number_claim import PhoneNumberTakenError, assert_phone_available_for_tenant
+        from app.services.phone_number_inventory import PhoneNumberInventoryService
+
+        tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        if not tenant:
+            raise ValueError("Tenant not found")
+
+        norm = assert_phone_available_for_tenant(db, phone_number, UUID(tenant_id))
+
+        inv = db.query(PhoneNumber).filter(PhoneNumber.phone_number == norm).first()
+        if inv and inv.status == PhoneNumberStatus.AVAILABLE:
+            assigned = PhoneNumberInventoryService(db).assign_to_tenant(
+                tenant.id, phone_number_id=inv.id
+            )
+            return {
+                "sid": assigned.provider_sid,
+                "phone_number": assigned.phone_number,
+            }
+
+        client = self._client_for_tenant(tenant)
+        sid = phone_number_sid
+        if not sid:
+            for n in client.incoming_phone_numbers.list(phone_number=norm, limit=1):
+                sid = n.sid
+                break
+        if not sid:
+            raise ValueError("Number not found in your account. Search and purchase it instead.")
+
+        return self.set_phone_number(sid, tenant_id, db)
+
     def buy_phone_number(self, phone_number: str, tenant_id: str, db: Session) -> dict:
         """Buy a phone number from Twilio and assign it to a tenant (manual purchase, clears auto-provisioned)."""
+        from uuid import UUID
+        from app.services.phone_number_claim import PhoneNumberTakenError, assert_phone_available_for_tenant
+
         tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+        try:
+            norm = assert_phone_available_for_tenant(db, phone_number, UUID(tenant_id))
+        except PhoneNumberTakenError:
+            raise
+
         client = self._client_for_tenant(tenant) if tenant else self.twilio
+        # Already on account (e.g. after detach) — claim instead of purchasing again
+        existing = client.incoming_phone_numbers.list(phone_number=norm, limit=1)
+        if existing:
+            return self.claim_phone_number(
+                tenant_id, db, phone_number=norm, phone_number_sid=existing[0].sid
+            )
+
         incoming = client.incoming_phone_numbers.create(
             phone_number=phone_number,
             voice_url=f"{settings.WEBHOOK_BASE_URL}/api/voice/inbound",
@@ -269,6 +368,7 @@ class CallingService:
             
             tenant.twilio_phone_number_sid = incoming.sid
             tenant.outbound_phone_number = incoming.phone_number
+            tenant.inbound_enabled = True
             db.commit()
 
         logger.info(f"Bought number {incoming.phone_number} (SID: {incoming.sid}) for tenant {tenant_id}")
@@ -292,20 +392,40 @@ class CallingService:
 
     def list_owned_numbers_for_tenant(self, tenant: Tenant, db: Session) -> list:
         """List numbers visible to this tenant (dedicated subaccount or shared-inventory rules)."""
+        from app.models.phone_number import PhoneNumber, PhoneNumberStatus
+
         client = self._client_for_tenant(tenant)
         numbers = client.incoming_phone_numbers.list(limit=100)
         dedicated = bool(tenant.twilio_account_sid and tenant.twilio_auth_token_encrypted)
+        current_phone = (tenant.outbound_phone_number or "").strip()
+
+        def _assignment(phone: str, sid: str) -> str:
+            if current_phone and phone == current_phone:
+                return "current"
+            inv = db.query(PhoneNumber).filter(PhoneNumber.phone_number == phone).first()
+            if inv and inv.status == PhoneNumberStatus.ASSIGNED and inv.tenant_id and inv.tenant_id != tenant.id:
+                return "taken"
+            other = (
+                db.query(Tenant)
+                .filter(Tenant.id != tenant.id, Tenant.outbound_phone_number == phone)
+                .first()
+            )
+            if other:
+                return "taken"
+            if tenant.twilio_phone_number_sid and sid == tenant.twilio_phone_number_sid and not current_phone:
+                return "available"
+            return "available"
+
         if dedicated:
             return [
                 {
                     "sid": n.sid,
                     "phone_number": n.phone_number,
                     "friendly_name": n.friendly_name,
+                    "assignment": _assignment(n.phone_number, n.sid),
                 }
                 for n in numbers
             ]
-
-        from app.models.phone_number import PhoneNumber
 
         tid_short = str(tenant.id)[:8]
         other_tenants = db.query(Tenant).filter(Tenant.id != tenant.id).all()
@@ -325,8 +445,14 @@ class CallingService:
                 or f"AI Caller - {tid_short}" in fn
             )
             if belongs_current:
+                assignment = _assignment(n.phone_number, n.sid)
                 visible.append(
-                    {"sid": n.sid, "phone_number": n.phone_number, "friendly_name": n.friendly_name}
+                    {
+                        "sid": n.sid,
+                        "phone_number": n.phone_number,
+                        "friendly_name": n.friendly_name,
+                        "assignment": assignment,
+                    }
                 )
                 continue
             if fn.startswith("AI Caller -") and tid_short not in fn:
@@ -336,17 +462,25 @@ class CallingService:
             inv_owner = inventory_by_phone.get(n.phone_number)
             if inv_owner and inv_owner != tenant.id:
                 continue
-            # Unassigned on shared account — available for this tenant to claim
             visible.append(
-                {"sid": n.sid, "phone_number": n.phone_number, "friendly_name": n.friendly_name}
+                {
+                    "sid": n.sid,
+                    "phone_number": n.phone_number,
+                    "friendly_name": n.friendly_name,
+                    "assignment": _assignment(n.phone_number, n.sid),
+                }
             )
         return visible
 
     def set_phone_number(self, phone_number_sid: str, tenant_id: str, db: Session) -> dict:
         """Assign an existing Twilio number to a tenant (manual assignment, clears auto-provisioned)."""
+        from uuid import UUID
+        from app.services.phone_number_claim import PhoneNumberTakenError, assert_phone_available_for_tenant
+
         tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
         client = self._client_for_tenant(tenant) if tenant else self.twilio
         number = client.incoming_phone_numbers(phone_number_sid).fetch()
+        assert_phone_available_for_tenant(db, number.phone_number, UUID(tenant_id))
 
         tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
         if tenant:
@@ -357,6 +491,7 @@ class CallingService:
             
             tenant.twilio_phone_number_sid = number.sid
             tenant.outbound_phone_number = number.phone_number
+            tenant.inbound_enabled = True
             db.commit()
 
         return {

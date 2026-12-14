@@ -132,6 +132,17 @@ class Settings(BaseSettings):
     # Twilio
     TWILIO_ACCOUNT_SID: str = ""
     TWILIO_AUTH_TOKEN: str = ""
+    # Outbound async AMD (voicemail detection). When off, media stream starts on answer with no AMD wait.
+    TWILIO_OUTBOUND_AMD_ENABLED: bool = True
+    # False (default): start media stream immediately on answer — low latency. AMD only hangs up on voicemail.
+    # True: legacy — silent hold until AMD completes, then attach stream (adds ~3–8s dead air).
+    TWILIO_OUTBOUND_AMD_GATE_STREAM: bool = False
+    # When AMD returns "unknown", still connect the agent (some carriers never send "human").
+    TWILIO_AMD_CONNECT_ON_UNKNOWN: bool = True
+    # machine_start is often voicemail OR a false positive on mobile; default=False connects the AI.
+    TWILIO_AMD_HANGUP_ON_MACHINE_START: bool = False
+    # Outbound: do not speak until the lead says hello / any clear speech (avoids greeting mid-pickup).
+    OUTBOUND_WAIT_FOR_CALLEE_SPEECH: bool = True
     # Local development only: accept provider webhooks that carry no signature.
     ALLOW_UNSIGNED_WEBHOOKS: bool = False
 

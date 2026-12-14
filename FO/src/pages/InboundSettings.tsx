@@ -77,10 +77,18 @@ export default function InboundSettings() {
   };
 
   const handleSave = async () => {
+    const enableForSave =
+      enabled ||
+      Boolean(greeting.trim()) ||
+      Boolean(prompt.trim()) ||
+      (mode === 'ivr' && ivrOptions.length > 0);
+    if (enableForSave && !enabled) {
+      setEnabled(true);
+    }
     setSaving(true);
     try {
       await inboundApi.updateConfig({
-        inbound_enabled: enabled,
+        inbound_enabled: enableForSave,
         inbound_mode: mode,
         inbound_greeting: greeting,
         inbound_prompt: prompt,
@@ -249,7 +257,7 @@ export default function InboundSettings() {
               Live Agent / Hot Transfer
             </h2>
             <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-              When callers ask for a human, the AI transfers to this number. IVR can also route a menu digit here.
+              When someone asks for a human on inbound or outbound AI calls, the agent transfers here. IVR can also route a menu digit to this number.
             </p>
           </div>
           <button
